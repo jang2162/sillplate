@@ -1,0 +1,100 @@
+# ADR-0008 0단계 구현 결정
+
+- 상태: **결정됨** (2026-12-08)
+- 날짜: 2026-12-08
+- 관련: saas-guidelines 15.3(0단계), ADR-0001(기술 스택), ADR-0004(설정), ADR-0005(DB 마이그레이션), ADR-0006(API와 오류), ADR-0002(2.5 RLS)
+
+## 1. 맥락
+
+- ADR-0001~0007은 방향과 규칙을 정했지만, 0단계 구현에서 코드 모양을 정해야 하는 항목이 남았다. 패키지 경계, 설정 메타데이터를 붙이는 방법, 암호문 형식, 마이그레이션 파일 규칙, DB 모드, 요청 ID 규칙이다.
+- 이 항목들은 한 번 공개하면 바꾸기 어렵다(암호문 형식, 마이그레이션 기록 테이블 열, 파일 이름 규칙). 구현 전에 한곳에 적어 둔다.
+
+## 2. 결정
+
+### 2.1 패키지 구성
+
+| 패키지 | 역할 |
+|---|---|
+| `@sillplate/config` | 설정 스키마·`loadConfig`·비밀값 암호화 |
+| `@sillplate/db` | Kysely 연결, 마이그레이션 실행기, DB 모드, RLS 도우미 |
+| `@sillplate/http` | 프레임워크 중립 핸들러(`/health`, `/ready`, `/api/config`), 오류 본문, 요청 ID. 어댑터는 서브패스 `@sillplate/http/fastify`, `@sillplate/http/hono`로 낸다 |
+| `@sillplate/telemetry` | pino 로그와 OpenTelemetry |
+| `@sillplate/testing` | 테스트 도우미(Testcontainers Postgres, 테스트 DB 생성) |
+
+- 어댑터를 별도 패키지로 나누지 않는다. Fastify와 Hono는 선택 peer 의존성으로 둔다.
+- 각 패키지 `exports`는 소스 조건 `@sillplate/source`(`./src/index.ts`)를 갖고, 배포용은 `default`(`./dist/index.js`)와 `types`로 둔다. `tsconfig.base.json`의 `customConditions`와 Vitest `resolve.conditions`가 같은 조건을 써서 빌드 없이 소스를 본다.
+- DCO는 DCO GitHub App이 PR의 모든 커밋을 검사한다(가이드 기준). 저장소에는 별도 DCO 워크플로를 두지 않는다.
+
+### 2.2 설정 메타데이터 (ADR-0004 보강)
+
+- 환경 변수 메타데이터(`description`, `secret`, `public`, `example`, `aliases`)는 Zod 4 레지스트리(`z.registry<EnvMeta>()`)에 등록한다. 스키마를 감싸는 `env(schema, meta)`가 등록하고 같은 인스턴스를 돌려준다.
+- `env()`는 `.default()`·`.optional()`을 모두 붙인 **마지막에** 호출한다. 레지스트리는 스키마 인스턴스에 묶이므로, 나중에 한 번 더 감싸면 메타데이터가 사라진다.
+- `.env.example`, 설정 문서, 공개 설정(`/api/config`), 가림(secret) 처리는 모두 이 레지스트리에서 생성한다. 스키마와 문서가 갈라지지 않는다.
+- `description`은 한국어 한 줄이다.
+
+### 2.3 DB 비밀값 암호문 형식 (`SECRET_ENCRYPTION_KEYS`)
+
+- 형식: `sb1:<keyId>:<base64url(iv ‖ ciphertext ‖ tag)>`
+  - `sb1`은 형식 버전이다. 알고리즘은 AES-256-GCM, iv 12바이트(매번 `randomBytes`), tag 16바이트.
+  - `keyId`는 `[A-Za-z0-9_-]{1,32}`. 키는 base64 디코딩 길이 정확히 32바이트.
+  - `SECRET_ENCRYPTION_KEYS`는 `id:base64` 쉼표 목록이고 **첫 항목이 새 암호화에 쓰는 키**다. 나머지는 복호화 전용이다.
+- `aad`로 어느 컬럼의 값인지 묶는다(예: `webhook_endpoint.secret`). 다른 `aad`로는 복호화되지 않는다.
+- 오류(`SecretBoxError`)와 키 검증 실패 메시지에는 키와 암호문 원문을 넣지 않는다.
+- 재암호화 명령(`needsRotation`인 값을 새 키로 다시 쓰는 일)은 암호화 값을 담는 테이블이 생기는 **1단계 이후로 미룬다.** 0단계는 `needsRotation` 판별까지만 제공한다.
+
+### 2.4 마이그레이션 파일과 메이저 규칙 (ADR-0005 보강)
+
+- 파일 이름은 `NNNN_<설명>.sql`이다. 4자리, 패키지 안에서 1부터 이어진다. 다른 이름은 `MigrationError`.
+- 첫 줄이 `-- sillplate:no-transaction`이면 트랜잭션 없이 실행한다(`CREATE INDEX CONCURRENTLY` 등). 그 밖에는 파일 하나가 트랜잭션 하나이며 기록 행 삽입도 같은 트랜잭션이다.
+- 체크섬은 파일 바이트의 sha256 hex다. 적용된 파일의 체크섬이 다르거나, 같은 메이저에서 적용 기록이 있는데 파일이 없으면 `MigrationError`로 멈춘다.
+- 기록 테이블 `core.schema_migrations`의 열: `package text`, `major int`, `version int`, `name text`, `checksum text`, `applied_at timestamptz DEFAULT now()`. 기본 키는 `(package, major, version)`. 실행기가 먼저 멱등하게 만든다.
+- 메이저 규칙: DB에 기록된 그 패키지의 최대 major를 M이라 한다.
+  - 기록이 없으면 모든 파일을 실행한다.
+  - `source.major === M`이면 남은 파일을 실행한다.
+  - `source.major === M + 1`이면 소스에 `requires`(`{ major, version }`)가 있어야 하고 DB의 M 메이저 최대 version이 그 이상이어야 한다. 그러면 `version <= baseline`인 파일은 실행하지 않고 기록만 남긴 뒤 나머지를 실행한다.
+  - `source.major > M + 1`이면 건너뛸 수 없다는 `MigrationError`.
+  - 지금은 모든 패키지가 0.x이므로 `major: 0`이다.
+- 동시 실행 방지: 전용 연결에서 세션 어드바이저리 잠금 `pg_advisory_lock(7020251208)`을 잡고 `finally`에서 푼다. 이 상수는 바꾸지 않는다. 같은 DB에 컨테이너가 동시에 시작하면 한쪽만 적용하고 다른 쪽은 기다렸다가 "적용할 것 없음"으로 끝난다.
+- 실행 순서는 core 소스 배열 순서이고, 그 뒤에 서비스 마이그레이터(`service.migrate()`)가 돈다.
+
+### 2.5 DB 모드 (ADR-0005 7장, ADR-0002 2.5 보강)
+
+- 모드는 둘이다.
+  - `roles`: 역할을 만들 수 있는 연결(슈퍼유저 등)일 때. NOLOGIN 역할 `app_owner`, `app_user`, `app_system`(`BYPASSRLS`)을 만든다.
+  - `single`: 역할을 만들 수 없는 관리형 DB 등. 역할 없이 한 사용자로 동작한다.
+- 판정은 core 마이그레이션을 적용하기 **전에** 한 번 한다. 결과는 `core.db_mode`(한 행)에 기록하고 **한 번 정하면 바꾸지 않는다.**
+- `app.system` 우회 설정은 `single` 모드에서만 정책에 들어간다. `roles` 모드에서는 `app_system` 역할이 RLS를 우회하므로 정책에 우회 조건이 없다. 패키지 밖에서 `app.system`을 직접 설정하지 않는다.
+- `roles` 모드에서 마이그레이션 실행 중에는 `SET ROLE app_owner`로 객체를 만들어 소유자를 `app_owner`로 통일한다.
+- `core.enable_tenant_rls(regclass)`는 `ENABLE`·`FORCE ROW LEVEL SECURITY`와 정책 `tenant_isolation`을 만들고 두 번 불러도 오류가 없다(정책은 `DROP POLICY IF EXISTS` 후 생성). 조직이 설정되지 않으면 아무 행도 보이지 않는다(fail closed).
+
+### 2.6 요청 ID 규칙 (ADR-0006 보강)
+
+- 들어온 `X-Request-Id`가 `^[A-Za-z0-9._-]{1,128}$`이면 그대로 쓴다.
+- 그렇지 않으면(길이 초과, 줄바꿈·제어 문자·공백 포함 등) 원문을 반사하지 않고 새 UUIDv7을 만든다. 로그 주입과 헤더 분리 공격을 막기 위해서다.
+
+## 3. 근거
+
+- 레지스트리 방식은 스키마 한 곳에서 문서·예시·공개 설정을 모두 만들어 어긋남을 없앤다.
+- 암호문에 형식 버전과 `keyId`를 넣어 두면 알고리즘과 키를 나중에 바꿔도 기존 값을 읽을 수 있다.
+- 체크섬과 어드바이저리 잠금은 "적용된 파일이 조용히 바뀜"과 "동시 시작 경쟁"이라는 가장 흔한 두 사고를 막는다.
+- 모드를 한 번 정하고 고정하면 같은 DB가 다른 정책 모양으로 바뀌는 일이 없다.
+
+## 4. 영향
+
+- 암호문 형식과 `core.schema_migrations` 열, 어드바이저리 잠금 상수는 공개 계약이다. 바꾸려면 새 ADR이나 이 ADR의 개정이 필요하다.
+- 재암호화 명령이 없으므로 0단계에서는 키를 교체해도 기존 값은 복호화만 되고 다시 쓰이지 않는다. 1단계에서 명령을 추가한다.
+- 린트로 `app.system` 직접 설정을 막는 규칙은 1단계에서 추가한다.
+
+## 5. 결정 기록
+
+| # | 항목 | 결정 |
+|---|---|---|
+| 1 | 패키지 | `config`, `db`, `http`(`/fastify`·`/hono` 서브패스), `telemetry`, `testing` |
+| 2 | 설정 메타데이터 | Zod 4 레지스트리, `env()`를 마지막에 감싼다 |
+| 3 | 암호문 | `sb1:<keyId>:<base64url(iv‖ct‖tag)>`, AES-256-GCM, `aad` 사용. 재암호화 명령은 1단계 이후 |
+| 4 | 마이그레이션 파일 | `NNNN_<설명>.sql`, `-- sillplate:no-transaction`, sha256 체크섬, 기록 테이블 열 고정 |
+| 5 | 메이저 규칙 | M → M+1은 `requires`·`baseline`으로만, 건너뛰기 금지 |
+| 6 | 동시 실행 | 어드바이저리 잠금 `7020251208` |
+| 7 | DB 모드 | `roles` / `single`, 마이그레이션 전 판정 후 고정, `app.system` 우회는 `single`에서만, 마이그레이션은 `SET ROLE app_owner` |
+| 8 | 요청 ID | 패턴 통과 시 그대로, 아니면 새 UUIDv7 |
+| 9 | DCO | DCO GitHub App이 검사 |

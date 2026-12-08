@@ -1,0 +1,16 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["node"],
+  "env": { "node": true, "es2024": true },
+  "rules": {
+    "node/no-process-env": "error"
+  },
+  "overrides": [
+    {
+      "files": ["packages/config/src/load.ts", "examples/*/src/cli.ts"],
+      "rules": {
+        "node/no-process-env": "off"
+      }
+    }
+  ]
+}

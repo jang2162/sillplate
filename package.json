@@ -1,0 +1,33 @@
+{
+  "name": "sillplate-workspace",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "build": "turbo run build",
+    "typecheck": "tsc -b",
+    "test": "vitest run",
+    "lint": "oxlint --type-aware",
+    "fmt": "oxfmt",
+    "fmt:check": "oxfmt --check",
+    "gen": "turbo run gen",
+    "prepare": "if git rev-parse --git-dir >/dev/null 2>&1; then lefthook install && guideline apply; fi"
+  },
+  "devDependencies": {
+    "@changesets/cli": "3.1.0",
+    "@intellectronica/ruler": "0.3.44",
+    "@types/node": "24.19.4",
+    "guideline-manage": "0.30.0",
+    "lefthook": "2.2.4",
+    "oxfmt": "0.81.0",
+    "oxlint": "1.96.0",
+    "oxlint-tsgolint": "7.0.2009",
+    "turbo": "2.11.14",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "packageManager": "pnpm@10.0.0"
+}
