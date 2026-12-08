@@ -24,6 +24,7 @@
 - 어댑터를 별도 패키지로 나누지 않는다. Fastify와 Hono는 선택 peer 의존성으로 둔다.
 - 각 패키지 `exports`는 소스 조건 `@sillplate/source`(`./src/index.ts`)를 갖고, 배포용은 `default`(`./dist/index.js`)와 `types`로 둔다. `tsconfig.base.json`의 `customConditions`와 Vitest `resolve.conditions`가 같은 조건을 써서 빌드 없이 소스를 본다.
 - DCO는 DCO GitHub App이 PR의 모든 커밋을 검사한다(가이드 기준). 저장소에는 별도 DCO 워크플로를 두지 않는다.
+- DB 풀 종료(`createDb().close()`)는 소켓이 닫힐 때까지 최대 2초 기다리고, 넘으면 남은 소켓을 끊는다. reference-app의 compose `stop_grace_period`(10s) 안에서 서버 close와 텔레메트리 정리 몫을 남기기 위한 값이다.
 
 ### 2.2 설정 메타데이터 (ADR-0004 보강)
 
