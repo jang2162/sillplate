@@ -22,3 +22,19 @@ SaaS 서비스들이 함께 쓰는 공통 라이브러리 모노레포입니다.
 - 결정을 바꾸면 해당 ADR을 고치고 상태와 날짜를 갱신합니다.
 - 고정 이름은 바꾸지 않습니다: PostgreSQL 스키마 `core`, `core.schema_migrations`, `core.enable_tenant_rls()`.
 - 개인 프로젝트 관례(mise, lefthook, oxc, guideline-manage)를 따릅니다.
+
+## 검증·실행 명령
+
+저장소 루트에서 `pnpm`으로 돌립니다. Testcontainers 테스트에는 Docker가 필요합니다.
+
+| 하려는 일 | 명령 |
+| --- | --- |
+| 포맷 확인·적용 | `pnpm fmt:check` · `pnpm fmt` |
+| 린트 | `pnpm lint` |
+| 타입 검사(소스와 테스트) | `pnpm typecheck` |
+| 테스트 | `pnpm test` (실행된 파일·테스트 개수를 출력에서 확인) |
+| 생성물(`.env.example`, 설정 문서) 갱신 | `pnpm gen` 뒤 `git status --porcelain`이 비어 있어야 함 |
+| 빌드 | `pnpm build` |
+| 기준 앱 실행 확인(Compose, 3개 경로가 200) | `REFAPP_HOST_PORT=<빈 포트> SMOKE_PROJECT=<고유 이름> scripts/smoke.sh` |
+| 변경 기록 추가 | `pnpm changeset` |
+| 지침 생성물 갱신 | `pnpm exec guideline apply` |
