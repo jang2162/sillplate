@@ -2,7 +2,7 @@ import Fastify, { type FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import { problems } from '../src/index.ts'
-import { registerCore } from '../src/fastify.ts'
+import { fastifyRequestIdOptions, registerCore } from '../src/fastify.ts'
 import { cases, readinessState } from './adapter-cases.ts'
 
 const coreOptions = {
@@ -22,7 +22,7 @@ describe('fastify adapter', () => {
   let app: FastifyInstance
 
   beforeAll(async () => {
-    app = Fastify()
+    app = Fastify({ ...fastifyRequestIdOptions })
     await registerCore(app, coreOptions)
     app.get('/svc/zod', async () => z.object({ a: z.string() }).parse({}))
     app.get('/svc/boom', async () => {
@@ -31,12 +31,20 @@ describe('fastify adapter', () => {
     app.get('/svc/conflict', async () => {
       throw problems.conflict()
     })
+    app.get('/svc/fake-status', async () => {
+      throw Object.assign(new Error('x'), { status: 404 })
+    })
+    app.post(
+      '/svc/schema',
+      { schema: { body: { type: 'object', required: ['name'], properties: { name: { type: 'string' } } } } },
+      async (req) => req.body,
+    )
     app.post('/svc/echo', async (req) => req.body)
     await app.ready()
   })
   afterAll(() => app.close())
 
-  it.each(cases)('$name', async (c) => {
+  it.each(cases.filter((c) => c.only !== 'hono'))('$name', async (c) => {
     readinessState.fail = c.failReady ?? false
     const res = await app.inject({
       method: c.request.method as 'GET',
@@ -50,10 +58,41 @@ describe('fastify adapter', () => {
   })
 
   it('rejects a service route that conflicts with a reserved path at registration', async () => {
-    const other = Fastify()
+    const other = Fastify({ ...fastifyRequestIdOptions })
     await registerCore(other, coreOptions)
     expect(() => other.get('/health/x', async () => 'x')).toThrow('예약 경로와 겹칩니다: /health/x')
     expect(() => other.post('/api/v1/orgs/:id/things', async () => 'x')).toThrow('예약 경로와 겹칩니다')
     await other.close()
+  })
+
+  it('logs reqId equal to the incoming X-Request-Id and the response header', async () => {
+    const lines: string[] = []
+    const logged = Fastify({ ...fastifyRequestIdOptions, logger: { level: 'info', stream: { write: (l: string) => void lines.push(l) } } })
+    await registerCore(logged, coreOptions)
+    const res = await logged.inject({ method: 'GET', url: '/health', headers: { 'x-request-id': 'trace-42' } })
+    expect(res.headers['x-request-id']).toBe('trace-42')
+    const entries = lines.map((l) => JSON.parse(l) as { reqId?: string })
+    expect(entries.some((e) => e.reqId === 'trace-42')).toBe(true)
+    expect(entries.filter((e) => e.reqId !== undefined).every((e) => e.reqId === 'trace-42')).toBe(true)
+    await logged.close()
+  })
+
+  it('does not reflect an invalid incoming id through genReqId', async () => {
+    const other = Fastify({ ...fastifyRequestIdOptions })
+    await registerCore(other, coreOptions)
+    const res = await other.inject({ method: 'GET', url: '/health', headers: { 'x-request-id': 'bad id' } })
+    expect(res.headers['x-request-id']).not.toBe('bad id')
+    await other.close()
+  })
+
+  it('without fastifyRequestIdOptions it still resolves the id and warns once', async () => {
+    const lines: string[] = []
+    const bare = Fastify({ logger: { level: 'info', stream: { write: (l: string) => void lines.push(l) } } })
+    await registerCore(bare, coreOptions)
+    const res = await bare.inject({ method: 'GET', url: '/health', headers: { 'x-request-id': 'abc' } })
+    expect(res.headers['x-request-id']).toBe('abc')
+    await bare.inject({ method: 'GET', url: '/health' })
+    expect(lines.filter((l) => l.includes('fastifyRequestIdOptions'))).toHaveLength(1)
+    await bare.close()
   })
 })

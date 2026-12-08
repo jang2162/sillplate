@@ -1,28 +1,42 @@
 import { HttpProblem, toProblemBody } from './problem.ts'
-import type { ProblemBody } from './problem.ts'
+import type { FieldError, ProblemBody } from './problem.ts'
 
 export const CORE_PATHS = ['/health', '/ready', '/api/config'] as const
 export const REQUEST_ID_HEADER = 'X-Request-Id'
 export const PROBLEM_CONTENT_TYPE = 'application/problem+json'
 
+/** 프레임워크가 스스로 만든 오류에서 읽은 정보. 어댑터가 신뢰할 수 있는 오류만 이 모양으로 넘긴다. */
+export type FrameworkError = { status: number; validation?: FieldError[] }
+
+// ADR-0006 5.1의 상태별 code. 표에 없는 4xx는 bad_request로 상태를 그대로 둔다.
+const KNOWN: Record<number, { code: string; title: string }> = {
+  400: { code: 'validation_failed', title: 'Validation failed' },
+  401: { code: 'unauthenticated', title: 'Authentication required' },
+  403: { code: 'permission_denied', title: 'Permission denied' },
+  404: { code: 'not_found', title: 'Not found' },
+  409: { code: 'conflict', title: 'Conflict' },
+  412: { code: 'precondition_failed', title: 'Precondition failed' },
+  429: { code: 'rate_limited', title: 'Too many requests' },
+}
+
 /**
- * 프레임워크가 스스로 던지는 4xx(본문 파싱 실패 등)를 problem으로 옮긴다.
- * Fastify 오류는 statusCode, Hono의 HTTPException은 status를 쓴다. 그 밖의 오류는 toProblemBody가 500으로 처리한다.
+ * fw가 있으면 프레임워크의 4xx로 보고 매핑한다. 어댑터는 Hono의 HTTPException, Fastify의 statusCode 오류처럼
+ * 프레임워크 규약을 따르는 오류에만 fw를 만들어 준다. 임의 오류의 status 속성은 믿지 않는다(500으로 처리).
  */
-export function errorToProblem(err: unknown, ctx: { requestId: string; typeBaseUrl?: string }): { status: number; body: ProblemBody } {
-  if (!(err instanceof HttpProblem) && typeof err === 'object' && err !== null) {
-    const e = err as { statusCode?: unknown; status?: unknown; name?: unknown }
-    const status = typeof e.statusCode === 'number' ? e.statusCode : typeof e.status === 'number' ? e.status : undefined
-    // ZodError 등은 자체 status가 없으므로 여기 오지 않는다. 메시지는 응답에 싣지 않는다.
-    if (status === 400) {
-      return toProblemBody(
-        new HttpProblem({ status: 400, code: 'validation_failed', title: 'Validation failed', detail: 'Malformed request.' }),
-        ctx,
-      )
-    }
-    if (status !== undefined && status >= 400 && status < 500) {
-      return toProblemBody(new HttpProblem({ status, code: 'bad_request', title: 'Bad request' }), ctx)
-    }
-  }
-  return toProblemBody(err, ctx)
+export function errorToProblem(
+  err: unknown,
+  ctx: { requestId: string; typeBaseUrl?: string },
+  fw?: FrameworkError,
+): { status: number; body: ProblemBody } {
+  if (err instanceof HttpProblem || fw === undefined || fw.status < 400 || fw.status >= 500) return toProblemBody(err, ctx)
+  const known = KNOWN[fw.status] ?? { code: 'bad_request', title: 'Bad request' }
+  const problem = new HttpProblem({
+    status: fw.status,
+    code: known.code,
+    title: known.title,
+    // 파서·프레임워크 메시지는 응답에 싣지 않는다.
+    detail: fw.status === 400 && !fw.validation ? 'Malformed request.' : undefined,
+    errors: fw.status === 400 ? fw.validation : undefined,
+  })
+  return toProblemBody(problem, ctx)
 }

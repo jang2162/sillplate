@@ -1,4 +1,5 @@
 import { Hono } from 'hono'
+import { HTTPException } from 'hono/http-exception'
 import { validator } from 'hono/validator'
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
@@ -19,6 +20,14 @@ const coreOptions = {
   typeBaseUrl: 'https://docs.example.test/errors',
 }
 
+const safeJson = (t: string): Record<string, any> => {
+  try {
+    return JSON.parse(t)
+  } catch {
+    return {}
+  }
+}
+
 function build(): Hono {
   const app = new Hono()
   mountCore(app, coreOptions)
@@ -29,6 +38,19 @@ function build(): Hono {
   app.get('/svc/conflict', () => {
     throw problems.conflict()
   })
+  app.get('/svc/fake-status', () => {
+    throw Object.assign(new Error('x'), { status: 404 })
+  })
+  app.get('/svc/fake-status-code', () => {
+    throw Object.assign(new Error('x'), { statusCode: 404 })
+  })
+  app.get('/svc/http-exception-401', () => {
+    throw new HTTPException(401, { message: 'nope' })
+  })
+  app.get('/svc/http-exception-418', () => {
+    throw new HTTPException(418)
+  })
+  app.get('/raw', () => new Response('x'))
   // Hono는 c.req.json()의 파싱 실패를 SyntaxError로 던지고, validator('json')만 HTTPException(400)으로 바꾼다.
   app.post(
     '/svc/echo',
@@ -43,13 +65,13 @@ describe('hono adapter', () => {
   const app = build()
   checkRoutes(app)
 
-  it.each(cases)('$name', async (c) => {
+  it.each(cases.filter((c) => c.only !== 'fastify'))('$name', async (c) => {
     readinessState.fail = c.failReady ?? false
     const res = await app.request(c.request.path, { method: c.request.method, headers: c.request.headers, body: c.request.body })
     const body = await res.text()
     expect(res.status).toBe(c.expected.status)
     expect(res.headers.get('content-type') ?? '').toMatch(c.expected.contentType)
-    c.expected.check?.({ status: res.status, headers: Object.fromEntries(res.headers.entries()), body }, JSON.parse(body))
+    c.expected.check?.({ status: res.status, headers: Object.fromEntries(res.headers.entries()), body }, safeJson(body))
   })
 
   it('raw c.req.json() SyntaxError stays a 500 that does not leak the parser message', async () => {

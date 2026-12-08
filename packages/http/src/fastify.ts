@@ -1,8 +1,10 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { CORE_PATHS, errorToProblem, PROBLEM_CONTENT_TYPE, REQUEST_ID_HEADER } from './adapter-shared.ts'
+import type { FrameworkError } from './adapter-shared.ts'
 import { createCoreHandlers } from './core-routes.ts'
 import type { CoreHttpOptions, CoreResponse } from './core-routes.ts'
 import { problems, toProblemBody } from './problem.ts'
+import type { FieldError } from './problem.ts'
 import { resolveRequestId } from './request-id.ts'
 import { assertNoReservedConflict } from './reserved.ts'
 
@@ -18,6 +20,38 @@ function sendProblem(reply: FastifyReply, status: number, body: unknown): Fastif
   return reply.code(status).header('Content-Type', PROBLEM_CONTENT_TYPE).send(body)
 }
 
+/**
+ * Fastify 생성 옵션에 펼쳐 넣는다: `Fastify({ ...fastifyRequestIdOptions })`.
+ * 검증한 요청 ID가 로그의 reqId와 응답 헤더에 같이 들어간다. `requestIdHeader`는 원문을 검증 없이 반사하므로 쓰지 않는다(ADR-0008 2.6).
+ */
+export const fastifyRequestIdOptions = {
+  genReqId: (req: { headers: Record<string, string | string[] | undefined> }) => {
+    const h = req.headers['x-request-id']
+    return resolveRequestId(typeof h === 'string' ? h : undefined)
+  },
+  requestIdHeader: false as const,
+}
+
+type FastifyValidationIssue = { instancePath?: string; keyword?: string; message?: string; params?: { missingProperty?: string } }
+
+function fastifyError(err: unknown): FrameworkError | undefined {
+  if (!(err instanceof Error)) return undefined
+  const e = err as Error & { statusCode?: unknown; validation?: unknown }
+  if (typeof e.statusCode !== 'number') return undefined
+  const validation = Array.isArray(e.validation)
+    ? (e.validation as FastifyValidationIssue[]).map((v): FieldError => {
+        const base = (v.instancePath ?? '').split('/').filter(Boolean)
+        if (v.params?.missingProperty) base.push(v.params.missingProperty)
+        return { path: base.join('.'), code: v.keyword ?? 'invalid', message: v.message ?? 'Invalid value.' }
+      })
+    : undefined
+  return { status: e.statusCode, validation }
+}
+
+/**
+ * 서비스 라우트보다 먼저 부른다. onRoute 훅은 이 호출 뒤에 등록되는 라우트만 검사한다.
+ * 앱은 `Fastify({ ...fastifyRequestIdOptions })`로 만든다. 없으면 요청 ID는 검증해서 쓰지만 로그의 reqId와 어긋나, 한 번 경고한다.
+ */
 export async function registerCore(app: FastifyInstance, opts: CoreHttpOptions & { typeBaseUrl?: string }): Promise<void> {
   const { typeBaseUrl } = opts
   const handlers = createCoreHandlers(opts)
@@ -29,10 +63,20 @@ export async function registerCore(app: FastifyInstance, opts: CoreHttpOptions &
   })
 
   // genReqId·requestIdHeader 대신 훅으로 정해 두 프레임워크의 동작을 맞춘다.
+  let warned = false
   app.addHook('onRequest', async (request: FastifyRequest, reply) => {
-    const id = resolveRequestId(request.headers['x-request-id'] as string | undefined)
-    ;(request as { id: string }).id = id
-    void reply.header(REQUEST_ID_HEADER, id)
+    const incoming = request.headers['x-request-id']
+    const valid = typeof incoming === 'string' && resolveRequestId(incoming) === incoming
+    // 옵션이 적용됐다면 유효한 헤더는 그대로 id가 되고, 아니면 기본 id(req-N)가 아니다.
+    const configured = valid ? request.id === incoming : !/^req-\d+$/.test(request.id)
+    if (!configured) {
+      ;(request as { id: string }).id = resolveRequestId(typeof incoming === 'string' ? incoming : undefined)
+      if (!warned) {
+        warned = true
+        app.log.warn('fastifyRequestIdOptions 없이 만든 Fastify 앱입니다. 로그의 reqId가 응답의 X-Request-Id와 다를 수 있습니다.')
+      }
+    }
+    void reply.header(REQUEST_ID_HEADER, request.id)
   })
 
   const config: CoreRouteConfig = { sillplateCore: true }
@@ -41,7 +85,7 @@ export async function registerCore(app: FastifyInstance, opts: CoreHttpOptions &
   app.get(CORE_PATHS[2], { config }, async (_req, reply) => send(reply, handlers.config()))
 
   app.setErrorHandler((err, req, reply) => {
-    const { status, body } = errorToProblem(err, { requestId: req.id, typeBaseUrl })
+    const { status, body } = errorToProblem(err, { requestId: req.id, typeBaseUrl }, fastifyError(err))
     if (status >= 500) req.log.error({ err }, 'unhandled error')
     return sendProblem(reply, status, body)
   })

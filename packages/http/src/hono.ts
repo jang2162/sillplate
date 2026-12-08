@@ -1,4 +1,5 @@
 import type { Context, Hono } from 'hono'
+import { HTTPException } from 'hono/http-exception'
 import { CORE_PATHS, errorToProblem, PROBLEM_CONTENT_TYPE, REQUEST_ID_HEADER } from './adapter-shared.ts'
 import { createCoreHandlers } from './core-routes.ts'
 import type { CoreHttpOptions, CoreResponse } from './core-routes.ts'
@@ -31,15 +32,16 @@ function problemResponse(c: Context, status: number, body: unknown) {
   return c.body(JSON.stringify(body), status as 400)
 }
 
-/** 서비스 라우트를 붙이기 전에 부른다. 미들웨어는 이후에 등록된 라우트에만 적용된다. */
+/** 서비스 라우트보다 먼저 부른다. 미들웨어는 이후에 등록된 라우트에만 적용된다. 예약 경로 검사는 라우트를 다 붙인 뒤 `checkRoutes`로 한다. */
 export function mountCore(app: Hono<any>, opts: CoreHttpOptions & { typeBaseUrl?: string }): void {
   const { typeBaseUrl } = opts
   const handlers = createCoreHandlers(opts)
 
   app.use('*', async (c, next) => {
     const id = requestIdOf(c)
-    c.header(REQUEST_ID_HEADER, id)
     await next()
+    // 핸들러가 new Response()를 돌려줘도 헤더가 남도록 응답이 정해진 뒤에 붙인다.
+    c.header(REQUEST_ID_HEADER, id)
   })
 
   const health = (c: Context) => respond(c, handlers.health())
@@ -51,7 +53,11 @@ export function mountCore(app: Hono<any>, opts: CoreHttpOptions & { typeBaseUrl?
   app.get(CORE_PATHS[2], config)
 
   app.onError((err, c) => {
-    const { status, body } = errorToProblem(err, { requestId: requestIdOf(c), typeBaseUrl })
+    const { status, body } = errorToProblem(
+      err,
+      { requestId: requestIdOf(c), typeBaseUrl },
+      err instanceof HTTPException ? { status: err.status } : undefined,
+    )
     if (status >= 500) console.error(err) // 응답에는 싣지 않는다. 서비스가 로깅을 바꾸려면 onError를 다시 지정한다.
     return problemResponse(c, status, body)
   })
@@ -62,7 +68,7 @@ export function mountCore(app: Hono<any>, opts: CoreHttpOptions & { typeBaseUrl?
   })
 }
 
-/** 서비스가 라우트를 다 붙인 뒤 부른다. core 핸들러가 아닌 라우트가 예약 경로를 쓰면 던진다. */
+/** 서비스가 라우트를 다 붙인 뒤 부른다. core 핸들러가 아닌 라우트와 미들웨어 경로(`use`)가 예약 경로를 쓰면 던진다. */
 export function checkRoutes(app: Hono<any>): void {
   const paths = app.routes.filter((r) => !coreHandlers.has(r.handler)).map((r) => r.path)
   assertNoReservedConflict(paths, [])

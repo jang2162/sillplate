@@ -81,6 +81,7 @@
 
 - 들어온 `X-Request-Id`가 `^[A-Za-z0-9._-]{1,128}$`이면 그대로 쓴다.
 - 그렇지 않으면(길이 초과, 줄바꿈·제어 문자·공백 포함 등) 원문을 반사하지 않고 새 UUIDv7을 만든다. 로그 주입과 헤더 분리 공격을 막기 위해서다.
+- Fastify에서는 `Fastify({ ...fastifyRequestIdOptions })`(`@sillplate/http/fastify`)로 앱을 만든다. 이 옵션이 `genReqId`로 같은 규칙을 적용해 로그의 `reqId`와 응답 헤더가 같아진다. Fastify의 `requestIdHeader` 옵션은 원문을 검증 없이 반사하므로 쓰지 않는다. 옵션 없이 만든 앱도 응답 헤더·본문의 ID는 검증하지만 로그의 `reqId`와 달라질 수 있어 `registerCore`가 한 번 경고한다.
 
 ## 3. 근거
 

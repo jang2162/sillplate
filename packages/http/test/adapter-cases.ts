@@ -8,6 +8,8 @@ export type AdapterCase = {
   request: AdapterRequest
   /** true면 이 케이스 동안 readiness 검사가 실패한다. */
   failReady?: boolean
+  /** 지정하면 그 어댑터에서만 돈다. */
+  only?: 'fastify' | 'hono'
   expected: { status: number; contentType: RegExp; check?: (res: AdapterResponse, json: Record<string, any>) => void }
 }
 
@@ -127,6 +129,54 @@ export const cases: AdapterCase[] = [
       check: (r, b) => {
         expect(b).toMatchObject({ status: 400, code: 'validation_failed' })
         expect(b.requestId).toBe(r.headers['x-request-id'])
+      },
+    },
+  },
+  {
+    name: 'plain Error carrying .status = 404 is still a 500 (arbitrary errors are not trusted)',
+    request: { method: 'GET', path: '/svc/fake-status' },
+    expected: { status: 500, contentType: problem, check: (_r, b) => expect(b).toMatchObject({ status: 500, code: 'internal_error' }) },
+  },
+  {
+    name: 'plain Error carrying .statusCode = 404 is still a 500 in hono (statusCode is a Fastify convention only)',
+    request: { method: 'GET', path: '/svc/fake-status-code' },
+    only: 'hono',
+    expected: { status: 500, contentType: problem, check: (_r, b) => expect(b).toMatchObject({ code: 'internal_error' }) },
+  },
+  {
+    name: 'HTTPException(401) maps to 401 unauthenticated',
+    request: { method: 'GET', path: '/svc/http-exception-401' },
+    only: 'hono',
+    expected: { status: 401, contentType: problem, check: (_r, b) => expect(b).toMatchObject({ status: 401, code: 'unauthenticated' }) },
+  },
+  {
+    name: 'HTTPException(418) keeps its status with code bad_request',
+    request: { method: 'GET', path: '/svc/http-exception-418' },
+    only: 'hono',
+    expected: { status: 418, contentType: problem, check: (_r, b) => expect(b).toMatchObject({ status: 418, code: 'bad_request' }) },
+  },
+  {
+    name: 'handler returning a raw Response still carries X-Request-Id',
+    request: { method: 'GET', path: '/raw', headers: { 'x-request-id': 'raw-1' } },
+    only: 'hono',
+    expected: { status: 200, contentType: /^text\/plain/, check: (r) => expect(r.headers['x-request-id']).toBe('raw-1') },
+  },
+  {
+    name: 'unsupported media type is 415 bad_request',
+    request: { method: 'POST', path: '/svc/echo', headers: { 'content-type': 'application/xml' }, body: '<a/>' },
+    only: 'fastify',
+    expected: { status: 415, contentType: problem, check: (_r, b) => expect(b).toMatchObject({ status: 415, code: 'bad_request' }) },
+  },
+  {
+    name: 'fastify schema validation failure is 400 validation_failed with errors[]',
+    request: { method: 'POST', path: '/svc/schema', headers: { 'content-type': 'application/json' }, body: '{}' },
+    only: 'fastify',
+    expected: {
+      status: 400,
+      contentType: problem,
+      check: (_r, b) => {
+        expect(b).toMatchObject({ status: 400, code: 'validation_failed' })
+        expect(b.errors).toEqual([expect.objectContaining({ path: 'name', code: 'required' })])
       },
     },
   },
