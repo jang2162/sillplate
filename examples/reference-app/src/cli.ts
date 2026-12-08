@@ -19,6 +19,9 @@ import { buildServer } from './server.ts'
 
 export type CliIo = { out(line: string): void; err(line: string): void }
 
+/** 테스트가 serve를 띄우고 닫을 수 있게 한다. 진입점은 넘기지 않는다(종료는 SIGTERM·SIGINT). */
+export type ServeHooks = { stop?: AbortSignal; onListening?(url: string): void }
+
 const COMMAND = 'reference-app'
 const SOURCES = [coreDbSource]
 const USAGE = [
@@ -47,7 +50,7 @@ function parseCommand(argv: string[]): Command {
 }
 
 /** 종료 코드: 성공 0, 설정·마이그레이션 오류 1, 사용법 오류 2. 자식 프로세스 없이 테스트할 수 있게 env와 출력을 인자로 받는다. */
-export async function runCli(argv: string[], env: Record<string, string | undefined>, io: CliIo): Promise<number> {
+export async function runCli(argv: string[], env: Record<string, string | undefined>, io: CliIo, hooks: ServeHooks = {}): Promise<number> {
   let command: Command
   try {
     command = parseCommand(argv)
@@ -63,7 +66,7 @@ export async function runCli(argv: string[], env: Record<string, string | undefi
     const config = readConfig(env, (m) => io.err(`경고: ${m}`))
     if (command === 'migrate') return await migrate(config, io)
     if (command === 'migrate status') return await migrateStatus(config, io)
-    return await serve(config)
+    return await serve(config, hooks)
   } catch (e) {
     // 사람이 고칠 수 있는 오류는 메시지 그대로 보여 준다. ConfigError·MigrationError는 시크릿 원문을 담지 않는다.
     if (e instanceof ConfigError || e instanceof MigrationError || e instanceof MigrationPendingError) {
@@ -133,11 +136,14 @@ async function migrateStatus(config: AppConfig, io: CliIo): Promise<number> {
   }
 }
 
-/** SIGTERM·SIGINT를 받으면 서버 → DB 풀 순서로 닫고 0을 돌려준다. 텔레메트리는 진입점이 마지막에 닫는다. */
-async function serve(config: AppConfig): Promise<number> {
+/** SIGTERM·SIGINT(또는 hooks.stop)를 받으면 서버 → DB 풀 순서로 닫고 0을 돌려준다. 텔레메트리는 진입점이 마지막에 닫는다. */
+async function serve(config: AppConfig, hooks: ServeHooks): Promise<number> {
   const logger = createLogger({ level: config.LOG_LEVEL, format: config.LOG_FORMAT, name: COMMAND })
   const handle = createDb(config)
-  let app: Awaited<ReturnType<typeof buildServer>>
+  // 시작(마이그레이션 포함) 중에 온 종료 신호도 받아 두었다가 시작이 끝나면 정리하고 나간다. 핸들러가 없으면 기본 동작으로 즉시 죽는다.
+  const stopped = waitForStop(hooks.stop)
+  let app: Awaited<ReturnType<typeof buildServer>> | undefined
+  let url: string
   try {
     if (config.MIGRATE_ON_START) {
       await runMigrations({ pool: handle.pool, sources: SOURCES, log: (line) => logger.info(line) })
@@ -147,26 +153,44 @@ async function serve(config: AppConfig): Promise<number> {
     const mode = await getDbMode(handle.pool)
     logger.info({ dbMode: mode }, `DB 모드: ${describeMode(mode)}`)
     app = await buildServer({ config, pool: handle.pool, logger })
-    await app.listen({ host: config.HOST, port: config.PORT })
+    url = await app.listen({ host: config.HOST, port: config.PORT })
   } catch (e) {
+    stopped.dispose()
+    await app?.close()
     await handle.close()
     throw e
   }
 
-  const signal = await new Promise<NodeJS.Signals>((resolve) => {
-    const stop = (sig: NodeJS.Signals) => {
-      // 두 번째 신호는 기본 동작(즉시 종료)으로 돌아가게 둘 다 뗀다.
-      process.off('SIGTERM', stop)
-      process.off('SIGINT', stop)
-      resolve(sig)
-    }
-    process.on('SIGTERM', stop)
-    process.on('SIGINT', stop)
-  })
-  logger.info({ signal }, '종료 신호를 받아 서버를 닫습니다')
+  hooks.onListening?.(url)
+  const reason = await stopped.promise
+  logger.info({ reason }, '종료 신호를 받아 서버를 닫습니다')
   await app.close()
   await handle.close()
   return 0
+}
+
+function waitForStop(abort?: AbortSignal): { promise: Promise<string>; dispose(): void } {
+  let dispose = () => {}
+  const promise = new Promise<string>((resolve) => {
+    const onSignal = (sig: NodeJS.Signals) => {
+      dispose()
+      resolve(sig)
+    }
+    const onAbort = () => {
+      dispose()
+      resolve('abort')
+    }
+    // 두 번째 신호는 기본 동작(즉시 종료)으로 돌아가게 첫 신호에서 모두 뗀다.
+    dispose = () => {
+      process.off('SIGTERM', onSignal)
+      process.off('SIGINT', onSignal)
+      abort?.removeEventListener('abort', onAbort)
+    }
+    process.on('SIGTERM', onSignal)
+    process.on('SIGINT', onSignal)
+    abort?.addEventListener('abort', onAbort, { once: true })
+  })
+  return { promise, dispose: () => dispose() }
 }
 
 if (import.meta.main) {

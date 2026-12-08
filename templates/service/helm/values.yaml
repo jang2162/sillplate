@@ -23,5 +23,7 @@ secrets:
 migrate:
   # false면 Job을 만들지 않는다. 앱의 MIGRATE_ON_START나 별도 단계로 마이그레이션해야 한다.
   enabled: true
+  # 잠금 대기나 멈춘 마이그레이션이 업그레이드를 끝없이 붙잡지 않게 Job 전체 실행 시간을 제한한다(초).
+  activeDeadlineSeconds: 600
 
 resources: {}

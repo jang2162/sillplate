@@ -1,7 +1,7 @@
 import { createTestDatabase, startPostgres } from '@sillplate/testing'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { runCli } from '../src/cli.ts'
-import { captureIo, validEnv } from './helpers.ts'
+import { captureIo, freePort, validEnv } from './helpers.ts'
 
 let server: Awaited<ReturnType<typeof startPostgres>>
 beforeAll(async () => {
@@ -58,6 +58,35 @@ describe('reference-app cli', () => {
     expect(await runCli(['config', 'check'], validEnv('postgres://u:p@127.0.0.1:1/x'), io)).toBe(0)
     expect(out.at(-1)).toBe('DB 모드: 확인 못 함(연결 실패)')
   })
+
+  it('serve with MIGRATE_ON_START applies migrations, becomes ready and exits 0 when stopped', async () => {
+    const env = {
+      ...validEnv(await createTestDatabase(server.url)),
+      MIGRATE_ON_START: 'true',
+      HOST: '127.0.0.1',
+      PORT: String(await freePort()),
+    }
+    const { err, io } = captureIo()
+    const stop = new AbortController()
+    let listening!: (url: string) => void
+    const url = new Promise<string>((resolve) => (listening = resolve))
+    const running = runCli(['serve'], env, io, { stop: stop.signal, onListening: listening })
+    const base = await Promise.race([
+      url,
+      running.then((code) => {
+        throw new Error(`serve exited ${code}: ${err.join('\n')}`)
+      }),
+    ])
+    const ready = await fetch(`${base}/ready`)
+    stop.abort()
+    expect(await running).toBe(0)
+    expect(ready.status).toBe(200)
+    expect(await ready.json()).toEqual({ status: 'ready', checks: { db: 'ok', migrations: 'ok' } })
+
+    const status = captureIo()
+    await runCli(['migrate', 'status'], env, status.io)
+    expect(status.out).toContain('남은 파일: 없음')
+  }, 30_000)
 
   it('exits 2 on usage errors', async () => {
     for (const argv of [['bogus'], ['migrate', 'nope'], ['config'], ['serve', '--nope']]) {

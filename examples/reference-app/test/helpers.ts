@@ -15,3 +15,13 @@ export function captureIo() {
   const err: string[] = []
   return { out, err, io: { out: (l: string) => out.push(l), err: (l: string) => err.push(l) } }
 }
+
+/** 비어 있는 포트를 하나 고른다. PORT 설정은 0을 받지 않으므로 serve 테스트가 미리 고른다. */
+export async function freePort(): Promise<number> {
+  const { createServer } = await import('node:net')
+  const srv = createServer()
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r))
+  const { port } = srv.address() as { port: number }
+  await new Promise((r) => srv.close(r))
+  return port
+}

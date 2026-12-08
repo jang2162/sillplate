@@ -4,7 +4,7 @@
 # 호스트 포트는 REFAPP_HOST_PORT(기본 3000)로 바꾼다. 셸 환경으로 주고 .env에는 넣지 않는다(.env는 앱에도 들어간다).
 #
 # DB 로그인(0단계): migrate와 app 모두 postgres 이미지의 슈퍼유저 `postgres`로 접속한다.
-#   - 첫 migrate가 슈퍼유저로 역할 app_owner/app_user/app_system을 만들어 DB 모드는 `roles`가 된다(ADR-0008 2.5).
+#   - 첫 migrate가 슈퍼유저로 역할 app_owner/app_user/app_system을 만들어 DB 모드는 `roles`가 된다(ADR-0008 「DB 모드」).
 #   - app도 슈퍼유저 로그인이라 withTenant(SET LOCAL ROLE app_user) 밖의 쿼리는 RLS를 우회한다.
 #     운영에서는 app을 슈퍼유저가 아닌 로그인으로 띄워야 한다. 로그인 분리는 1단계에서 정한다.
 

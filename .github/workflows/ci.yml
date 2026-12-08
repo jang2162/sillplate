@@ -43,7 +43,7 @@ jobs:
       - run: pnpm test
 
   gen-check:
-    # .env.example과 설정 문서는 설정 스키마에서 생성한다. 커밋된 것과 다르면 실패한다(ADR-0004 9장).
+    # .env.example과 설정 문서는 설정 스키마에서 생성한다. 커밋된 것과 다르면 실패한다(ADR-0004 「문서와 예시 파일 자동 생성」).
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -51,7 +51,13 @@ jobs:
       - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
       - run: pnpm install --frozen-lockfile
       - run: pnpm gen
-      - run: git diff --exit-code
+      # 새로 생긴(추적되지 않은) 생성물도 잡도록 diff 대신 status를 본다.
+      - run: |
+          if [ -n "$(git status --porcelain)" ]; then
+            git status --porcelain
+            git diff
+            exit 1
+          fi
 
   image:
     # 클라우드와 셀프호스트가 같은 이미지를 쓰므로 두 아키텍처를 모두 빌드해 본다. arm64는 QEMU로 돈다.

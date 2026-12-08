@@ -18,7 +18,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   const { config, pool } = deps
   // pino Logger로 두면 인스턴스의 로거 타입이 registerCore가 받는 FastifyInstance와 맞지 않는다.
   const logger: FastifyBaseLogger = deps.logger
-  // 요청 ID 옵션을 펼쳐 넣어야 로그의 reqId와 응답의 X-Request-Id가 같다(ADR-0008 2.6).
+  // 요청 ID 옵션을 펼쳐 넣어야 로그의 reqId와 응답의 X-Request-Id가 같다(ADR-0008 「요청 ID 규칙」).
   const app = Fastify({
     ...fastifyRequestIdOptions,
     loggerInstance: logger,
