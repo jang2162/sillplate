@@ -1,6 +1,87 @@
+**English** | [한국어](README.ko.md)
+
 # sillplate
 
-SaaS 서비스용 공통 라이브러리(`@sillplate/*`). 현재 0단계(기반) 준비 중입니다.
+Shared TypeScript libraries (`@sillplate/*`) for developers building SaaS services
 
-- 설계 결정: [docs/adr/](docs/adr/)
-- 전체 가이드: [docs/guides/saas-guidelines.md](docs/guides/saas-guidelines.md)
+## Overview
+
+Every SaaS service rebuilds the same foundation: config validation, database migrations, tenant isolation, HTTP error formats, and logs and traces. sillplate splits this foundation into packages so that services reuse the same rules. It is for teams that build services on Node.js and PostgreSQL and support both self-hosted and cloud deployments.
+
+## Features
+
+- Validate configuration from one environment variable schema and report every wrong value at once.
+- Generate `.env.example` and the configuration docs from the same schema so docs and code stay in sync.
+- Record PostgreSQL migrations in the `core` schema and block concurrent runs with a lock.
+- Isolate organization data with row-level security (RLS) and access it safely through `withTenant` and `withSystem`.
+- Add `/health`, `/ready`, `/api/config`, and RFC 9457 error responses to Fastify and Hono.
+- Link pino logs and OpenTelemetry traces through the request ID.
+- Test against a real PostgreSQL with Testcontainers.
+
+## Installation
+
+Requirements: Node.js 24 or later, pnpm, Docker (needed to run the reference app and the database tests)
+
+The packages are not published to npm yet. For now, clone the repository.
+
+```bash
+mise trust && mise install
+pnpm install
+```
+
+Verify the installation:
+
+```bash
+pnpm typecheck
+```
+
+## Quick Start
+
+Run the reference app (`examples/reference-app`) with Docker Compose.
+
+1. Create a `.env` file with the required settings.
+
+   ```bash
+   sed -e 's|^PUBLIC_URL=.*|PUBLIC_URL=http://localhost:3000|' \
+     -e "s|^SECRET_ENCRYPTION_KEYS=.*|SECRET_ENCRYPTION_KEYS=k1:$(openssl rand -base64 32)|" \
+     examples/reference-app/.env.example > examples/reference-app/.env
+   ```
+
+2. Start PostgreSQL, the migrations, and the app in order.
+
+   ```bash
+   docker compose -f examples/reference-app/compose.yaml up --build --wait
+   ```
+
+3. Check the status.
+
+   ```bash
+   curl http://localhost:3000/ready
+   ```
+
+   ```json
+   {"status":"ready","checks":{"db":"ok","migrations":"ok"}}
+   ```
+
+When you are done, remove the containers and the volume.
+
+```bash
+docker compose -f examples/reference-app/compose.yaml down -v
+```
+
+## Configuration
+
+The core environment variables are listed in a table in [Core configuration](docs/guides/configuration.md). The reference app requires `PUBLIC_URL` and `SECRET_ENCRYPTION_KEYS`.
+
+## Documentation
+
+- [Full guide](docs/guides/saas-guidelines.md)
+- [Core configuration](docs/guides/configuration.md)
+
+## Contributing
+
+Issues and pull requests are welcome. Every commit needs a DCO sign-off (`git commit -s`). See [CONTRIBUTING.md](CONTRIBUTING.md) for details.
+
+## License
+
+MIT License. See [LICENSE](LICENSE) for details.

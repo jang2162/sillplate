@@ -1,0 +1,88 @@
+<!-- source: README.md @ v0.1.0 -->
+[English](README.md) | **한국어**
+
+# sillplate
+
+SaaS 서비스를 만드는 개발자를 위한 공통 TypeScript 라이브러리 모음(`@sillplate/*`)
+
+## 소개
+
+여러 SaaS 서비스는 설정 검증, DB 마이그레이션, 테넌트 격리, HTTP 오류 형식, 로그·트레이스를 서비스마다 다시 만듭니다. sillplate는 이 공통 기반을 패키지로 나눠 서비스가 같은 규칙을 그대로 가져다 쓰게 합니다. Node.js와 PostgreSQL로 서비스를 만들고 셀프호스트와 클라우드를 함께 지원하려는 팀을 위한 것입니다.
+
+## 주요 기능
+
+- 환경 변수 스키마 하나로 설정을 검증하고, 틀린 항목을 한꺼번에 알려 줍니다.
+- 같은 스키마에서 `.env.example`과 설정 문서를 생성해 문서와 코드가 어긋나지 않게 합니다.
+- PostgreSQL 마이그레이션을 `core` 스키마에 기록하고, 동시 실행을 잠금으로 막습니다.
+- 행 수준 보안(RLS)으로 조직 데이터를 격리하고, `withTenant`·`withSystem`으로 안전하게 접근합니다.
+- Fastify와 Hono에 `/health`, `/ready`, `/api/config`와 RFC 9457 오류 형식을 붙입니다.
+- pino 로그와 OpenTelemetry 트레이스를 요청 ID로 연결합니다.
+- Testcontainers로 실제 PostgreSQL에서 테스트합니다.
+
+## 설치
+
+요구 사항: Node.js 24 이상, pnpm, Docker(기준 앱 실행과 DB 테스트에 필요)
+
+패키지는 아직 npm에 배포하지 않았습니다. 지금은 저장소를 클론해 사용합니다.
+
+```bash
+mise trust && mise install
+pnpm install
+```
+
+설치를 확인합니다.
+
+```bash
+pnpm typecheck
+```
+
+## 빠른 시작
+
+기준 앱(`examples/reference-app`)을 Docker Compose로 띄웁니다.
+
+1. 필수 설정을 채운 `.env`를 만듭니다.
+
+   ```bash
+   sed -e 's|^PUBLIC_URL=.*|PUBLIC_URL=http://localhost:3000|' \
+     -e "s|^SECRET_ENCRYPTION_KEYS=.*|SECRET_ENCRYPTION_KEYS=k1:$(openssl rand -base64 32)|" \
+     examples/reference-app/.env.example > examples/reference-app/.env
+   ```
+
+2. PostgreSQL, 마이그레이션, 앱을 차례로 띄웁니다.
+
+   ```bash
+   docker compose -f examples/reference-app/compose.yaml up --build --wait
+   ```
+
+3. 상태를 확인합니다.
+
+   ```bash
+   curl http://localhost:3000/ready
+   ```
+
+   ```json
+   {"status":"ready","checks":{"db":"ok","migrations":"ok"}}
+   ```
+
+끝나면 볼륨까지 지웁니다.
+
+```bash
+docker compose -f examples/reference-app/compose.yaml down -v
+```
+
+## 설정
+
+core 공통 환경 변수는 [core 공통 설정](docs/guides/configuration.md) 문서에 표로 있습니다. 기준 앱은 `PUBLIC_URL`과 `SECRET_ENCRYPTION_KEYS`를 반드시 요구합니다.
+
+## 문서
+
+- [전체 가이드](docs/guides/saas-guidelines.md)
+- [core 공통 설정](docs/guides/configuration.md)
+
+## 기여하기
+
+이슈와 풀 리퀘스트를 환영합니다. 모든 커밋에 DCO 서명(`git commit -s`)이 필요합니다. 자세한 내용은 [CONTRIBUTING.md](CONTRIBUTING.md)를 보세요.
+
+## 라이선스
+
+MIT License. 자세한 내용은 [LICENSE](LICENSE)를 보세요.
