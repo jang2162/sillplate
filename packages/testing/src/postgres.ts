@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto'
+import net from 'node:net'
 import { PostgreSqlContainer } from '@testcontainers/postgresql'
 import pg from 'pg'
 
@@ -30,12 +31,15 @@ export async function createTestDatabase(url: string): Promise<string> {
   return next.toString()
 }
 
+/** `createDb`의 `CLOSE_TIMEOUT_MS`와 같은 값이다. 서버가 응답하지 않을 때만 쓰인다. */
+const CLOSE_TIMEOUT_MS = 2_000
+
 /**
- * `pg.Pool`을 만들되 `end()`가 모든 연결의 소켓이 닫힌 뒤에 resolve되게 한다.
+ * `pg.Pool`을 만들되 `end()`가 모든 연결의 소켓이 닫힌 뒤에 끝나게 한다(서버가 응답하지 않으면 2초 뒤 남은 소켓을 끊고 끝난다).
  * 풀을 닫은 직후 서버를 내리거나(`stop()`) 연결을 끊는(`DROP DATABASE ... WITH (FORCE)`) 테스트는 이것을 쓴다.
  * `new pg.Pool`을 그대로 쓰면 그 사이에 열린 연결이 서버의 `57P01`(terminating connection due to administrator command)을
  * 받아 처리되지 않은 오류가 되고, 테스트가 모두 통과해도 Vitest가 실패한다. 오류를 삼키지 않고 경합 자체를 없앤다.
- * 경합의 원인은 `@sillplate/db`의 `createDb` 주석에 있다(이 패키지는 db에 의존하지 않아 같은 처리를 따로 둔다).
+ * 경합과 상한의 이유는 `@sillplate/db`의 `createDb`(`trackConnections`) 주석에 있다(이 패키지는 db에 의존하지 않아 같은 처리를 따로 둔다).
  */
 export function createTestPool(config: pg.PoolConfig): pg.Pool {
   const pool = new pg.Pool(config)
@@ -45,8 +49,12 @@ export function createTestPool(config: pg.PoolConfig): pg.Pool {
   pool.on('remove', (client) => open.delete(client))
   const allClosed = () =>
     new Promise<void>((resolve) => {
+      const timer = setTimeout(() => {
+        for (const client of open) client.connection.stream.destroy()
+      }, CLOSE_TIMEOUT_MS)
       const check = () => {
         if (open.size > 0) return
+        clearTimeout(timer)
         pool.off('remove', check)
         resolve()
       }
@@ -54,10 +62,67 @@ export function createTestPool(config: pg.PoolConfig): pg.Pool {
       check()
     })
   const end = pool.end.bind(pool)
-  // Kysely의 destroy()도 이 end()를 부른다. 콜백 형태는 테스트에서 쓰지 않는다.
-  pool.end = (async () => {
+  const endAndWait = async () => {
     await end()
     await allClosed()
+  }
+  // Kysely의 destroy()도 이 end()를 부른다. 콜백 형태는 pg.Pool처럼 끝나면(실패면 오류를 넘겨) 콜백을 부른다.
+  pool.end = ((callback?: (err?: Error) => void) => {
+    if (!callback) return endAndWait()
+    endAndWait().then(() => callback(), callback)
   }) as pg.Pool['end']
   return pool
+}
+
+export type StallingProxy = {
+  /** `url`의 호스트·포트를 프록시로 바꾼 URL. */
+  url: string
+  /** 이후로 양쪽 어느 쪽으로도 아무것도 전달하지 않고 연결도 닫지 않는다. 멈춘 서버나 끊긴 네트워크를 흉내 낸다. */
+  stall(): void
+  close(): Promise<void>
+}
+
+/** Postgres 앞에 두는 TCP 프록시. 서버가 응답하지 않을 때의 종료 경로를 시험할 때 쓴다. */
+export async function startStallingProxy(url: string): Promise<StallingProxy> {
+  const target = new URL(url)
+  let stalled = false
+  const sockets = new Set<net.Socket>()
+  // allowHalfOpen: 클라이언트가 half-close(FIN)해도 자동으로 FIN을 돌려주지 않게 한다. 멈춘 뒤 FIN이 가면 흉내가 깨진다.
+  const server = net.createServer({ allowHalfOpen: true }, (down) => {
+    const up = net.connect({ host: target.hostname, port: Number(target.port), allowHalfOpen: true })
+    for (const [from, to] of [
+      [down, up],
+      [up, down],
+    ] as const) {
+      sockets.add(from)
+      from.on('data', (chunk) => {
+        if (!stalled) to.write(chunk)
+      })
+      from.on('end', () => {
+        if (!stalled) to.end()
+      })
+      // 프록시 자신의 소켓 오류다. 시험 대상 코드의 오류가 아니므로 반대쪽을 끊기만 한다.
+      from.on('error', () => {
+        if (!stalled) to.destroy()
+      })
+      from.on('close', () => {
+        sockets.delete(from)
+        if (!stalled) to.destroy()
+      })
+    }
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const proxied = new URL(url)
+  proxied.hostname = '127.0.0.1'
+  proxied.port = String((server.address() as net.AddressInfo).port)
+  return {
+    url: proxied.toString(),
+    stall: () => {
+      stalled = true
+    },
+    close: async () => {
+      for (const socket of sockets) socket.destroy()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    },
+  }
 }

@@ -1,6 +1,6 @@
 import type pg from 'pg'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { createTestDatabase, createTestPool, startPostgres } from '../src/index.ts'
+import { createTestDatabase, createTestPool, startPostgres, startStallingProxy } from '../src/index.ts'
 
 let server: Awaited<ReturnType<typeof startPostgres>>
 
@@ -30,8 +30,53 @@ describe('createTestPool', () => {
     expect([...closed.values()]).toEqual([true, true, true])
   })
 
+  // 서버가 멈추면 FIN이 오지 않아 소켓이 TCP 타임아웃까지 안 닫힌다. 상한(2초) 뒤 남은 소켓을 끊고 끝나야 한다.
+  it('end() still resolves and closes every socket when the server stops responding', async () => {
+    const proxy = await startStallingProxy(await createTestDatabase(server.url))
+    try {
+      const pool = createTestPool({ connectionString: proxy.url, max: 2 })
+      const closed = trackClosed(pool)
+      const clients = await Promise.all([pool.connect(), pool.connect()])
+      for (const client of clients) client.release()
+      proxy.stall()
+
+      const started = Date.now()
+      await pool.end()
+
+      expect(Date.now() - started).toBeLessThan(5_000)
+      expect([...closed.values()]).toEqual([true, true])
+    } finally {
+      await proxy.close()
+    }
+  }, 15_000)
+
+  it('end(callback) calls back after every connection has closed', async () => {
+    const pool = createTestPool({ connectionString: await createTestDatabase(server.url), max: 2 })
+    const closed = trackClosed(pool)
+    const clients = await Promise.all([pool.connect(), pool.connect()])
+    for (const client of clients) client.release()
+
+    const first = new Promise<Error | undefined>((resolve) => pool.end((err?: Error) => resolve(err)))
+    // pg.Pool처럼 두 번째 end는 콜백에 오류를 넘긴다.
+    const second = new Promise<Error | undefined>((resolve) => pool.end((err?: Error) => resolve(err)))
+
+    expect(await first).toBeUndefined()
+    expect([...closed.values()]).toEqual([true, true])
+    expect((await second)?.message).toBe('Called end on pool more than once')
+  })
+
   it('end() resolves on a pool that never connected', async () => {
     const pool = createTestPool({ connectionString: server.url })
     await expect(pool.end()).resolves.toBeUndefined()
   })
 })
+
+/** 풀이 만든 클라이언트마다 소켓이 닫혔는지('end')를 기록한다. */
+function trackClosed(pool: pg.Pool): Map<pg.PoolClient, boolean> {
+  const closed = new Map<pg.PoolClient, boolean>()
+  pool.on('connect', (client) => {
+    closed.set(client, false)
+    client.once('end', () => closed.set(client, true))
+  })
+  return closed
+}

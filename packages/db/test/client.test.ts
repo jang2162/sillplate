@@ -1,4 +1,4 @@
-import { startPostgres } from '@sillplate/testing'
+import { startPostgres, startStallingProxy } from '@sillplate/testing'
 import type pg from 'pg'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createDb } from '../src/index.ts'
@@ -43,4 +43,28 @@ describe('createDb close', () => {
     expect(closed.size).toBe(2)
     expect([...closed.values()]).toEqual([true, true])
   })
+
+  // 서버가 멈추면 FIN이 오지 않는다. SIGTERM 종료가 여기서 멈추지 않게 상한(2초) 뒤 남은 소켓을 끊고 끝나야 한다.
+  it('still resolves and closes every socket when the server stops responding', async () => {
+    const proxy = await startStallingProxy(server.url)
+    try {
+      const handle = createDb({ DATABASE_URL: proxy.url, DATABASE_POOL_MAX: 2 })
+      const closed = new Map<pg.PoolClient, boolean>()
+      handle.pool.on('connect', (client) => {
+        closed.set(client, false)
+        client.once('end', () => closed.set(client, true))
+      })
+      const clients = await Promise.all([handle.pool.connect(), handle.pool.connect()])
+      for (const client of clients) client.release()
+      proxy.stall()
+
+      const started = Date.now()
+      await handle.close()
+
+      expect(Date.now() - started).toBeLessThan(5_000)
+      expect([...closed.values()]).toEqual([true, true])
+    } finally {
+      await proxy.close()
+    }
+  }, 15_000)
 })

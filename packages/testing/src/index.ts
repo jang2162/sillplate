@@ -1,2 +1,2 @@
-export { createTestDatabase, createTestPool, startPostgres } from './postgres.ts'
-export type { StartedPostgres } from './postgres.ts'
+export { createTestDatabase, createTestPool, startPostgres, startStallingProxy } from './postgres.ts'
+export type { StallingProxy, StartedPostgres } from './postgres.ts'
