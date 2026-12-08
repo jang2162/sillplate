@@ -1,0 +1,37 @@
+{
+  "version": 3,
+  "form": "ruler",
+  "agents": [
+    "claude",
+    "codex",
+    "opencode"
+  ],
+  "sources": {
+    "default": {
+      "server": "https://guideline.develma.com",
+      "items": [
+        "mcp/codegraph",
+        "mcp/context7",
+        "rules/base",
+        "rules/base/orca",
+        "rules/codegraph",
+        "rules/lefthook",
+        "rules/mise",
+        "rules/oxc",
+        "rules/public-docs",
+        "rules/ruler",
+        "skills/guideline-export",
+        "skills/guideline-sync",
+        "skills/orca-worker"
+      ],
+      "required": [
+        "rules/base",
+        "rules/lefthook",
+        "rules/mise",
+        "rules/oxc",
+        "rules/public-docs",
+        "rules/ruler"
+      ]
+    }
+  }
+}

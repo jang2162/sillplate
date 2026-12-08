@@ -2,7 +2,7 @@
 
 - 작성: 2026-12-08
 - 대상: `sillplate` 저장소에서 0단계를 진행하는 사람(또는 에이전트)
-- 근거 문서: `saas-guidelines.md`, `adr/0001`~`0006` (모두 결정됨). 이 문서는 요약이며, 내용이 다르면 근거 문서가 우선한다.
+- 근거 문서: `docs/guides/saas-guidelines.md`, `docs/adr/0001`~`0006` (모두 결정됨). 이 문서는 요약이며, 내용이 다르면 근거 문서가 우선한다.
 
 ## 1. 이름
 
@@ -44,5 +44,5 @@
 ## 5. 저장소에 함께 둘 것
 
 - `docs/adr/`: ADR-0001~0006 복사본. 이후 결정은 이 저장소에서 ADR로 이어서 기록.
-- `docs/saas-guidelines.md`: 가이드 복사본(또는 링크).
+- `docs/guides/saas-guidelines.md`: 가이드 복사본(또는 링크).
 - `AGENTS.md`: 기존 개인 프로젝트 관례(mise, lefthook, oxc, guideline-manage)를 따른다.
