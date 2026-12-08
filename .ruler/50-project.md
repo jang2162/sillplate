@@ -38,5 +38,5 @@ SaaS 서비스들이 함께 쓰는 공통 라이브러리 모노레포입니다.
 | 생성물(`.env.example`, 설정 문서) 갱신 | `pnpm gen` 뒤 `git status --porcelain`이 비어 있어야 함 |
 | 빌드 | `pnpm build` |
 | 기준 앱 실행 확인(Compose, 3개 경로가 200) | `REFAPP_HOST_PORT=<빈 포트> SMOKE_PROJECT=<고유 이름> scripts/smoke.sh` |
-| 변경 기록 추가 | `pnpm changeset` |
+| 변경 기록 추가 | `pnpm changeset` (대화형이라 에이전트는 `.changeset/<이름>.md`에 frontmatter `'<패키지>': patch`와 본문을 직접 쓴다) |
 | 지침 생성물 갱신 | `pnpm exec guideline apply` |
