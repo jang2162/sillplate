@@ -62,7 +62,7 @@ describe('runMigrations', () => {
     await cp(fixture('pkg-a'), dir, { recursive: true })
     const source: MigrationSource = { name: 'pkg-a', dir, major: 0 }
     await runMigrations({ pool, sources: [source] })
-    await writeFile(join(dir, '0002_b.sql'), 'CREATE TABLE pkg_a_two (id int PRIMARY KEY, extra int);')
+    await writeFile(join(dir, '0002_b.sql'), 'CREATE TABLE core.pkg_a_two (id int PRIMARY KEY, extra int);')
     const err = await runMigrations({ pool, sources: [source] }).catch((e: unknown) => e)
     expect(err).toBeInstanceOf(MigrationError)
     expect((err as Error).message).toBe('이미 적용된 마이그레이션이 바뀌었습니다: pkg-a 0002_b.sql')
@@ -84,9 +84,9 @@ describe('runMigrations', () => {
 
   it('failed file rolls back and stops', async () => {
     const dir = await tempDir({
-      '0001_ok.sql': 'CREATE TABLE ok_t (id int);',
-      '0002_bad.sql': 'CREATE TABLE half_t (id int);\nSELECT * FROM does_not_exist;',
-      '0003_never.sql': 'CREATE TABLE never_t (id int);',
+      '0001_ok.sql': 'CREATE TABLE core.ok_t (id int);',
+      '0002_bad.sql': 'CREATE TABLE core.half_t (id int);\nSELECT * FROM does_not_exist;',
+      '0003_never.sql': 'CREATE TABLE core.never_t (id int);',
     })
     const source: MigrationSource = { name: 'fail', dir, major: 0 }
     const err = await runMigrations({ pool, sources: [source] }).catch((e: unknown) => e)
@@ -94,14 +94,48 @@ describe('runMigrations', () => {
     expect((err as Error).message).toContain('0002_bad.sql')
     const recorded = await rows('SELECT name FROM core.schema_migrations')
     expect(recorded.map((r) => r.name)).toEqual(['0001_ok.sql'])
-    const tables = await rows("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' ORDER BY 1")
+    const tables = await rows(
+      "SELECT table_name FROM information_schema.tables WHERE table_schema = 'core' AND table_name LIKE '%\\_t' ORDER BY 1",
+    )
     expect(tables.map((r) => r.table_name)).toEqual(['ok_t'])
+  })
+
+  it('runs core files as app_owner in roles mode and resets the role after a failure', async () => {
+    const dir = await tempDir({
+      '0001_ok.sql': 'CREATE TABLE core.owned_t (id int);',
+      '0002_bad.sql': 'SELECT * FROM does_not_exist;',
+    })
+    // 연결 하나뿐인 풀이라 실패 뒤 같은 연결의 역할을 확인할 수 있다.
+    const single = new pg.Pool({ connectionString: pool.options.connectionString, max: 1 })
+    try {
+      await expect(runMigrations({ pool: single, sources: [{ name: 'own', dir, major: 0 }] })).rejects.toThrow(MigrationError)
+      const who = await single.query('SELECT current_user AS u, session_user AS s')
+      expect(who.rows[0].u).toBe(who.rows[0].s)
+    } finally {
+      await single.end()
+    }
+    expect(await rows("SELECT tableowner FROM pg_tables WHERE schemaname = 'core' AND tablename = 'owned_t'")).toEqual([
+      { tableowner: 'app_owner' },
+    ])
+
+    let serviceUser = ''
+    await runMigrations({
+      pool,
+      sources: [],
+      service: {
+        name: 'svc',
+        migrate: async ({ pool: p }) => {
+          serviceUser = (await p.query('SELECT current_user AS u')).rows[0].u
+        },
+      },
+    })
+    expect(serviceUser).not.toBe('app_owner')
   })
 
   it('no-transaction header runs outside transaction', async () => {
     const dir = await tempDir({
-      '0001_t.sql': 'CREATE TABLE idx_t (id int);',
-      '0002_idx.sql': '-- sillplate:no-transaction\nCREATE INDEX CONCURRENTLY idx_t_id ON idx_t (id);',
+      '0001_t.sql': 'CREATE TABLE core.idx_t (id int);',
+      '0002_idx.sql': '-- sillplate:no-transaction\nCREATE INDEX CONCURRENTLY idx_t_id ON core.idx_t (id);',
     })
     const { applied } = await runMigrations({ pool, sources: [{ name: 'idx', dir, major: 0 }] })
     expect(applied).toEqual(['idx 0001_t.sql', 'idx 0002_idx.sql'])
@@ -120,8 +154,8 @@ describe('runMigrations', () => {
     // major 0을 version 2까지 적용한 DB. 0001이 만든 pkg_a_one 테이블이 이미 있다.
     await runMigrations({ pool, sources: [pkgA()] })
     const dir = await tempDir({
-      '0001_a.sql': 'CREATE TABLE pkg_a_one (id int PRIMARY KEY);', // 실행되면 "이미 존재" 오류
-      '0002_c.sql': 'CREATE TABLE pkg_a_three (id int PRIMARY KEY);',
+      '0001_a.sql': 'CREATE TABLE core.pkg_a_one (id int PRIMARY KEY);', // 실행되면 "이미 존재" 오류
+      '0002_c.sql': 'CREATE TABLE core.pkg_a_three (id int PRIMARY KEY);',
     })
     const next: MigrationSource = { name: 'pkg-a', dir, major: 1, baseline: 1, requires: { major: 0, version: 2 } }
     const { applied } = await runMigrations({ pool, sources: [next] })

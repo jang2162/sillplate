@@ -66,7 +66,12 @@
 - 판정은 core 마이그레이션을 적용하기 **전에** 한 번 한다. 결과는 `core.db_mode`(한 행)에 기록하고 **한 번 정하면 바꾸지 않는다.**
 - `app.system` 우회 설정은 `single` 모드에서만 정책에 들어간다. `roles` 모드에서는 `app_system` 역할이 RLS를 우회하므로 정책에 우회 조건이 없다. 패키지 밖에서 `app.system`을 직접 설정하지 않는다.
 - `roles` 모드에서 마이그레이션 실행 중에는 `SET ROLE app_owner`로 객체를 만들어 소유자를 `app_owner`로 통일한다.
+  - `SET ROLE app_owner`는 잠금 연결에서 core 파일을 실행할 때만 쓴다. 서비스 훅(`service.migrate`)은 풀의 다른 연결에서 로그인 사용자로 돌므로 서비스 객체의 소유자는 로그인 사용자다. 그래도 `FORCE ROW LEVEL SECURITY` 때문에 RLS를 따르고, `core.enable_tenant_rls`의 GRANT는 테이블 소유자 권한으로 실행된다.
+  - 스키마 `core`와 `core.schema_migrations`·`core.db_mode`는 모드를 정하기 전에 로그인 사용자가 만들므로 로그인 사용자 소유다. `roles` 모드를 정할 때 `app_owner`에 `core` 스키마 `USAGE, CREATE`(GRANT OPTION 포함), `core.schema_migrations`에 `SELECT, INSERT`, `core.db_mode`에 `SELECT`를 준다. 기록 행은 core 파일과 같은 트랜잭션에서 `app_owner`로 넣는다.
+  - `app_owner`는 `public`에 객체를 만들 권한이 없다. core 객체는 `core` 스키마에 둔다(ADR-0005 4장).
+- 역할 판정은 보수적으로 한다. 현재 사용자가 슈퍼유저면 없는 역할을 만들고 세 역할을 `WITH INHERIT TRUE, SET TRUE`로 받는다. 슈퍼유저가 아니면 세 역할이 이미 있고 모두 `SET ROLE`할 수 있을 때만 `roles`다(PG16부터 CREATEROLE 사용자는 BYPASSRLS 역할을 만들 수 없다). `roles` 모드에서는 실행할 때마다 `app_user`에 SUPERUSER·BYPASSRLS가 없고 `app_system`에 BYPASSRLS가 있는지 확인한다.
 - `core.enable_tenant_rls(regclass)`는 `ENABLE`·`FORCE ROW LEVEL SECURITY`와 정책 `tenant_isolation`을 만들고 두 번 불러도 오류가 없다(정책은 `DROP POLICY IF EXISTS` 후 생성). 조직이 설정되지 않으면 아무 행도 보이지 않는다(fail closed).
+- 정책 식은 `org_id = NULLIF(current_setting('app.org_id', true), '')::uuid`다. `set_config(..., true)`로 설정한 값은 트랜잭션이 끝나면 미설정(NULL)이 아니라 빈 문자열로 남아, 같은 연결의 다음 트랜잭션에서 `::uuid` 변환이 오류를 낸다. 빈 문자열을 NULL로 바꿔 아무 행도 보이지 않게 한다(ADR-0002 2.5의 식을 이렇게 보강한다).
 
 ### 2.6 요청 ID 규칙 (ADR-0006 보강)
 

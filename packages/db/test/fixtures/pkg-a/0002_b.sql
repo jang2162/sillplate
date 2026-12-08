@@ -1,1 +1,1 @@
-CREATE TABLE pkg_a_two (id int PRIMARY KEY);
+CREATE TABLE core.pkg_a_two (id int PRIMARY KEY);

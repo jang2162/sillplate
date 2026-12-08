@@ -1,5 +1,7 @@
 import type pg from 'pg'
 import { MigrationError } from '../errors.ts'
+import { ensureDbMode } from '../mode.ts'
+import type { DbMode } from '../mode.ts'
 import { readMigrationFiles } from './files.ts'
 import type { MigrationFile, MigrationSource } from './files.ts'
 
@@ -136,6 +138,21 @@ async function applyStep(client: pg.PoolClient, source: MigrationSource, file: M
   }
 }
 
+/** roles 모드면 core 파일을 app_owner로 실행해 core 객체의 소유자를 app_owner로 맞춘다(ADR-0008 2.5). */
+async function asOwner(client: pg.PoolClient, mode: DbMode, fn: () => Promise<void>): Promise<void> {
+  if (mode !== 'roles') return fn()
+  // 세션 단위 SET ROLE은 파일 트랜잭션이 ROLLBACK돼도 남으므로 실패해도 되돌린다.
+  await client.query('SET ROLE app_owner')
+  try {
+    await fn()
+  } catch (e) {
+    // 원래 오류를 가리지 않는다. 되돌리기에 실패하면 withLock이 연결을 버린다.
+    await client.query('RESET ROLE').catch(() => undefined)
+    throw e
+  }
+  await client.query('RESET ROLE')
+}
+
 async function withLock<T>(pool: pg.Pool, log: (line: string) => void, fn: (client: pg.PoolClient) => Promise<T>): Promise<T> {
   const client = await pool.connect()
   let broken: Error | undefined
@@ -149,6 +166,8 @@ async function withLock<T>(pool: pg.Pool, log: (line: string) => void, fn: (clie
     return await fn(client)
   } finally {
     try {
+      // 실패 경로에서 역할이 바뀐 채 풀에 돌아가지 않게 한 번 더 되돌린다.
+      await client.query('RESET ROLE')
       await client.query('SELECT pg_advisory_unlock($1)', [MIGRATION_LOCK_KEY])
     } catch (e) {
       // 잠금을 못 풀었으면 연결을 닫아 세션 잠금이 사라지게 한다.
@@ -185,25 +204,33 @@ export async function runMigrations(opts: {
       PRIMARY KEY (package, major, version)
     )`)
 
+    // core 파일을 적용하기 전에 모드를 정한다. 0001이 core.db_mode를 읽는다.
+    const mode = await ensureDbMode(client)
+    log(`DB 모드: ${mode}`)
+
     // 잠금을 잡은 뒤 계획해야 먼저 끝난 실행기의 기록을 본다.
-    for (const { source, steps } of await planMigrations(client, sources)) {
-      const baselineSteps = steps.filter((s) => s.baselineOnly)
-      if (baselineSteps.length > 0) {
-        // 기준선 채택은 한 번에 기록한다. 중간에 멈추면 다음 실행이 같은 메이저로 보고 기준선 파일을 실행해 버린다.
-        await inTransaction(client, async () => {
-          for (const { file } of baselineSteps) await client.query(INSERT_RECORD, recordParams(source, file))
-        })
-        log(`${source.name} ${source.major}.x 기준선 ${baselineSteps.length}건 기록`)
+    const planned = await planMigrations(client, sources)
+    await asOwner(client, mode, async () => {
+      for (const { source, steps } of planned) {
+        const baselineSteps = steps.filter((s) => s.baselineOnly)
+        if (baselineSteps.length > 0) {
+          // 기준선 채택은 한 번에 기록한다. 중간에 멈추면 다음 실행이 같은 메이저로 보고 기준선 파일을 실행해 버린다.
+          await inTransaction(client, async () => {
+            for (const { file } of baselineSteps) await client.query(INSERT_RECORD, recordParams(source, file))
+          })
+          log(`${source.name} ${source.major}.x 기준선 ${baselineSteps.length}건 기록`)
+        }
+        for (const { file } of steps.filter((s) => !s.baselineOnly)) {
+          await applyStep(client, source, file)
+          applied.push(`${source.name} ${file.name}`)
+          log(`적용: ${source.name} ${file.name}`)
+        }
       }
-      for (const { file } of steps.filter((s) => !s.baselineOnly)) {
-        await applyStep(client, source, file)
-        applied.push(`${source.name} ${file.name}`)
-        log(`적용: ${source.name} ${file.name}`)
-      }
-    }
+    })
 
     if (applied.length === 0) log('적용할 마이그레이션이 없습니다.')
 
+    // 서비스 훅은 잠금 연결이 아닌 풀의 다른 연결(로그인 사용자)로 돈다.
     if (service) {
       log(`서비스 마이그레이션 실행: ${service.name}`)
       await service.migrate({ pool })
