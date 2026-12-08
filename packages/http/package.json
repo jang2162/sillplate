@@ -1,0 +1,28 @@
+{
+  "name": "@sillplate/http",
+  "version": "0.0.0",
+  "license": "MIT",
+  "files": [
+    "dist"
+  ],
+  "type": "module",
+  "exports": {
+    ".": {
+      "@sillplate/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsc -b"
+  },
+  "dependencies": {
+    "uuid": "^14.0.3"
+  },
+  "devDependencies": {
+    "zod": "4.6.7"
+  }
+}

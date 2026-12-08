@@ -1,4 +1,4 @@
 {
   "files": [],
-  "references": [{ "path": "packages/config" }, { "path": "packages/testing" }, { "path": "packages/db" }]
+  "references": [{ "path": "packages/config" }, { "path": "packages/testing" }, { "path": "packages/db" }, { "path": "packages/http" }]
 }
