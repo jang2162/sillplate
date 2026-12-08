@@ -141,6 +141,7 @@ async function serve(config: AppConfig, hooks: ServeHooks): Promise<number> {
   const logger = createLogger({ level: config.LOG_LEVEL, format: config.LOG_FORMAT, name: COMMAND })
   const handle = createDb(config)
   // 시작(마이그레이션 포함) 중에 온 종료 신호도 받아 두었다가 시작이 끝나면 정리하고 나간다. 핸들러가 없으면 기본 동작으로 즉시 죽는다.
+  // 마이그레이션 잠금을 기다리는 중의 SIGTERM도 시작이 끝날 때까지 보류되고, 두 번째 신호는 즉시 종료한다.
   const stopped = waitForStop(hooks.stop)
   let app: Awaited<ReturnType<typeof buildServer>> | undefined
   let url: string
@@ -156,8 +157,11 @@ async function serve(config: AppConfig, hooks: ServeHooks): Promise<number> {
     url = await app.listen({ host: config.HOST, port: config.PORT })
   } catch (e) {
     stopped.dispose()
-    await app?.close()
-    await handle.close()
+    try {
+      await app?.close()
+    } finally {
+      await handle.close()
+    }
     throw e
   }
 
@@ -172,6 +176,8 @@ async function serve(config: AppConfig, hooks: ServeHooks): Promise<number> {
 function waitForStop(abort?: AbortSignal): { promise: Promise<string>; dispose(): void } {
   let dispose = () => {}
   const promise = new Promise<string>((resolve) => {
+    // 이미 중단된 신호는 abort 이벤트가 다시 오지 않는다.
+    if (abort?.aborted) return resolve('abort')
     const onSignal = (sig: NodeJS.Signals) => {
       dispose()
       resolve(sig)

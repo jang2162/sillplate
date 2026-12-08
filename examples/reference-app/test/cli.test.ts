@@ -71,21 +71,42 @@ describe('reference-app cli', () => {
     let listening!: (url: string) => void
     const url = new Promise<string>((resolve) => (listening = resolve))
     const running = runCli(['serve'], env, io, { stop: stop.signal, onListening: listening })
-    const base = await Promise.race([
-      url,
-      running.then((code) => {
-        throw new Error(`serve exited ${code}: ${err.join('\n')}`)
-      }),
-    ])
-    const ready = await fetch(`${base}/ready`)
-    stop.abort()
-    expect(await running).toBe(0)
-    expect(ready.status).toBe(200)
-    expect(await ready.json()).toEqual({ status: 'ready', checks: { db: 'ok', migrations: 'ok' } })
+    try {
+      const base = await Promise.race([
+        url,
+        running.then((code) => {
+          throw new Error(`serve exited ${code}: ${err.join('\n')}`)
+        }),
+      ])
+      const ready = await fetch(`${base}/ready`)
+      stop.abort()
+      expect(await running).toBe(0)
+      expect(ready.status).toBe(200)
+      expect(await ready.json()).toEqual({ status: 'ready', checks: { db: 'ok', migrations: 'ok' } })
+    } finally {
+      // 단언이 실패해도 서버와 풀이 남지 않게 한다. 이미 닫혔으면 abort는 아무 일도 하지 않는다.
+      stop.abort()
+      await running.catch(() => undefined)
+    }
 
     const status = captureIo()
     await runCli(['migrate', 'status'], env, status.io)
     expect(status.out).toContain('남은 파일: 없음')
+  }, 30_000)
+
+  it('serve stops right after starting when the stop signal is already aborted', async () => {
+    const env = {
+      ...validEnv(await createTestDatabase(server.url)),
+      MIGRATE_ON_START: 'true',
+      HOST: '127.0.0.1',
+      PORT: String(await freePort()),
+    }
+    const { err, io } = captureIo()
+    const code = await Promise.race([
+      runCli(['serve'], env, io, { stop: AbortSignal.abort() }),
+      new Promise<'hung'>((resolve) => setTimeout(() => resolve('hung'), 15_000)),
+    ])
+    expect(code, err.join('\n')).toBe(0)
   }, 30_000)
 
   it('exits 2 on usage errors', async () => {

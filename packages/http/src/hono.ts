@@ -35,7 +35,11 @@ function problemResponse(c: Context, status: number, body: unknown) {
   return c.body(JSON.stringify(body), status as 400)
 }
 
-/** 서비스 라우트보다 먼저 부른다. 미들웨어는 이후에 등록된 라우트에만 적용된다. 예약 경로 검사는 라우트를 다 붙인 뒤 `checkRoutes`로 한다. */
+/**
+ * 서비스 라우트보다 먼저 부른다. 미들웨어는 이후에 등록된 라우트에만 적용된다. 예약 경로 검사는 라우트를 다 붙인 뒤 `checkRoutes`로 한다.
+ *
+ * 요청 본문은 `validator('json', …)`(zod 검증기)로 읽는다. 깨진 JSON에 `c.req.json()`을 바로 쓰면 SyntaxError가 던져져 500으로 매핑된다.
+ */
 export function mountCore(app: Hono<any>, opts: CoreHttpOptions & { typeBaseUrl?: string; logger?: ErrorLogger }): void {
   const { typeBaseUrl } = opts
   const logger = opts.logger
