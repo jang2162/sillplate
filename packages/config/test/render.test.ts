@@ -1,4 +1,5 @@
 import { expect, test } from 'vitest'
+import { z } from 'zod'
 import {
   checkConfig,
   coreBase,
@@ -8,6 +9,7 @@ import {
   publicConfig,
   renderConfigDocs,
   renderEnvExample,
+  env,
 } from '../src/index.ts'
 
 const schema = mergeFragments([coreBase, encryptionConfig])
@@ -60,4 +62,13 @@ test('formatConfigCheck prints issues and warnings with exit code 1', () => {
   expect(text).toContain('설정 오류 1건:\n  - PUBLIC_URL: 필수입니다.')
   const w = formatConfigCheck({ ok: false, issues: [{ key: 'A', message: 'm' }], warnings: ['w1'] }, coreBase)
   expect(w.text).toBe('설정 오류 1건:\n  - A: m\n경고: w1\n')
+})
+
+test('an optional field without a default is left empty, with its example only as a comment', () => {
+  const optional = z.object({
+    OTLP_URL: env(z.url().optional(), { description: '수집기 주소.', example: 'http://localhost:4318' }),
+  })
+  // 예시를 값으로 쓰면 .env로 복사했을 때 기능이 켜지고, 문서에는 기본값처럼 보인다.
+  expect(renderEnvExample(optional)).toBe('# 수집기 주소.\n# 예) OTLP_URL=http://localhost:4318\nOTLP_URL=\n')
+  expect(renderConfigDocs(optional, 't')).toContain('| `OTLP_URL` | 아니오 | - | 아니오 | 아니오 | 수집기 주소. |')
 })

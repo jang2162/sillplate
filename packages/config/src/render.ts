@@ -4,7 +4,16 @@ import type { checkConfig } from './load.ts'
 import { getEnvMeta } from './meta.ts'
 import { redactValues } from './redact.ts'
 
-type FieldInfo = { key: string; description: string; required: boolean; secret: boolean; publicKey?: string; value: string }
+type FieldInfo = {
+  key: string
+  description: string
+  required: boolean
+  secret: boolean
+  publicKey?: string
+  /** 기본값이 있을 때만. 예시와 섞지 않는다. */
+  defaultValue?: string
+  example?: string
+}
 
 function fields(schema: ConfigFragment): FieldInfo[] {
   return Object.entries(schema.shape).map(([key, field]) => {
@@ -18,7 +27,8 @@ function fields(schema: ConfigFragment): FieldInfo[] {
       required: !field.safeParse(undefined).success,
       secret: meta?.secret === true,
       publicKey: meta?.public,
-      value: hasDefault ? String(def.defaultValue) : (meta?.example ?? ''),
+      defaultValue: hasDefault ? String(def.defaultValue) : undefined,
+      example: meta?.example,
     }
   })
 }
@@ -38,7 +48,15 @@ export function renderEnvExample(schema: ConfigFragment): string {
     lines.push(`# ${f.description}`)
     if (f.required) lines.push('# (필수)')
     if (f.secret) lines.push(`# (시크릿, ${f.key}_FILE로도 줄 수 있음)`)
-    lines.push(`${f.key}=${f.value}`)
+    if (f.defaultValue !== undefined) {
+      lines.push(`${f.key}=${f.defaultValue}`)
+    } else if (f.required) {
+      lines.push(`${f.key}=${f.example ?? ''}`)
+    } else {
+      // 선택 항목의 예시를 값으로 쓰면 .env로 복사했을 때 그 기능이 켜진다. 주석으로만 보여 준다.
+      if (f.example !== undefined) lines.push(`# 예) ${f.key}=${f.example}`)
+      lines.push(`${f.key}=`)
+    }
   }
   return `${lines.join('\n')}\n`
 }
@@ -48,8 +66,8 @@ const cell = (s: string) => s.replace(/\|/g, '\\|').replace(/\r?\n/g, ' ')
 
 export function renderConfigDocs(schema: ConfigFragment, title: string): string {
   const rows = fields(schema).map((f) => {
-    // 필수 변수의 예시는 기본값이 아니므로 기본값 칸에 쓰지 않는다.
-    const def = f.required || f.value === '' ? '-' : `\`${cell(f.value)}\``
+    // 예시는 기본값이 아니므로 기본값 칸에 쓰지 않는다.
+    const def = f.defaultValue === undefined ? '-' : `\`${cell(f.defaultValue)}\``
     return `| \`${f.key}\` | ${f.required ? '예' : '아니오'} | ${def} | ${f.secret ? '예' : '아니오'} | ${f.publicKey ? `\`${f.publicKey}\`` : '아니오'} | ${cell(f.description)} |`
   })
   return [`# ${title}`, '', '| 변수 | 필수 | 기본값 | 시크릿 | 공개 | 설명 |', '| --- | --- | --- | --- | --- | --- |', ...rows, ''].join(
