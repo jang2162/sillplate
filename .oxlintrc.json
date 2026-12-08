@@ -7,7 +7,7 @@
   },
   "overrides": [
     {
-      "files": ["packages/config/src/load.ts", "examples/*/src/cli.ts"],
+      "files": ["packages/config/src/load.ts", "examples/*/src/cli.ts", "tests/compat/**"],
       "rules": {
         "node/no-process-env": "off"
       }

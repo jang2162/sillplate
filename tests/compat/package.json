@@ -1,0 +1,18 @@
+{
+  "name": "@sillplate/compat-tests",
+  "version": "0.0.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "devDependencies": {
+    "@sillplate/db": "workspace:*",
+    "@sillplate/testing": "workspace:*",
+    "@types/pg": "8.23.1",
+    "auth": "1.7.30",
+    "better-auth": "1.7.30",
+    "drizzle-kit": "1.0.0-rc.6",
+    "drizzle-orm": "1.0.0-rc.6",
+    "kysely": "0.29.9",
+    "pg": "8.23.1"
+  }
+}

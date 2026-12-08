@@ -51,6 +51,7 @@ Postgres DB (서비스 하나)
 - 이름 충돌을 막는다. 예: ERDD는 지금 자체 `org` 관련 테이블이 있다.
 - 서비스 ORM 도구가 core 테이블을 "모르는 테이블"로 보고 지우려 하는 사고를 막는다. **서비스 도구는 `public` 스키마만 관리하도록 설정한다**(예: drizzle-kit의 스키마 필터. Drizzle 1.0부터 기본값이 "모든 스키마"이므로 반드시 지정).
 - Better Auth 테이블을 `core` 스키마에서 쓰는 구성은 15장 0단계에서 실제로 검증한다. 문제가 있으면 `public` 스키마 + `core_` 테이블 접두어로 대신한다.
+- 0단계 검증(2026-12-08): Better Auth(1.7.30) Kysely 어댑터가 `database: { dialect, type: 'postgres', schemaName: 'core' }` 설정으로 core 스키마에서 동작함(`kysely.withSchema()`를 직접 넘기지 않고 `schemaName` 옵션 사용, `public`에는 Better Auth 테이블이 생기지 않음). drizzle-kit(1.0.0-rc.6)은 `schemaFilter: ['public']`로 core가 보존되고, 필터를 빼면 `core` 스키마와 `core.schema_migrations`·`core.db_mode` 삭제를 시도함 — tests/compat
 
 ## 5. 실행 방식
 
