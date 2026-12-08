@@ -17,7 +17,8 @@ export const coreBase: ConfigFragment = z.object({
     public: 'deploymentMode',
   }),
   PUBLIC_URL: env(
-    z.url().transform((v) => v.replace(/\/+$/, '')),
+    // localhost를 허용해야 하므로 z.httpUrl(도메인 강제)이 아니라 프로토콜만 제한한다.
+    z.url({ protocol: /^https?$/ }).transform((v) => v.replace(/\/+$/, '')),
     {
       description: '외부에서 접속하는 주소. 링크·쿠키·OIDC 콜백·웹훅 생성에 쓴다.',
       public: 'publicUrl',
@@ -37,9 +38,15 @@ export const coreBase: ConfigFragment = z.object({
 })
 
 export const encryptionConfig: ConfigFragment = z.object({
-  SECRET_ENCRYPTION_KEYS: env(z.string().min(1), {
-    description: 'DB에 저장하는 비밀값을 암호화하는 키 목록(`id:base64 32바이트`, 쉼표 구분).',
-    secret: true,
-    example: 'k1:<base64 32바이트>',
-  }),
+  SECRET_ENCRYPTION_KEYS: env(
+    z.string().regex(/^[^\s:,]+:[A-Za-z0-9+/_-]+={0,2}(,[^\s:,]+:[A-Za-z0-9+/_-]+={0,2})*$/, {
+      // 받은 값은 시크릿이므로 메시지에 넣지 않는다. Task 6에서 parseKeyring으로 교체한다.
+      error: '`id:base64` 형식의 목록(쉼표 구분)이어야 합니다.',
+    }),
+    {
+      description: 'DB에 저장하는 비밀값을 암호화하는 키 목록(`id:base64 32바이트`, 쉼표 구분).',
+      secret: true,
+      example: 'k1:<base64 32바이트>',
+    },
+  ),
 })
