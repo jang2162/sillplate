@@ -83,6 +83,11 @@
 - 그렇지 않으면(길이 초과, 줄바꿈·제어 문자·공백 포함 등) 원문을 반사하지 않고 새 UUIDv7을 만든다. 로그 주입과 헤더 분리 공격을 막기 위해서다.
 - Fastify에서는 `Fastify({ ...fastifyRequestIdOptions })`(`@sillplate/http/fastify`)로 앱을 만든다. 이 옵션이 `genReqId`로 같은 규칙을 적용해 로그의 `reqId`와 응답 헤더가 같아진다. Fastify의 `requestIdHeader` 옵션은 원문을 검증 없이 반사하므로 쓰지 않는다. 옵션 없이 만든 앱도 응답 헤더·본문의 ID는 검증하지만 로그의 `reqId`와 달라질 수 있어 `registerCore`가 한 번 경고한다.
 
+### 2.7 텔레메트리 시작과 OpenTelemetry 버전
+
+- 앱은 `node --import ./dist/instrument.js`로 띄운다. `instrument.ts`는 최상위 `await startTelemetry(...)`를 하고, `startTelemetry`는 pino 등 계측 대상을 끌어오지 않는 `@sillplate/telemetry/otel`에서 가져온다(루트에서도 다시 내보내지만 그쪽은 pino를 불러온다). `startTelemetry`는 켜질 때 import-in-the-middle 훅을 등록한 뒤 SDK를 동적으로 불러오고, 꺼질 때(endpoint·processor 없음, `disabled`)는 아무것도 로드하지 않는다.
+- `@opentelemetry/*` 의존성은 `^`가 아니라 `~` 범위를 쓴다(예외). `sdk-node`가 하위 패키지를 정확한 판으로 고정하므로 `^`는 같은 패키지의 사본이 둘 생기게 한다(api `~1.10.0`, 안정 패키지 `~3.1.2`, 실험 패키지 `~0.302.0`).
+
 ## 3. 근거
 
 - 레지스트리 방식은 스키마 한 곳에서 문서·예시·공개 설정을 모두 만들어 어긋남을 없앤다.

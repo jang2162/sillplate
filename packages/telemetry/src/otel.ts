@@ -1,10 +1,8 @@
-import { getNodeAutoInstrumentations } from '@opentelemetry/auto-instrumentations-node'
-import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http'
-import { resourceFromAttributes } from '@opentelemetry/resources'
-import { NodeSDK } from '@opentelemetry/sdk-node'
-import { BatchSpanProcessor } from '@opentelemetry/sdk-trace'
+import { register } from 'node:module'
 import type { SpanProcessor } from '@opentelemetry/sdk-trace'
-import { ATTR_SERVICE_NAME, ATTR_SERVICE_VERSION } from '@opentelemetry/semantic-conventions'
+
+// 이 파일은 pino 등 계측 대상 모듈을 import하지 않는다. instrument.ts가 훅을 먼저 등록하고 나머지를 뒤에 불러야 하기 때문이다.
+// SDK도 정적으로 import하지 않는다(no-op 경로가 아무것도 로드하지 않게).
 
 export type TelemetryOptions = {
   serviceName: string
@@ -12,33 +10,63 @@ export type TelemetryOptions = {
   endpoint?: string
   disabled?: boolean
   spanProcessors?: SpanProcessor[]
+  /** shutdown 중 내보내기 실패를 보고한다. 기본은 console.error. shutdown은 절대 reject하지 않는다. */
+  onError?: (err: unknown) => void
 }
 
 export type Telemetry = { shutdown(): Promise<void> }
 
 const NOOP: Telemetry = { shutdown: async () => {} }
 
-/**
- * 계측 대상 모듈(http 등)을 import하기 전에 불러야 한다. endpoint도 spanProcessors도 없거나 disabled면
- * NodeSDK를 만들지 않는다(기본 OTLP 주소로 접속 실패 로그를 쏟지 않게).
- */
-export function startTelemetry(opts: TelemetryOptions): Telemetry {
-  const extra = opts.spanProcessors ?? []
-  if (opts.disabled || (!opts.endpoint && extra.length === 0)) return NOOP
+export function shouldEnable(opts: Omit<TelemetryOptions, 'onError'>): boolean {
+  if (opts.disabled) return false
+  return Boolean(opts.endpoint) || (opts.spanProcessors?.length ?? 0) > 0
+}
 
-  const spanProcessors = [...extra]
+/** OTLP/HTTP는 신호별 URL을 그대로 쓰므로 기본 주소 뒤에 경로를 붙인다(주소의 경로는 보존). */
+export function tracesUrl(endpoint: string): string {
+  return `${endpoint.replace(/\/+$/, '')}/v1/traces`
+}
+
+/**
+ * 계측 대상 모듈(http 등)을 import하기 전에 `await`한다. endpoint도 spanProcessors도 없거나 disabled면 아무것도 로드하지 않는다.
+ * ESM 계측을 위해 import-in-the-middle 훅을 등록한다(`createAddHookMessageChannel`은 OTel의 `{ internals: true }`와 맞지 않아 전체 훅을 쓴다).
+ */
+export async function startTelemetry(opts: TelemetryOptions): Promise<Telemetry> {
+  if (!shouldEnable(opts)) return NOOP
+
+  register('@opentelemetry/instrumentation/hook.mjs', import.meta.url)
+  const [{ NodeSDK }, { getNodeAutoInstrumentations }, { resourceFromAttributes }, semconv] = await Promise.all([
+    import('@opentelemetry/sdk-node'),
+    import('@opentelemetry/auto-instrumentations-node'),
+    import('@opentelemetry/resources'),
+    import('@opentelemetry/semantic-conventions'),
+  ])
+
+  const spanProcessors = [...(opts.spanProcessors ?? [])]
   if (opts.endpoint) {
-    // 신호별 URL은 그대로 쓰므로 표준 규칙대로 기본 주소 뒤에 경로를 붙인다.
-    const url = `${opts.endpoint.replace(/\/+$/, '')}/v1/traces`
-    spanProcessors.push(new BatchSpanProcessor({ exporter: new OTLPTraceExporter({ url }) }))
+    const [{ OTLPTraceExporter }, { BatchSpanProcessor }] = await Promise.all([
+      import('@opentelemetry/exporter-trace-otlp-http'),
+      import('@opentelemetry/sdk-trace'),
+    ])
+    spanProcessors.push(new BatchSpanProcessor({ exporter: new OTLPTraceExporter({ url: tracesUrl(opts.endpoint) }) }))
   }
   const sdk = new NodeSDK({
-    resource: resourceFromAttributes({ [ATTR_SERVICE_NAME]: opts.serviceName, [ATTR_SERVICE_VERSION]: opts.serviceVersion }),
+    resource: resourceFromAttributes({
+      [semconv.ATTR_SERVICE_NAME]: opts.serviceName,
+      [semconv.ATTR_SERVICE_VERSION]: opts.serviceVersion,
+    }),
     spanProcessors,
     instrumentations: [getNodeAutoInstrumentations({ '@opentelemetry/instrumentation-fs': { enabled: false } })],
   })
   sdk.start()
 
+  const report = opts.onError ?? ((err: unknown) => console.error('telemetry shutdown failed', err))
   let stopping: Promise<void> | undefined
-  return { shutdown: () => (stopping ??= sdk.shutdown()) }
+  return {
+    shutdown: () =>
+      (stopping ??= sdk.shutdown().catch((err: unknown) => {
+        report(err)
+      })),
+  }
 }

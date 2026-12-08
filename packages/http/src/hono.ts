@@ -57,14 +57,15 @@ export function mountCore(app: Hono<any>, opts: CoreHttpOptions & { typeBaseUrl?
   app.get(CORE_PATHS[2], config)
 
   app.onError((err, c) => {
+    const requestId = requestIdOf(c)
     const { status, body } = errorToProblem(
       err,
-      { requestId: requestIdOf(c), typeBaseUrl },
+      { requestId, typeBaseUrl },
       err instanceof HTTPException ? { status: err.status } : undefined,
     )
     // 응답에는 싣지 않는다. logger를 안 주면 console.error로 남긴다.
     if (status >= 500) {
-      if (logger) logger.error({ err, requestId: requestIdOf(c) }, 'unhandled error')
+      if (logger) logger.error({ err, requestId }, 'unhandled error')
       else console.error(err)
     }
     return problemResponse(c, status, body)

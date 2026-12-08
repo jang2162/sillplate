@@ -11,6 +11,11 @@
       "@sillplate/source": "./src/index.ts",
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./otel": {
+      "@sillplate/source": "./src/otel.ts",
+      "types": "./dist/otel.d.ts",
+      "default": "./dist/otel.js"
     }
   },
   "publishConfig": {
@@ -20,13 +25,14 @@
     "build": "tsc -b"
   },
   "dependencies": {
-    "@opentelemetry/api": "^1.10.0",
-    "@opentelemetry/auto-instrumentations-node": "^0.84.1",
-    "@opentelemetry/exporter-trace-otlp-http": "^0.302.0",
-    "@opentelemetry/resources": "^3.1.2",
-    "@opentelemetry/sdk-node": "^0.302.0",
-    "@opentelemetry/sdk-trace": "^3.1.2",
-    "@opentelemetry/semantic-conventions": "^1.45.0",
+    "@opentelemetry/api": "~1.10.0",
+    "@opentelemetry/auto-instrumentations-node": "~0.84.1",
+    "@opentelemetry/exporter-trace-otlp-http": "~0.302.0",
+    "@opentelemetry/instrumentation": "~0.302.0",
+    "@opentelemetry/resources": "~3.1.2",
+    "@opentelemetry/sdk-node": "~0.302.0",
+    "@opentelemetry/sdk-trace": "~3.1.2",
+    "@opentelemetry/semantic-conventions": "~1.45.0",
     "@sillplate/config": "workspace:^",
     "pino": "^10.4.0",
     "pino-pretty": "^13.2.0",
