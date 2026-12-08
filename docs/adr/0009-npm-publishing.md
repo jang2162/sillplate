@@ -1,6 +1,6 @@
 # ADR-0009 npm 배포
 
-- 상태: 결정됨
+- 상태: **결정됨** (2026-12-08)
 - 날짜: 2026-12-08
 - 관련: ADR-0001(릴리스: changesets, 0.x), ADR-0008 「패키지 구성」(소스 조건 `@sillplate/source`)
 
@@ -20,7 +20,7 @@
   - `version`: "chore: version packages" PR을 열거나 갱신한다. 이 PR을 병합하는 것이 릴리스 승인이다.
   - `pack`: 빌드하고 `changeset pack`으로 tarball을 만든다. `id-token` 권한이 없다.
   - `publish`: `pack`이 만든 tarball만 올리고, 태그와 GitHub Release를 만든다. 이 잡만 `id-token: write`를 갖는다.
-- 워크플로 기본 권한은 없고(`permissions: {}`), 잡마다 필요한 권한만 연다. 동시 실행은 줄을 세우고 취소하지 않는다. 일부 패키지만 올라간 상태를 만들지 않기 위해서다.
+- 워크플로 기본 권한은 없고(`permissions: {}`), 잡마다 필요한 권한만 연다. 진행 중인 실행은 취소하지 않는다(`cancel-in-progress: false`). 일부 패키지만 올라간 상태를 만들지 않기 위해서다.
 - 배포 경로에서는 mise 캐시를 쓰지 않고(`cache: false`), 설치 스크립트를 돌리지 않는다(`--ignore-scripts`). 체크아웃은 자격을 남기지 않는다(`persist-credentials: false`). 커밋·태그는 액션이 GitHub API로 만든다.
 - 포크에서는 돌지 않는다(`github.repository` 조건).
 
@@ -44,6 +44,7 @@
 - tarball은 `pnpm pack`이 만든다. `workspace:` 범위를 실제 버전으로 바꾸고, 패키지에 `LICENSE`가 없으면 워크스페이스 루트의 `LICENSE`를 넣는다. 그래서 패키지별 `LICENSE`를 두지 않는다.
 - 패키지마다 npm 화면에 보일 `README.md`를 둔다. 링크는 npm에서도 열리도록 GitHub 절대 주소로 쓴다.
 - 메타데이터: `description`, `keywords`, `homepage`, `bugs`, `repository`(`directory` 포함), `engines.node >=24`(ADR-0001 런타임).
+- 공개 `.d.ts`가 import하는 패키지가 자체 타입을 싣지 않으면, 그 `@types/*` 패키지를 `devDependencies`가 아니라 `dependencies`에 둔다(`@sillplate/db`의 `@types/pg`). devDependency면 소비자에게 설치되지 않아 `skipLibCheck: false`에서 TS7016이 난다. 다른 의존성이 같은 `@types/*`를 끌어와 npm이 최상위에 올려 주면 우연히 통과하므로, 확인은 그 패키지만 설치한 소비자로 한다.
 - 소스 조건 `@sillplate/source`는 배포된 `exports`에 남는다. 그 대상 `./src/*.ts`는 tarball에 없다.
   - Node와 TypeScript는 소비자가 켠 조건만 본다. 소비자가 이 조건을 켜지 않으면 `types`와 `default`(`dist`)로 해석되어 문제가 없다.
   - 소비자가 `--conditions=@sillplate/source`나 `customConditions`에 이 이름을 넣으면 없는 파일로 해석되어 `ERR_MODULE_NOT_FOUND`가 난다. 이 조건은 이 저장소 안에서 빌드 없이 소스를 보려는 용도이므로 서비스 저장소에서 켜지 않는다.
@@ -63,9 +64,10 @@ npm 조직 확보, 저장소 설정, 첫 배포, trusted publisher 등록 순서
 
 - GitHub 저장소 설정 「Allow GitHub Actions to create and approve pull requests」를 켜야 Version PR이 열린다.
 - `GITHUB_TOKEN`으로 연 Version PR에서는 CI(`ci.yml`)가 저절로 돌지 않는다. 사람이 PR을 닫았다 다시 열면 돈다.
-- Version PR 커밋은 github-actions[bot] 이름의 `Signed-off-by`를 커밋 메시지에 담는다. DCO GitHub App이 봇 커밋을 다르게 다루면 이 줄을 다시 본다.
+- Version PR 커밋은 github-actions[bot] 이름의 `Signed-off-by`를 커밋 메시지에 담는다. DCO GitHub App은 작성자가 Bot인 커밋을 검사하지 않으므로(dcoapp/app `lib/dco.js`) 통과에 필요하지는 않고, 사람 커밋 기준과 맞추려 둔다.
 - trusted publisher를 등록하지 않은 채 `NPM_TOKEN`도 없으면 `publish` 잡이 인증 오류로 실패한다. 아무것도 올라가지 않으므로, 등록한 뒤 실패한 잡을 다시 실행하면 된다(`pack` 산출물은 30일 보존).
 - pnpm을 11로 올리면 `pnpm publish`가 npm을 거치지 않는다. 그때 OIDC와 provenance 동작을 다시 확인한다.
+- Node를 올려 딸린 npm이 12 이상이 되면, changesets가 pnpm에 넘기는 `--no-git-checks`를 npm이 거부할 수 있다(npm 11.19는 경고만 낸다). 그때 배포 경로를 다시 확인한다.
 
 ## 5. 결정 기록
 
@@ -75,5 +77,5 @@ npm 조직 확보, 저장소 설정, 첫 배포, trusted publisher 등록 순서
 | 2 | 잡 분리 | `plan` → `version` 또는 `pack` → `publish`, `id-token`은 `publish`만 |
 | 3 | 인증 | 평소 trusted publishing(OIDC), 첫 배포만 단기 granular token 후 폐기 |
 | 4 | provenance | 두 경로 모두 `NPM_CONFIG_PROVENANCE=true` |
-| 5 | 배포물 | `pnpm pack`, 루트 `LICENSE` 자동 포함, 패키지별 `README.md`, 소스 조건은 남김 |
+| 5 | 배포물 | `pnpm pack`, 루트 `LICENSE` 자동 포함, 패키지별 `README.md`, 소스 조건은 남김, 공개 `.d.ts`가 쓰는 `@types/*`는 `dependencies` |
 | 6 | staged publishing | 쓰지 않음(pnpm 11.3.0 이상 필요) |

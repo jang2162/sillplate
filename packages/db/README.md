@@ -10,7 +10,7 @@ This package is part of [sillplate](https://github.com/jang2162/sillplate/blob/m
 
 ## Installation
 
-Requirements: Node.js 24 or later
+Requirements: Node.js 24 or later, PostgreSQL 16 or later
 
 ```bash
 pnpm add @sillplate/db

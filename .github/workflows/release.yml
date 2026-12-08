@@ -8,7 +8,7 @@ on:
 # 워크플로 기본 권한은 없다. 잡마다 필요한 만큼만 연다.
 permissions: {}
 
-# 배포가 중간에 끊기면 일부 패키지만 올라간다. 실행을 줄 세우고 진행 중인 실행을 취소하지 않는다.
+# 배포가 중간에 끊기면 일부 패키지만 올라간다. 진행 중인 실행을 취소하지 않는다.
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
@@ -54,7 +54,7 @@ jobs:
         with:
           cache: false
       - run: pnpm install --frozen-lockfile --ignore-scripts
-      # 커밋은 GitHub API로 github-actions[bot] 이름으로 만들어진다. DCO 검사를 통과하도록 그 이름으로 서명을 붙인다.
+      # 커밋은 GitHub API로 github-actions[bot] 이름으로 만들어진다. DCO 앱은 봇 커밋을 건너뛰지만, 사람 커밋 기준과 맞추려 서명 줄을 둔다.
       - uses: changesets/action/version@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
         with:
           pr-title: 'chore: version packages'
