@@ -53,7 +53,8 @@ export const encryptionConfig: ConfigFragment = z.object({
       }
     }),
     {
-      description: 'DB에 저장하는 비밀값을 암호화하는 키 목록(`id:base64 32바이트`, 쉼표 구분).',
+      description:
+        'DB에 저장하는 비밀값을 암호화하는 키 목록(`id:base64 32바이트`, 쉼표 구분, 첫 키로 암호화). 키 만들기: `echo "k1:$(openssl rand -base64 32)"`',
       secret: true,
       example: 'k1:<base64 32바이트>',
     },
