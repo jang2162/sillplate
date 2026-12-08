@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { z } from 'zod'
 import { ConfigError, type ConfigIssue } from './errors.ts'
 import type { ConfigFragment } from './fragments.ts'
-import { getEnvMeta } from './meta.ts'
+import { getEnvMeta, SAFE_MESSAGE } from './meta.ts'
 import { suggestKey } from './suggest.ts'
 
 export type LoadOptions<S extends ConfigFragment = ConfigFragment> = {
@@ -114,8 +114,9 @@ export function checkConfig<S extends ConfigFragment = ConfigFragment>(opts: Loa
       const meta = getEnvMeta(merged.shape[key] as z.ZodType)
       if (input[key] === undefined && iss.code === 'invalid_type') {
         issues.push({ key, message: `필수입니다.${meta?.example ? ` 예) ${key}=${meta.example}` : ''}` })
-      } else if (meta?.secret) {
+      } else if (meta?.secret && !(iss.code === 'custom' && iss.params?.[SAFE_MESSAGE] === true)) {
         // Zod 기본 메시지가 받은 값을 담을 수 있으므로 시크릿은 메시지를 쓰지 않는다.
+        // 우리가 직접 만든 검증 메시지(SAFE_MESSAGE 표시)만 예외다.
         issues.push({ key, message: '값 형식이 올바르지 않습니다. 보안상 받은 값은 표시하지 않습니다.' })
       } else {
         issues.push({ key, message: iss.message })

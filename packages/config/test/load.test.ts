@@ -155,3 +155,13 @@ test('secret _FILE that is empty after trimming counts as missing', () => {
   if (r.ok) throw new Error('expected failure')
   expect(r.issues).toEqual([{ key: 'SECRET_ENCRYPTION_KEYS', message: '필수입니다. 예) SECRET_ENCRYPTION_KEYS=k1:<base64 32바이트>' }])
 })
+
+test('a bad secret key length shows the keyring message but never the input', () => {
+  const input = 'k1:' + Buffer.alloc(16, 7).toString('base64')
+  const r = checkConfig({ core: [encryptionConfig], env: { SECRET_ENCRYPTION_KEYS: input } })
+  expect(r.ok).toBe(false)
+  if (r.ok) return
+  expect(r.issues).toHaveLength(1)
+  expect(r.issues[0]!.message).toContain('32바이트')
+  expect(JSON.stringify(r)).not.toContain(input.slice(3))
+})

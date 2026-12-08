@@ -26,3 +26,6 @@ export function env<T extends z.ZodType>(schema: T, meta: EnvMeta): T {
 export function getEnvMeta(schema: z.ZodType): EnvMeta | undefined {
   return configRegistry.get(schema)
 }
+
+/** 시크릿 필드에서도 메시지를 보여 줘도 되는 사용자 정의 검증 이슈의 `params` 표식. 받은 값이 메시지에 없다는 약속이다. */
+export const SAFE_MESSAGE = 'sillplateSafeMessage'

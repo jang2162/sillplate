@@ -1,5 +1,6 @@
 import { z } from 'zod'
-import { env } from './meta.ts'
+import { parseKeyring } from './crypto.ts'
+import { env, SAFE_MESSAGE } from './meta.ts'
 
 export type ConfigFragment = z.ZodObject<Record<string, z.ZodType>>
 
@@ -39,9 +40,13 @@ export const coreBase: ConfigFragment = z.object({
 
 export const encryptionConfig: ConfigFragment = z.object({
   SECRET_ENCRYPTION_KEYS: env(
-    z.string().regex(/^[^\s:,]+:[A-Za-z0-9+/_-]+={0,2}(,[^\s:,]+:[A-Za-z0-9+/_-]+={0,2})*$/, {
-      // 받은 값은 시크릿이므로 메시지에 넣지 않는다. Task 6에서 parseKeyring으로 교체한다.
-      error: '`id:base64` 형식의 목록(쉼표 구분)이어야 합니다.',
+    z.string().superRefine((value, ctx) => {
+      try {
+        parseKeyring(value)
+      } catch (e) {
+        // parseKeyring 메시지는 키 원문을 담지 않으므로 load.ts가 그대로 보여 준다(SAFE_MESSAGE).
+        ctx.addIssue({ code: 'custom', message: (e as Error).message, params: { [SAFE_MESSAGE]: true } })
+      }
     }),
     {
       description: 'DB에 저장하는 비밀값을 암호화하는 키 목록(`id:base64 32바이트`, 쉼표 구분).',
