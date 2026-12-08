@@ -1,7 +1,7 @@
 # ADR-0002 테넌트 모델과 권한 모델
 
-- 상태: **결정됨** (2026-12-03, 7장 확인 항목 1~7 확정. 7은 2.10 보완)
-- 날짜: 2026-12-03
+- 상태: **결정됨** (2026-12-03, 7장 확인 항목 1~7 확정. 7은 2.10 보완. 2026-12-08 2.5 정책 식 개정)
+- 날짜: 2026-12-03 (개정 2026-12-08)
 - 관련: saas-guidelines 3.1(seat), 3B.4·3B.5(조직·데이터 소유권), 4.3(테넌트 격리), 4.4(entitlements), 5장(인증·조직 기능), 12.5(인증 내장 모드), ADR-0001
 
 ## 1. 맥락
@@ -66,9 +66,11 @@ ALTER TABLE <tenant_table> ENABLE ROW LEVEL SECURITY;
 ALTER TABLE <tenant_table> FORCE ROW LEVEL SECURITY;
 
 CREATE POLICY tenant_isolation ON <tenant_table>
-  USING (org_id = current_setting('app.org_id', true)::uuid)
-  WITH CHECK (org_id = current_setting('app.org_id', true)::uuid);
+  USING (org_id = NULLIF(current_setting('app.org_id', true), '')::uuid)
+  WITH CHECK (org_id = NULLIF(current_setting('app.org_id', true), '')::uuid);
 ```
+
+- `NULLIF`: 트랜잭션 범위로 설정한 값은 트랜잭션이 끝나면 빈 문자열로 남아, 그대로 `::uuid`로 바꾸면 같은 연결의 다음 트랜잭션에서 오류가 난다(2026-12-08 개정, ADR-0008 2.5).
 
 - 요청마다 트랜잭션 시작 시 `SELECT set_config('app.org_id', $1, true)`로 설정한다(트랜잭션 범위). 트랜잭션 단위 커넥션 풀러와도 호환된다.
 - 설정이 없으면 아무 행도 보이지 않는다(fail closed).

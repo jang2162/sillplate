@@ -1,5 +1,6 @@
 import type pg from 'pg'
 import { MigrationError } from './errors.ts'
+import { ensureRecordTable } from './migrations/record-table.ts'
 
 /** ADR-0008 2.5. `roles`는 app_owner/app_user/app_system 역할로, `single`은 로그인 사용자 하나로 RLS를 건다. */
 export type DbMode = 'roles' | 'single'
@@ -34,7 +35,8 @@ export async function ensureDbMode(db: pg.Pool | pg.PoolClient): Promise<DbMode>
 async function ensureOn(client: pg.PoolClient): Promise<DbMode> {
   await client.query('BEGIN')
   try {
-    await client.query('CREATE SCHEMA IF NOT EXISTS core')
+    // 기록 테이블도 여기서 만들어야 아래 GRANT가 호출 순서와 상관없이 걸린다.
+    await ensureRecordTable(client)
     // id 열은 한 행만 들어가게 하려고 둔다.
     await client.query(`CREATE TABLE IF NOT EXISTS core.db_mode (
       id boolean PRIMARY KEY DEFAULT true CHECK (id),
@@ -85,14 +87,13 @@ async function decideMode(client: pg.PoolClient): Promise<DbMode> {
 
 /**
  * 스키마 `core`와 기록 테이블은 모드를 정하기 전에 로그인 사용자가 만들었으므로 그 사용자 소유다.
- * core 파일은 app_owner로 실행되므로 스키마에 객체를 만들고(USAGE·CREATE), 0001이 app_user/app_system에
- * USAGE를 줄 수 있게(GRANT OPTION) 하고, 기록 행을 넣을 수 있게 한다.
+ * core 파일은 app_owner로 실행되므로 스키마에 객체를 만들 수 있게(CREATE) 하고, 기록 행을 넣을 수 있게 한다.
+ * 0001이 app_user/app_system에 스키마 USAGE를 주므로 USAGE에만 GRANT OPTION을 준다.
  */
 async function grantCoreToOwner(client: pg.PoolClient): Promise<void> {
-  await client.query('GRANT USAGE, CREATE ON SCHEMA core TO app_owner WITH GRANT OPTION')
-  // 기록 테이블은 runMigrations가 이 함수보다 먼저 만든다.
-  const rec = await client.query("SELECT to_regclass('core.schema_migrations') IS NOT NULL AS ok")
-  if (rec.rows[0].ok) await client.query('GRANT SELECT, INSERT ON core.schema_migrations TO app_owner')
+  await client.query('GRANT CREATE ON SCHEMA core TO app_owner')
+  await client.query('GRANT USAGE ON SCHEMA core TO app_owner WITH GRANT OPTION')
+  await client.query('GRANT SELECT, INSERT ON core.schema_migrations TO app_owner')
   await client.query('GRANT SELECT ON core.db_mode TO app_owner')
 }
 

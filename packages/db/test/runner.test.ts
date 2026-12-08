@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { createTestDatabase, startPostgres } from '@sillplate/testing'
 import pg from 'pg'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { assertMigrationsApplied, MigrationError, MigrationPendingError, runMigrations } from '../src/index.ts'
+import { assertMigrationsApplied, ensureDbMode, MigrationError, MigrationPendingError, runMigrations } from '../src/index.ts'
 import type { MigrationSource } from '../src/index.ts'
 
 const fixture = (name: string) => fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url))
@@ -130,6 +130,23 @@ describe('runMigrations', () => {
       },
     })
     expect(serviceUser).not.toBe('app_owner')
+  })
+
+  it('ensureDbMode before the first run still lets core files record as app_owner', async () => {
+    expect(await ensureDbMode(pool)).toBe('roles')
+    const { applied } = await runMigrations({ pool, sources: [pkgA()] })
+    expect(applied).toEqual(['pkg-a 0001_a.sql', 'pkg-a 0002_b.sql'])
+  })
+
+  it('gives app_owner CREATE on core without grant option', async () => {
+    await runMigrations({ pool, sources: [pkgA()] })
+    const acl = await rows(`SELECT privilege_type, is_grantable FROM (
+      SELECT (aclexplode(nspacl)).* FROM pg_namespace WHERE nspname = 'core'
+    ) a JOIN pg_roles r ON r.oid = a.grantee WHERE r.rolname = 'app_owner' ORDER BY 1`)
+    expect(acl).toEqual([
+      { privilege_type: 'CREATE', is_grantable: false },
+      { privilege_type: 'USAGE', is_grantable: true },
+    ])
   })
 
   it('no-transaction header runs outside transaction', async () => {

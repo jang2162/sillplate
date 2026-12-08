@@ -4,6 +4,7 @@ import { ensureDbMode } from '../mode.ts'
 import type { DbMode } from '../mode.ts'
 import { readMigrationFiles } from './files.ts'
 import type { MigrationFile, MigrationSource } from './files.ts'
+import { ensureRecordTable } from './record-table.ts'
 
 /** 바꾸지 않는다(ADR-0008 2.4). 같은 DB에서 실행기가 동시에 돌지 않게 한다. */
 export const MIGRATION_LOCK_KEY = 7020251208
@@ -193,16 +194,7 @@ export async function runMigrations(opts: {
 
   // 잠금 연결 하나로 core 전체와 서비스 훅을 감싼다. 서비스 훅은 pool의 다른 연결을 쓰므로 풀 크기는 2 이상이어야 한다.
   await withLock(pool, log, async (client) => {
-    await client.query('CREATE SCHEMA IF NOT EXISTS core')
-    await client.query(`CREATE TABLE IF NOT EXISTS core.schema_migrations (
-      package text NOT NULL,
-      major int NOT NULL,
-      version int NOT NULL,
-      name text NOT NULL,
-      checksum text NOT NULL,
-      applied_at timestamptz NOT NULL DEFAULT now(),
-      PRIMARY KEY (package, major, version)
-    )`)
+    await ensureRecordTable(client)
 
     // core 파일을 적용하기 전에 모드를 정한다. 0001이 core.db_mode를 읽는다.
     const mode = await ensureDbMode(client)

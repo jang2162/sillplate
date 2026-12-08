@@ -20,6 +20,7 @@ AS $$
 DECLARE
   db_mode text := (SELECT m.mode FROM core.db_mode m);
   cond text := $c$org_id = NULLIF(current_setting('app.org_id', true), '')::uuid$c$;
+  seq regclass;
 BEGIN
   IF db_mode IS NULL THEN
     RAISE EXCEPTION 'core.db_mode가 없습니다. core 마이그레이션을 먼저 실행하세요.';
@@ -34,6 +35,14 @@ BEGIN
   EXECUTE format('CREATE POLICY tenant_isolation ON %s USING (%s) WITH CHECK (%s)', tbl, cond, cond);
   IF db_mode = 'roles' THEN
     EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON %s TO app_user, app_system', tbl);
+    -- serial·identity 열의 시퀀스(테이블 열에 묶인 시퀀스)도 써야 INSERT가 된다.
+    FOR seq IN
+      SELECT d.objid::regclass FROM pg_depend d JOIN pg_class s ON s.oid = d.objid
+      WHERE d.classid = 'pg_class'::regclass AND d.refclassid = 'pg_class'::regclass
+        AND d.refobjid = tbl AND d.deptype IN ('a', 'i') AND s.relkind = 'S'
+    LOOP
+      EXECUTE format('GRANT USAGE ON SEQUENCE %s TO app_user, app_system', seq);
+    END LOOP;
   END IF;
 END
 $$;

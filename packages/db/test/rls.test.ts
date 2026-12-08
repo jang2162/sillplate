@@ -173,6 +173,28 @@ describe('roles mode', () => {
       await expect(withTenant(h.db, bad, countDocs, h.mode)).rejects.toThrow(TypeError)
     }
   })
+
+  it('rejects a mode mismatch that would run as a role bypassing RLS', async () => {
+    // 슈퍼유저 로그인에 single을 넘기면 SET ROLE 없이 슈퍼유저로 돌아 FORCE RLS도 무시된다.
+    const h = await setup(await createTestDatabase(server.url))
+    await seed(h)
+    let ran = false
+    const touch = async () => {
+      ran = true
+    }
+    await expect(withTenant(h.db, orgA, touch, 'single')).rejects.toThrow('RLS를 우회하는 역할')
+    await expect(withSystem(h.db, touch, 'single')).rejects.toThrow('RLS를 우회하는 역할')
+    expect(ran).toBe(false)
+  })
+
+  it('tables with serial columns accept inserts from tenant and system transactions', async () => {
+    const h = await setup(await createTestDatabase(server.url))
+    await h.pool.query('CREATE TABLE public.ticket (id bigserial PRIMARY KEY, org_id uuid NOT NULL)')
+    await h.pool.query("SELECT core.enable_tenant_rls('public.ticket')")
+    await withTenant(h.db, orgA, (trx) => trx.insertInto('ticket').values({ org_id: orgA }).execute(), h.mode)
+    await withSystem(h.db, (trx) => trx.insertInto('ticket').values({ org_id: orgB }).execute(), h.mode)
+    expect(await withTenant(h.db, orgA, (trx) => trx.selectFrom('ticket').select('org_id').execute(), h.mode)).toEqual([{ org_id: orgA }])
+  })
 })
 
 describe('single mode', () => {
