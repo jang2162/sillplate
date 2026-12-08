@@ -27,6 +27,8 @@ SaaS 서비스들이 함께 쓰는 공통 라이브러리 모노레포입니다.
 
 저장소 루트에서 `pnpm`으로 돌립니다. Testcontainers 테스트에는 Docker가 필요합니다.
 
+`/var/run/docker.sock`이 없는 Docker 환경(colima 등)에서는 `DOCKER_HOST`를 그 환경의 소켓으로 주고 `TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/var/run/docker.sock`을 함께 줘야 Testcontainers 테스트가 돕니다(colima 예: `DOCKER_HOST=unix://$HOME/.colima/default/docker.sock`).
+
 | 하려는 일 | 명령 |
 | --- | --- |
 | 포맷 확인·적용 | `pnpm fmt:check` · `pnpm fmt` |

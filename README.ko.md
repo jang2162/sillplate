@@ -7,7 +7,7 @@ SaaS 서비스를 만드는 개발자를 위한 공통 TypeScript 라이브러�
 
 ## 소개
 
-여러 SaaS 서비스는 설정 검증, DB 마이그레이션, 테넌트 격리, HTTP 오류 형식, 로그·트레이스를 서비스마다 다시 만듭니다. sillplate는 이 공통 기반을 패키지로 나눠 서비스가 같은 규칙을 그대로 가져다 쓰게 합니다. Node.js와 PostgreSQL로 서비스를 만들고 셀프호스트와 클라우드를 함께 지원하려는 팀을 위한 것입니다.
+여러 SaaS 서비스는 설정 검증, DB 마이그레이션, 테넌트 격리, HTTP 오류 형식, 로그·트레이스를 서비스마다 다시 만듭니다. sillplate는 이 공통 기반을 패키지로 나눠 서비스가 같은 규칙을 그대로 가져다 쓰게 합니다. Node.js와 PostgreSQL로 서비스를 만들고 셀프호스트와 클라우드를 함께 지원하려는 팀을 위한 것입니다. 추가 인프라가 필요한 구성과 달리, 이것으로 만든 서비스는 컨테이너 하나와 PostgreSQL 하나로 돌아가며 Redis가 필수가 아닙니다.
 
 ## 주요 기능
 
@@ -21,16 +21,16 @@ SaaS 서비스를 만드는 개발자를 위한 공통 TypeScript 라이브러�
 
 ## 설치
 
-요구 사항: Node.js 24 이상, pnpm, Docker(기준 앱 실행과 DB 테스트에 필요)
+요구 사항: Node.js 24 이상, pnpm, mise(고정된 Node.js와 pnpm을 설치), Docker(기준 앱 실행과 DB 테스트에 필요)
 
-패키지는 아직 npm에 배포하지 않았습니다. 지금은 저장소를 클론해 사용합니다.
+패키지는 아직 npm에 배포하지 않았습니다. 지금은 저장소를 클론해 사용하세요.
 
 ```bash
 mise trust && mise install
 pnpm install
 ```
 
-설치를 확인합니다.
+설치를 확인하세요. 성공하면 아무것도 출력하지 않습니다.
 
 ```bash
 pnpm typecheck
@@ -38,9 +38,9 @@ pnpm typecheck
 
 ## 빠른 시작
 
-기준 앱(`examples/reference-app`)을 Docker Compose로 띄웁니다.
+기준 앱(`examples/reference-app`)을 Docker Compose로 띄우세요.
 
-1. 필수 설정을 채운 `.env`를 만듭니다.
+1. 필수 설정을 채운 `.env`를 만드세요.
 
    ```bash
    sed -e 's|^PUBLIC_URL=.*|PUBLIC_URL=http://localhost:3000|' \
@@ -48,13 +48,13 @@ pnpm typecheck
      examples/reference-app/.env.example > examples/reference-app/.env
    ```
 
-2. PostgreSQL, 마이그레이션, 앱을 차례로 띄웁니다.
+2. PostgreSQL, 마이그레이션, 앱을 차례로 띄우세요.
 
    ```bash
    docker compose -f examples/reference-app/compose.yaml up --build --wait
    ```
 
-3. 상태를 확인합니다.
+3. 상태를 확인하세요.
 
    ```bash
    curl http://localhost:3000/ready
@@ -64,7 +64,7 @@ pnpm typecheck
    {"status":"ready","checks":{"db":"ok","migrations":"ok"}}
    ```
 
-끝나면 볼륨까지 지웁니다.
+끝나면 볼륨까지 지우세요.
 
 ```bash
 docker compose -f examples/reference-app/compose.yaml down -v

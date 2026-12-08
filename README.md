@@ -6,7 +6,7 @@ Shared TypeScript libraries (`@sillplate/*`) for developers building SaaS servic
 
 ## Overview
 
-Every SaaS service rebuilds the same foundation: config validation, database migrations, tenant isolation, HTTP error formats, and logs and traces. sillplate splits this foundation into packages so that services reuse the same rules. It is for teams that build services on Node.js and PostgreSQL and support both self-hosted and cloud deployments.
+Every SaaS service rebuilds the same foundation: config validation, database migrations, tenant isolation, HTTP error formats, and logs and traces. sillplate splits this foundation into packages so that services reuse the same rules. It is for teams that build services on Node.js and PostgreSQL and support both self-hosted and cloud deployments. Unlike a setup that needs extra infrastructure, a service built on it runs as one container plus one PostgreSQL, with no required Redis.
 
 ## Features
 
@@ -20,7 +20,7 @@ Every SaaS service rebuilds the same foundation: config validation, database mig
 
 ## Installation
 
-Requirements: Node.js 24 or later, pnpm, Docker (needed to run the reference app and the database tests)
+Requirements: Node.js 24 or later, pnpm, mise (installs the pinned Node.js and pnpm), Docker (needed to run the reference app and the database tests)
 
 The packages are not published to npm yet. For now, clone the repository.
 
@@ -29,7 +29,7 @@ mise trust && mise install
 pnpm install
 ```
 
-Verify the installation:
+Verify the installation. The command prints nothing when it succeeds.
 
 ```bash
 pnpm typecheck
@@ -71,12 +71,12 @@ docker compose -f examples/reference-app/compose.yaml down -v
 
 ## Configuration
 
-The core environment variables are listed in a table in [Core configuration](docs/guides/configuration.md). The reference app requires `PUBLIC_URL` and `SECRET_ENCRYPTION_KEYS`.
+The core environment variables are listed in a table in [Core configuration (Korean)](docs/guides/configuration.md). The reference app requires `PUBLIC_URL` and `SECRET_ENCRYPTION_KEYS`.
 
 ## Documentation
 
-- [Full guide](docs/guides/saas-guidelines.md)
-- [Core configuration](docs/guides/configuration.md)
+- [Full guide (Korean)](docs/guides/saas-guidelines.md)
+- [Core configuration (Korean)](docs/guides/configuration.md)
 
 ## Contributing
 
