@@ -15,7 +15,7 @@ Every SaaS service rebuilds the same foundation: config validation, database mig
 - Record PostgreSQL migrations in the `core` schema and block concurrent runs with a lock.
 - Isolate organization data with row-level security (RLS) and access it safely through `withTenant` and `withSystem`.
 - Add `/health`, `/ready`, `/api/config`, and RFC 9457 error responses to Fastify and Hono.
-- Link pino logs and OpenTelemetry traces through the request ID.
+- Record the request ID in logs and error responses, and send traces through OpenTelemetry auto-instrumentation.
 - Test against a real PostgreSQL with Testcontainers.
 
 ## Installation

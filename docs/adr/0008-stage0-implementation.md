@@ -31,6 +31,7 @@
 - `env()`는 `.default()`·`.optional()`을 모두 붙인 **마지막에** 호출한다. 레지스트리는 스키마 인스턴스에 묶이므로, 나중에 한 번 더 감싸면 메타데이터가 사라진다.
 - `.env.example`, 설정 문서, 공개 설정(`/api/config`), 가림(secret) 처리는 모두 이 레지스트리에서 생성한다. 스키마와 문서가 갈라지지 않는다.
 - `description`은 한국어 한 줄이다.
+- `public`은 `/api/config`에 내보낼 camelCase 키 이름(문자열)이다.
 
 ### 2.3 DB 비밀값 암호문 형식 (`SECRET_ENCRYPTION_KEYS`)
 
@@ -87,7 +88,7 @@
 
 - 앱은 `node --import ./dist/instrument.js`로 띄운다. `instrument.ts`는 최상위 `await startTelemetry(...)`를 하고, `startTelemetry`는 pino 등 계측 대상을 끌어오지 않는 `@sillplate/telemetry/otel`에서 가져온다(루트에서도 다시 내보내지만 그쪽은 pino를 불러온다). `startTelemetry`는 켜질 때 import-in-the-middle 훅을 등록한 뒤 SDK를 동적으로 불러오고, 꺼질 때(endpoint·processor 없음, `disabled`)는 아무것도 로드하지 않는다.
 - `instrument.ts`가 읽는 설정(`OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_SERVICE_NAME`)도 pino를 끌어오지 않는 `@sillplate/telemetry/config`의 `telemetryConfig`로 검증한다. 값이 틀리면 텔레메트리 없이 넘어가고 오류는 CLI의 전체 설정 검증이 보고한다. ESM 훅은 프로세스마다 한 번만 등록한다.
-- `@opentelemetry/*` 의존성은 `^`가 아니라 `~` 범위를 쓴다(예외). `sdk-node`가 하위 패키지를 정확한 판으로 고정하므로 `^`는 같은 패키지의 사본이 둘 생기게 한다(api `~1.10.0`, 안정 패키지 `~3.1.2`, 실험 패키지 `~0.302.0`).
+- `@opentelemetry/*` 의존성은 `^`가 아니라 `~` 범위를 쓴다(예외). `sdk-node`가 하위 패키지를 정확한 판으로 고정하므로 `^`는 같은 패키지의 사본이 둘 생기게 한다(api `~1.10.0`, 안정 패키지 `~3.1.2`, 실험 패키지 `~0.302.0`). `auto-instrumentations-node`(`~0.84.1`)와 `semantic-conventions`(`~1.45.0`)는 `sdk-node`와 판 계열이 따로라 각자 자기 계열의 `~`를 쓴다.
 
 ## 3. 근거
 

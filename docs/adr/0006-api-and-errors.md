@@ -137,7 +137,7 @@
 | 브라우저 | 세션 쿠키(`HttpOnly`, `Secure`, `SameSite=Lax`). 상태를 바꾸는 요청은 Origin 확인(Better Auth CSRF 방어) |
 | API 토큰 | `Authorization: Bearer <토큰>` |
 | CORS | 기본으로 허용하지 않음(같은 출처). 토큰 API는 서버 간 호출 용도 |
-| 요청 ID | `X-Request-Id`를 받으면 그대로, 없으면 생성해서 응답 헤더와 오류 본문에 넣음. W3C `traceparent` 전파 |
+| 요청 ID | `X-Request-Id`를 받으면 그대로, 없으면 생성해서 응답 헤더와 오류 본문에 넣음. W3C `traceparent` 전파. 형식 검증은 ADR-0008 「요청 ID 규칙」 |
 | 요청 한도 | 사용자·토큰·IP 단위. `RateLimit-Limit`·`RateLimit-Remaining`·`RateLimit-Reset` 헤더, 초과 시 429 + `Retry-After`. 셀프호스트는 설정으로 조정(ADR-0004) |
 | 시간대 | 서버는 항상 UTC. 화면 표시는 클라이언트가 변환 |
 

@@ -1,6 +1,6 @@
 # ADR-0005 DB 마이그레이션
 
-- 상태: **결정됨** (2026-12-07, 10장 확인 항목 모두 제안대로 확정)
+- 상태: **결정됨** (2026-12-07, 10장 확인 항목 모두 제안대로 확정; 개정 2026-12-08, 0단계 검증 결과)
 - 날짜: 2026-12-07
 - 관련: saas-guidelines 7장(업그레이드 정책), 12.2(`db`), ADR-0001(PostgreSQL, pg-boss), ADR-0002(2.5 RLS, 2.10.1 core는 Postgres 필수), ADR-0003(감사 로그 파티션), ADR-0004(설정)
 
@@ -52,6 +52,7 @@ Postgres DB (서비스 하나)
 - 서비스 ORM 도구가 core 테이블을 "모르는 테이블"로 보고 지우려 하는 사고를 막는다. **서비스 도구는 `public` 스키마만 관리하도록 설정한다**(예: drizzle-kit의 스키마 필터. Drizzle 1.0부터 기본값이 "모든 스키마"이므로 반드시 지정).
 - Better Auth 테이블을 `core` 스키마에서 쓰는 구성은 15장 0단계에서 실제로 검증한다. 문제가 있으면 `public` 스키마 + `core_` 테이블 접두어로 대신한다.
 - 0단계 검증(2026-12-08): Better Auth(1.7.30) Kysely 어댑터가 `database: { dialect, type: 'postgres', schemaName: 'core' }` 설정으로 core 스키마에서 동작함(`kysely.withSchema()`를 직접 넘기지 않고 `schemaName` 옵션 사용, `public`에는 Better Auth 테이블이 생기지 않음). drizzle-kit(1.0.0-rc.6)은 `schemaFilter: ['public']`로 core가 보존되고, 필터를 빼면 `core` 스키마와 `core.schema_migrations`·`core.db_mode` 삭제를 시도함 — tests/compat
+- Kysely `Migrator`는 스키마를 비교하지 않고 서비스가 작성한 마이그레이션 파일의 `up(db)`만 실행하므로 core 스키마를 지우지 않는다. 기록 테이블의 스키마는 `migrationTableSchema`로 정하고, 한 번 정한 값은 바꾸지 않는다(kysely 0.29.9 `dist/migration/migrator.js`의 `getMigrations`와 `up(db)` 호출, `migrator.d.ts`의 `migrationTableSchema` 주석에서 확인).
 
 ## 5. 실행 방식
 

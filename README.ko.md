@@ -16,7 +16,7 @@ SaaS 서비스를 만드는 개발자를 위한 공통 TypeScript 라이브러�
 - PostgreSQL 마이그레이션을 `core` 스키마에 기록하고, 동시 실행을 잠금으로 막습니다.
 - 행 수준 보안(RLS)으로 조직 데이터를 격리하고, `withTenant`·`withSystem`으로 안전하게 접근합니다.
 - Fastify와 Hono에 `/health`, `/ready`, `/api/config`와 RFC 9457 오류 형식을 붙입니다.
-- pino 로그와 OpenTelemetry 트레이스를 요청 ID로 연결합니다.
+- 요청 ID를 로그와 오류 응답에 남기고, OpenTelemetry 자동 계측으로 트레이스를 보냅니다.
 - Testcontainers로 실제 PostgreSQL에서 테스트합니다.
 
 ## 설치
