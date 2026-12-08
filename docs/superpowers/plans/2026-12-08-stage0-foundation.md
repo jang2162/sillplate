@@ -47,25 +47,25 @@
 - [ ] **Step 2:** `tsconfig.base.json`: `strict`, `module: nodenext`, `target: es2024`, `verbatimModuleSyntax`, `erasableSyntaxOnly`, `rewriteRelativeImportExtensions`, `declaration`, `customConditions: ["@sillplate/source"]`. 패키지 `tsconfig.json`은 `composite`, `outDir: dist`, `rootDir: src`. 루트 `tsconfig.json`은 references만.
 - [ ] **Step 3:** `.oxfmtrc.json`은 mintage-stamp와 같은 값(`printWidth 140`, `semi false`, `singleQuote`, `trailingComma all`, 같은 `ignorePatterns`). `.oxlintrc.json`에 node 플러그인의 `no-process-env`를 `error`로 켜고, `packages/config/src/load.ts`·`examples/*/src/cli.ts`만 override로 끈다. 규칙 이름은 oxlint 문서로 확인한다.
 - [ ] **Step 4:** `lefthook.yml`은 mintage-stamp 파일을 그대로 가져온다(pre-commit fmt 두 판 + lint, pre-push fmt-check·lint·typecheck·test, post-checkout·post-merge·post-rewrite). `orca.yaml`도 mintage-stamp 것을 쓰되 `pnpm install --frozen-lockfile` 뒤에 그대로 codegraph init.
-- [ ] **Step 5:** `LICENSE`(MIT, `Copyright (c) 2026 jang2162`), `CONTRIBUTING.md`(DCO: 모든 커밋에 `git commit -s`, PR에서 검사), `.changeset/config.json`(`access: public`, `baseBranch: main`, `ignore: ["reference-app", "@sillplate/compat-tests"]`), `renovate.json`(`config:recommended`, `rangeStrategy: pin` for devDependencies, `oxlint`·`oxfmt`·`oxlint-tsgolint`를 `oxc` 그룹으로, `postgres` 이미지 메이저 16 유지).
+- [ ] **Step 5:** `LICENSE`(MIT, `Copyright (c) 2026 jang2162`), `CONTRIBUTING.md`(DCO: 모든 커밋에 `git commit -s`, PR은 DCO 봇이 검사), `.changeset/config.json`(`access: public`, `baseBranch: main`, `ignore: ["reference-app", "@sillplate/compat-tests"]`), `renovate.json`(`config:recommended`, `rangeStrategy: pin` for devDependencies, `oxlint`·`oxfmt`·`oxlint-tsgolint`를 `oxc` 그룹으로, `postgres` 이미지 메이저 16 유지).
 - [ ] **Step 6:** `docs/adr/0008-stage0-implementation.md`에 이 계획이 정한 것을 결정으로 기록한다: 패키지 구성(`http`, `telemetry`, `testing`), 설정 메타데이터 방식(Task 3), 암호문 형식(Task 6), 마이그레이션 파일·메이저 규칙(Task 7), DB 모드(Task 8), 요청 ID 규칙(Task 10). 상태 `결정됨`, 날짜 2026-12-08. `.ruler/50-project.md`의 ADR 범위를 `0001~0008`로 고치고 `pnpm exec guideline apply`.
 - [ ] **Step 7:** `packages/config/test/smoke.test.ts`에 `expect(await import('@sillplate/config')).toBeTypeOf('object')` 하나를 쓰고 `mise trust && mise install && pnpm install`.
 - [ ] **Step 8:** 확인. `pnpm typecheck && pnpm lint && pnpm fmt:check && pnpm test` 모두 0, 테스트 **1개 실행**을 출력에서 확인. `git status`에 `pnpm-lock.yaml`만 있고 다른 lockfile이 없다.
 - [ ] **Step 9:** 커밋 `chore: scaffold monorepo and tooling`.
 
-### Task 2: CI·DCO 워크플로
+### Task 2: CI 워크플로와 DCO 봇 설정
 
 **Files:**
-- Create: `.github/workflows/ci.yml`, `.github/workflows/dco.yml`, `scripts/check-dco.sh`
+- Create: `.github/workflows/ci.yml`, `.github/dco.yml`
 
 **Interfaces:**
 - Consumes: Task 1 루트 스크립트.
-- Produces: CI 잡 이름 `lint`, `typecheck`, `test`, `gen-check`, `image`, `smoke`. Task 12·13이 `gen-check`·`image`·`smoke`의 내용을 채운다(여기서는 잡만 두고 `if: hashFiles('examples/reference-app/Dockerfile') != ''`로 건너뛰게 한다).
+- Produces: CI 잡 이름 `lint`, `typecheck`, `test`, `gen-check`, `image`, `smoke`. Task 13이 `gen-check`·`image`·`smoke`의 내용을 채운다(여기서는 잡만 두고 `if: hashFiles('examples/reference-app/Dockerfile') != ''`로 건너뛰게 한다).
+- DCO 검사는 가이드 1장·14장 2번 결정대로 **DCO 봇**(GitHub App `dco`)이 한다. 저장소에는 봇 설정 파일만 두고, 앱 설치는 사람이 한다(「이 계획 밖」).
 
-- [ ] **Step 1:** `scripts/check-dco.sh <base> <head>`: 범위의 커밋마다 본문에 `Signed-off-by: <이름> <작성자 이메일>`이 있는지 보고, 없는 커밋 해시와 제목을 모두 찍고 1로 끝난다. 머지 커밋은 건너뛴다.
-- [ ] **Step 2:** 로컬 확인. 서명 없는 커밋을 임시 브랜치에 하나 만들어 `scripts/check-dco.sh main HEAD`가 1을 내고 그 해시를 찍는지, `-s` 커밋만 있으면 0인지 본다. 임시 브랜치는 지운다.
-- [ ] **Step 3:** `dco.yml`(pull_request)에서 스크립트를 부른다. `ci.yml`: `jdx/mise-action`으로 런타임 → `pnpm install --frozen-lockfile` → 잡별 `pnpm lint`·`pnpm fmt:check`(lint 잡 안), `pnpm typecheck`, `pnpm test`(ubuntu 러너의 Docker로 Testcontainers 사용). 액션은 커밋 SHA로 고정한다.
-- [ ] **Step 4:** `actionlint`가 있으면 돌리고(없으면 `pnpm dlx` 말고 건너뜀을 보고), 커밋 `ci: add CI and DCO workflows`.
+- [ ] **Step 1:** `.github/dco.yml`에 `require: members: true`(저장소 멤버 커밋도 서명 필수)를 쓴다. 키 이름은 DCO 앱 문서로 확인한다.
+- [ ] **Step 2:** `ci.yml`: `jdx/mise-action`으로 런타임 → `pnpm install --frozen-lockfile` → 잡별 `pnpm lint`·`pnpm fmt:check`(lint 잡 안), `pnpm typecheck`, `pnpm test`(ubuntu 러너의 Docker로 Testcontainers 사용). 액션은 커밋 SHA로 고정한다.
+- [ ] **Step 3:** `actionlint`가 있으면 돌리고(없으면 `pnpm dlx` 말고 건너뜀을 보고), 커밋 `ci: add CI workflow and DCO bot config`.
 
 ### Task 3: 설정 스키마 메타데이터와 core 조각
 
@@ -341,7 +341,7 @@
 ### Task 13: 기준 앱, Dockerfile, Compose, 서비스 템플릿
 
 **Files:**
-- Create: `examples/reference-app/{package.json,tsconfig.json,Dockerfile,compose.yaml,.env.example}`, `examples/reference-app/src/{config.ts,instrument.ts,server.ts,cli.ts}`, `examples/reference-app/test/{cli.test.ts,server.test.ts}`, `scripts/gen-config.ts`, `docs/guides/configuration.md`(생성물, 커밋), `templates/service/compose/compose.yaml`, `templates/service/helm/{Chart.yaml,values.yaml,templates/deployment.yaml,templates/service.yaml,templates/migrate-job.yaml}`, `templates/README.md`
+- Create: `examples/reference-app/{package.json,tsconfig.json,Dockerfile,compose.yaml,.env.example}`, `examples/reference-app/src/{config.ts,instrument.ts,server.ts,cli.ts}`, `examples/reference-app/test/{cli.test.ts,server.test.ts}`, `scripts/gen-config.ts`, `docs/guides/configuration.md`(생성물, 커밋), `templates/service/compose/compose.yaml`, `templates/service/ci/ci.yml`, `templates/service/helm/{Chart.yaml,values.yaml,templates/deployment.yaml,templates/service.yaml,templates/migrate-job.yaml}`, `templates/README.md`
 - Modify: `.dockerignore`(새로), `.github/workflows/ci.yml`(`gen-check`, `image`, `smoke` 잡 채우기)
 
 **Interfaces:**
@@ -355,7 +355,7 @@
   - `scripts/gen-config.ts`: `examples/reference-app/.env.example`과 `docs/guides/configuration.md`(core 조각만, `renderConfigDocs`)를 쓴다. 루트 `gen` 스크립트가 부르고, CI `gen-check`는 `pnpm gen && git diff --exit-code`.
   - Dockerfile: `node:24-slim` 빌드 단계(corepack 없이 `npm i -g pnpm@10.0.0` — 이미지 안 일회성 설치는 패키지 매니저 규칙의 대상이 아님 — → `pnpm install --frozen-lockfile` → `pnpm turbo build --filter reference-app...` → `pnpm deploy --filter reference-app --prod /out`), 실행 단계 `node:24-slim`, `USER node`, `ENTRYPOINT ["node", "--import", "./dist/instrument.js", "./dist/cli.js"]`, `CMD ["serve"]`, `HEALTHCHECK`은 두지 않는다(Compose가 정한다).
   - `compose.yaml`: `postgres`(`postgres:16`, healthcheck `pg_isready`, named volume), `migrate`(같은 이미지, `command: ["migrate"]`, postgres healthy 뒤), `app`(`depends_on: migrate: condition: service_completed_successfully`, 포트 `3000:3000`, healthcheck `node -e "fetch('http://127.0.0.1:3000/ready').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"`). 비밀값은 `.env`(gitignore)에서, 저장소에는 `.env.example`만.
-  - 템플릿: `templates/service/compose/compose.yaml`은 기준 앱 Compose의 일반형(이미지 이름 `${SERVICE_IMAGE}`). Helm은 **골격만**: `Chart.yaml`(apiVersion v2, version 0.0.0), `values.yaml`(image, env, secrets 참조), Deployment·Service·마이그레이션 Job(`helm.sh/hook: pre-install,pre-upgrade`). `helm lint`가 통과해야 한다.
+  - 템플릿: `templates/service/compose/compose.yaml`은 기준 앱 Compose의 일반형(이미지 이름 `${SERVICE_IMAGE}`). CI 템플릿 `templates/service/ci/ci.yml`은 이 저장소 `ci.yml`의 서비스용 일반형(린트·타입·테스트·멀티 아키텍처 이미지 빌드, 가이드 11.2 「templates/ — Compose, Helm, CI」). Helm은 **골격만**: `Chart.yaml`(apiVersion v2, version 0.0.0), `values.yaml`(image, env, secrets 참조), Deployment·Service·마이그레이션 Job(`helm.sh/hook: pre-install,pre-upgrade`). `helm lint`가 통과해야 한다.
 - [ ] **Step 1:** 실패 테스트:
   - `cli.test.ts`(Testcontainers): `config check exits 1 listing all issues`(빈 환경 → 종료 코드 1, stderr에 `PUBLIC_URL`·`DATABASE_URL`·`SECRET_ENCRYPTION_KEYS`), `serve refuses with pending migrations`(종료 코드 1, 메시지 `먼저 실행하세요: reference-app migrate`), `migrate then migrate status shows none pending`. 자식 프로세스를 띄우지 않고 `runCli(argv: string[], env: Record<string, string | undefined>, io: { out(line: string): void; err(line: string): void }): Promise<number>`를 직접 불러 검사한다(`cli.ts`는 그것을 감싼 진입점).
   - `server.test.ts`: `buildServer(deps)`를 `inject`로 — `/health` 200, `/api/config`가 `{ deploymentMode, publicUrl, greeting }`만, `/api/v1/hello` 200, `/ready` 200(마이그레이션 적용 DB).
@@ -378,5 +378,5 @@
 
 ## 이 계획 밖(사람이 할 일)
 
-- GitHub 저장소 설정: Renovate 앱 설치, 브랜치 보호(`ci`·`dco` 필수), DCO는 워크플로로 대신하므로 DCO 앱은 설치하지 않아도 된다.
+- GitHub 저장소 설정: Renovate 앱과 DCO 앱 설치, 브랜치 보호(`ci` 잡들과 `DCO` 검사 필수).
 - npmjs.com `@sillplate` org 생성과 배포 워크플로(첫 배포 때). 0단계는 changesets 설정과 메모까지만.
