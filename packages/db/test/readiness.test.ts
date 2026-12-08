@@ -1,5 +1,4 @@
-import { createTestDatabase, startPostgres } from '@sillplate/testing'
-import pg from 'pg'
+import { createTestDatabase, createTestPool, startPostgres } from '@sillplate/testing'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { coreDbSource, dbReadiness, runMigrations } from '../src/index.ts'
 
@@ -13,7 +12,7 @@ afterAll(async () => {
 
 describe('dbReadiness', () => {
   it('fails migrations check on a fresh database, passes after runMigrations', async () => {
-    const pool = new pg.Pool({ connectionString: await createTestDatabase(server.url), max: 2 })
+    const pool = createTestPool({ connectionString: await createTestDatabase(server.url), max: 2 })
     try {
       const [db, migrations] = dbReadiness(pool, [coreDbSource])
       expect([db.name, migrations.name]).toEqual(['db', 'migrations'])

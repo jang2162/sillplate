@@ -2,7 +2,7 @@ import { cp, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createTestDatabase, startPostgres } from '@sillplate/testing'
+import { createTestDatabase, createTestPool, startPostgres } from '@sillplate/testing'
 import pg from 'pg'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { assertMigrationsApplied, ensureDbMode, MigrationError, MigrationPendingError, runMigrations } from '../src/index.ts'
@@ -30,7 +30,7 @@ afterAll(async () => {
 })
 
 beforeEach(async () => {
-  pool = new pg.Pool({ connectionString: await createTestDatabase(server.url), max: 5 })
+  pool = createTestPool({ connectionString: await createTestDatabase(server.url), max: 5 })
 })
 
 afterEach(async () => {
@@ -106,7 +106,7 @@ describe('runMigrations', () => {
       '0002_bad.sql': 'SELECT * FROM does_not_exist;',
     })
     // 연결 하나뿐인 풀이라 실패 뒤 같은 연결의 역할을 확인할 수 있다.
-    const single = new pg.Pool({ connectionString: pool.options.connectionString, max: 1 })
+    const single = createTestPool({ connectionString: pool.options.connectionString, max: 1 })
     try {
       await expect(runMigrations({ pool: single, sources: [{ name: 'own', dir, major: 0 }] })).rejects.toThrow(MigrationError)
       const who = await single.query('SELECT current_user AS u, session_user AS s')
@@ -217,7 +217,7 @@ describe('runMigrations', () => {
   })
 
   it('rejects a service migrator when the pool has a single connection', async () => {
-    const small = new pg.Pool({ connectionString: pool.options.connectionString, max: 1 })
+    const small = createTestPool({ connectionString: pool.options.connectionString, max: 1 })
     try {
       const err = await runMigrations({
         pool: small,

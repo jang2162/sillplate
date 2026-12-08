@@ -1,10 +1,9 @@
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { coreDbSource, runMigrations } from '@sillplate/db'
-import { createTestDatabase, startPostgres } from '@sillplate/testing'
+import { createTestDatabase, createTestPool, startPostgres } from '@sillplate/testing'
 import { betterAuth } from 'better-auth'
 import { PostgresDialect } from 'kysely'
-import pg from 'pg'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 let server: Awaited<ReturnType<typeof startPostgres>>
@@ -20,8 +19,8 @@ afterAll(async () => {
 describe('better-auth core schema', () => {
   it('runs on the core schema and leaves public empty', async () => {
     const url = await createTestDatabase(server.url)
-    const pool = new pg.Pool({ connectionString: url, max: 5 })
-    const authPool = new pg.Pool({ connectionString: url, max: 5 })
+    const pool = createTestPool({ connectionString: url, max: 5 })
+    const authPool = createTestPool({ connectionString: url, max: 5 })
     try {
       await runMigrations({ pool, sources: [coreDbSource] })
       // `auth generate`가 낸 DDL(core 스키마 대상) 그대로. 자세한 생성 방법은 fixtures/auth-gen.config.ts 참고.

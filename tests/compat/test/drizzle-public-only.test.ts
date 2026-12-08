@@ -2,8 +2,7 @@ import { execFile } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { coreDbSource, runMigrations } from '@sillplate/db'
-import { createTestDatabase, startPostgres } from '@sillplate/testing'
-import pg from 'pg'
+import { createTestDatabase, createTestPool, startPostgres } from '@sillplate/testing'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 const run = promisify(execFile)
@@ -35,7 +34,7 @@ async function drizzleKit(url: string, args: string[], env: Record<string, strin
 
 async function migratedDb() {
   const url = await createTestDatabase(server.url)
-  const pool = new pg.Pool({ connectionString: url, max: 5 })
+  const pool = createTestPool({ connectionString: url, max: 5 })
   await runMigrations({ pool, sources: [coreDbSource] })
   return { url, pool }
 }

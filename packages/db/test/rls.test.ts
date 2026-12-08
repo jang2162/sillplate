@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto'
-import { createTestDatabase, startPostgres } from '@sillplate/testing'
+import { createTestDatabase, createTestPool, startPostgres } from '@sillplate/testing'
 import { Kysely, PostgresDialect, sql } from 'kysely'
 import pg from 'pg'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
@@ -25,7 +25,7 @@ type Handle = { pool: pg.Pool; db: Kysely<any>; mode: DbMode }
 
 /** URL의 DB에 core 마이그레이션을 적용하고 `public.doc`에 RLS를 건다. */
 async function setup(url: string, opts: { max?: number } = {}): Promise<Handle> {
-  const pool = new pg.Pool({ connectionString: url, max: opts.max ?? 5 })
+  const pool = createTestPool({ connectionString: url, max: opts.max ?? 5 })
   // Kysely는 쿼리를 한 번도 안 했으면 destroy()에서 풀을 닫지 않는다. 풀을 직접 닫는다.
   cleanups.push(async () => {
     if (!pool.ended) await pool.end()
