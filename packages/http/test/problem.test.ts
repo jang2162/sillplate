@@ -51,7 +51,7 @@ describe('toProblemBody', () => {
 })
 
 describe('problems', () => {
-  it('match ADR-0006 5.1', () => {
+  it('match ADR-0006 「상태 코드와 공통 code」', () => {
     expect(
       [problems.unavailable(), problems.unauthenticated(), problems.permissionDenied(), problems.conflict('dup')].map((p) => [
         p.status,

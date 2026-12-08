@@ -24,7 +24,7 @@ function sendProblem(reply: FastifyReply, status: number, body: unknown): Fastif
 
 /**
  * Fastify 생성 옵션에 펼쳐 넣는다: `Fastify({ ...fastifyRequestIdOptions })`.
- * 검증한 요청 ID가 로그의 reqId와 응답 헤더에 같이 들어간다. `requestIdHeader`는 원문을 검증 없이 반사하므로 쓰지 않는다(ADR-0008 2.6).
+ * 검증한 요청 ID가 로그의 reqId와 응답 헤더에 같이 들어간다. `requestIdHeader`는 원문을 검증 없이 반사하므로 쓰지 않는다(ADR-0008 「요청 ID 규칙」).
  */
 export const fastifyRequestIdOptions = {
   genReqId: (req: { headers: Record<string, string | string[] | undefined> }) => {
@@ -68,7 +68,7 @@ export async function registerCore(app: FastifyInstance, opts: CoreHttpOptions &
   let warned = false
   app.addHook('onRequest', async (request: FastifyRequest, reply) => {
     // request.id는 앱 설정에 따라 원문 헤더, 커스텀 값, 기본 카운터(req-<base36>)일 수 있다.
-    // 검증을 통과하고 기본 카운터가 아닌 값은 그대로 쓴다. 아니면 헤더에서 다시 정한다(원문을 반사하지 않는다, ADR-0008 2.6).
+    // 검증을 통과하고 기본 카운터가 아닌 값은 그대로 쓴다. 아니면 헤더에서 다시 정한다(원문을 반사하지 않는다, ADR-0008 「요청 ID 규칙」).
     const trusted = resolveRequestId(request.id) === request.id && !DEFAULT_ID.test(request.id)
     if (!trusted) {
       const incoming = request.headers['x-request-id']

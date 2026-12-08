@@ -40,7 +40,7 @@ export class HttpProblem extends Error {
   }
 }
 
-/** ADR-0006 5.1의 상태·code. title과 detail은 영어다. */
+/** ADR-0006 「상태 코드와 공통 code」의 상태·code. title과 detail은 영어다. */
 export const problems = {
   notFound: () => new HttpProblem({ status: 404, code: 'not_found', title: 'Not found' }),
   unavailable: (detail?: string) => new HttpProblem({ status: 503, code: 'unavailable', title: 'Service unavailable', detail }),

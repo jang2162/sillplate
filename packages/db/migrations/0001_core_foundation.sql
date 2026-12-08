@@ -1,4 +1,4 @@
--- core 스키마 권한과 테넌트 RLS 도우미(ADR-0002 2.5, ADR-0005 7장, ADR-0008 2.5).
+-- core 스키마 권한과 테넌트 RLS 도우미(ADR-0002 「행 수준 보안」, ADR-0005 「RLS와 DB 역할」, ADR-0008 「DB 모드」).
 -- roles 모드에서는 실행기가 SET ROLE app_owner로 이 파일을 실행하므로 함수 소유자는 app_owner다.
 
 DO $$

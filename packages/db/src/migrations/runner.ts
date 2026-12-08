@@ -6,7 +6,7 @@ import { readMigrationFiles } from './files.ts'
 import type { MigrationFile, MigrationSource } from './files.ts'
 import { ensureRecordTable } from './record-table.ts'
 
-/** 바꾸지 않는다(ADR-0008 2.4). 같은 DB에서 실행기가 동시에 돌지 않게 한다. */
+/** 바꾸지 않는다(ADR-0008 「마이그레이션 파일과 메이저 규칙」). 같은 DB에서 실행기가 동시에 돌지 않게 한다. */
 export const MIGRATION_LOCK_KEY = 7020251208
 
 export type ServiceMigrator = {
@@ -139,7 +139,7 @@ async function applyStep(client: pg.PoolClient, source: MigrationSource, file: M
   }
 }
 
-/** roles 모드면 core 파일을 app_owner로 실행해 core 객체의 소유자를 app_owner로 맞춘다(ADR-0008 2.5). */
+/** roles 모드면 core 파일을 app_owner로 실행해 core 객체의 소유자를 app_owner로 맞춘다(ADR-0008 「DB 모드」). */
 async function asOwner(client: pg.PoolClient, mode: DbMode, fn: () => Promise<void>): Promise<void> {
   if (mode !== 'roles') return fn()
   // 세션 단위 SET ROLE은 파일 트랜잭션이 ROLLBACK돼도 남으므로 실패해도 되돌린다.

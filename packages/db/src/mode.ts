@@ -2,7 +2,7 @@ import type pg from 'pg'
 import { MigrationError } from './errors.ts'
 import { ensureRecordTable } from './migrations/record-table.ts'
 
-/** ADR-0008 2.5. `roles`는 app_owner/app_user/app_system 역할로, `single`은 로그인 사용자 하나로 RLS를 건다. */
+/** ADR-0008 「DB 모드」. `roles`는 app_owner/app_user/app_system 역할로, `single`은 로그인 사용자 하나로 RLS를 건다. */
 export type DbMode = 'roles' | 'single'
 
 const ROLES = ['app_owner', 'app_user', 'app_system'] as const

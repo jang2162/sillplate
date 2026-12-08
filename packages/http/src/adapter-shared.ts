@@ -8,7 +8,7 @@ export const PROBLEM_CONTENT_TYPE = 'application/problem+json'
 /** 프레임워크가 스스로 만든 오류에서 읽은 정보. 어댑터가 신뢰할 수 있는 오류만 이 모양으로 넘긴다. */
 export type FrameworkError = { status: number; validation?: FieldError[] }
 
-// ADR-0006 5.1의 상태별 code. 표에 없는 4xx는 bad_request로 상태를 그대로 둔다.
+// ADR-0006 「상태 코드와 공통 code」의 상태별 code. 표에 없는 4xx는 bad_request로 상태를 그대로 둔다.
 const KNOWN: Record<number, { code: string; title: string }> = {
   400: { code: 'validation_failed', title: 'Validation failed' },
   401: { code: 'unauthenticated', title: 'Authentication required' },
@@ -29,7 +29,7 @@ export function errorToProblem(
   fw?: FrameworkError,
 ): { status: number; body: ProblemBody } {
   if (err instanceof HttpProblem || fw === undefined || fw.status < 400) return toProblemBody(err, ctx)
-  // 프레임워크가 낸 5xx 중 503만 ADR-0006 5.1의 unavailable로 옮기고, 나머지는 내부 오류(500)로 둔다.
+  // 프레임워크가 낸 5xx 중 503만 ADR-0006 「상태 코드와 공통 code」의 unavailable로 옮기고, 나머지는 내부 오류(500)로 둔다.
   if (fw.status === 503) return toProblemBody(problems.unavailable(), ctx)
   if (fw.status >= 500) return toProblemBody(err, ctx)
   const known = KNOWN[fw.status] ?? { code: 'bad_request', title: 'Bad request' }

@@ -19,7 +19,7 @@ function assertMode(mode: DbMode): void {
 }
 
 /**
- * 조직 하나의 행만 보이는 트랜잭션에서 `fn`을 실행한다(ADR-0002 2.5).
+ * 조직 하나의 행만 보이는 트랜잭션에서 `fn`을 실행한다(ADR-0002 「행 수준 보안」).
  * roles 모드는 app_user(RLS 적용)로 바꾸고, 두 모드 모두 이 트랜잭션에서만 `app.org_id`를 설정한다.
  */
 export async function withTenant<T>(db: Kysely<any>, orgId: string, fn: (trx: Transaction<any>) => Promise<T>, mode: DbMode): Promise<T> {
@@ -39,7 +39,7 @@ export async function withTenant<T>(db: Kysely<any>, orgId: string, fn: (trx: Tr
 
 /**
  * 조직을 가로지르는 시스템 작업 트랜잭션(삭제 작업, 집계 등). roles 모드는 app_system(BYPASSRLS),
- * single 모드는 `app.system = on`으로 우회한다. 패키지 밖에서는 `app.system`을 직접 설정하지 않는다(ADR-0005 7.2).
+ * single 모드는 `app.system = on`으로 우회한다. 패키지 밖에서는 `app.system`을 직접 설정하지 않는다(ADR-0005 「DB 역할」).
  */
 export async function withSystem<T>(db: Kysely<any>, fn: (trx: Transaction<any>) => Promise<T>, mode: DbMode): Promise<T> {
   assertMode(mode)
