@@ -32,10 +32,26 @@ test('aad binds the token to its context', () => {
 
 test('a tampered token fails with SecretBoxError', () => {
   const box = box1()
-  const t = box.encrypt('s')
-  const last = t.at(-1)!
-  const tampered = t.slice(0, -1) + (last === 'A' ? 'B' : 'A')
+  const t = box.encrypt('hello secret')
+  const i = t.lastIndexOf(':') + 6 // 본문 중간: 남는 비트가 없는 위치
+  const tampered = t.slice(0, i) + (t[i] === 'A' ? 'B' : 'A') + t.slice(i + 1)
   expect(() => box.decrypt(tampered)).toThrow(SecretBoxError)
+})
+
+test('non-canonical encodings of a valid token are rejected', () => {
+  const box = box1()
+  const t = box.encrypt('x')
+  const body = t.split(':')[2]!
+  // 본문에 `-`/`_`가 있는 토큰을 찾아 표준 base64 알파벳(`+`/`/`) 변형을 만든다.
+  let std = box.encrypt('x')
+  while (!/[-_]/.test(std.split(':')[2]!)) std = box.encrypt('x')
+  const stdVariant = `sb1:k1:${std.split(':')[2]!.replace(/-/g, '+').replace(/_/g, '/')}`
+  const variants = [stdVariant, t + '!!!', t + '=', `sb1:k1:${body.replace(/-/g, '+').replace(/_/g, '/')}+`, `${t}/`]
+  // 본문 29바이트 = 39글자: 마지막 글자의 아래 2비트는 남는 비트라 뒤집어도 같은 바이트로 디코딩된다.
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
+  variants.push(`sb1:k1:${body.slice(0, -1)}${alphabet[alphabet.indexOf(body.at(-1)!) ^ 1]}`)
+  expect(box.decrypt(t)).toBe('x')
+  for (const v of variants) expect(() => box.decrypt(v), v).toThrow(SecretBoxError)
 })
 
 test('malformed tokens fail with SecretBoxError', () => {
@@ -71,7 +87,7 @@ test('key rotation: old tokens still decrypt and are flagged, new tokens use the
   expect(box.needsRotation(fresh)).toBe(false)
 })
 
-test('needsRotation is false-safe for malformed tokens', () => {
+test('needsRotation throws SecretBoxError for malformed tokens', () => {
   expect(() => box1().needsRotation('garbage')).toThrow(SecretBoxError)
 })
 
@@ -121,4 +137,15 @@ test('parseKeyring rejects non-canonical base64', () => {
   const k = Buffer.alloc(32).toString('base64') // AAAA...A=
   const nonCanonical = k.slice(0, -2) + 'B='
   expect(() => parseKeyring(`k1:${nonCanonical}`)).toThrow(SecretBoxError)
+})
+
+test('parseKeyring rejects double padding on a 32-byte key', () => {
+  const k = Buffer.alloc(32).toString('base64') // 끝이 `=` 하나
+  expect(() => parseKeyring(`k1:${k}=`)).toThrow(SecretBoxError)
+})
+
+test('createSecretBox rejects a hand-built keyring with a wrong-size key', () => {
+  const keys = new Map([['k1', Buffer.alloc(16)]])
+  expect(() => createSecretBox({ primaryId: 'k1', keys })).toThrow(SecretBoxError)
+  expect(() => createSecretBox({ primaryId: 'k1', keys: new Map() })).toThrow(SecretBoxError)
 })

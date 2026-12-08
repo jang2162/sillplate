@@ -10,7 +10,10 @@ export type Keyring = { primaryId: string; keys: Map<string, Buffer> }
 export interface SecretBox {
   encrypt(plaintext: string, aad?: string): string
   decrypt(token: string, aad?: string): string
-  /** 토큰이 주 키가 아닌 키로 암호화되었으면 true. 형식이 틀리면 SecretBoxError. */
+  /**
+   * 토큰의 keyId가 주 키가 아니면 true(링에 없는 keyId 포함). 형식이 틀리면 SecretBoxError.
+   * 알 수 없는 keyId는 복호화할 수 없으므로 true라도 재암호화 대상은 `decrypt`가 성공한 값으로 한정해야 한다.
+   */
   needsRotation(token: string): boolean
 }
 
@@ -23,10 +26,12 @@ const KEY_LEN = 32
 /** Buffer.from(_, 'base64')는 쓰레기를 조용히 건너뛰므로, 다시 인코딩해서 같은지 확인한다. */
 function decodeKey(text: string): Buffer | undefined {
   if (!/^[A-Za-z0-9+/_-]+={0,2}$/.test(text)) return undefined
-  const std = text.replace(/-/g, '+').replace(/_/g, '/').replace(/=+$/, '')
-  const buf = Buffer.from(std, 'base64')
-  if (buf.length !== KEY_LEN || buf.toString('base64').replace(/=+$/, '') !== std) return undefined
-  return buf
+  const buf = Buffer.from(text, 'base64')
+  if (buf.length !== KEY_LEN) return undefined
+  // 표준·URL-safe 알파벳 모두 받되, 패딩은 정규형(`=` 하나)만 허용한다.
+  const canonical = buf.toString('base64')
+  const urlSafe = canonical.replace(/\+/g, '-').replace(/\//g, '_')
+  return text === canonical || text === urlSafe ? buf : undefined
 }
 
 /** `id:base64` 쉼표 목록. 첫 항목이 새 암호화에 쓰는 키다. 오류 메시지에 받은 값을 넣지 않는다. */
@@ -56,7 +61,10 @@ const fail = (): never => {
 function parseToken(token: string): { keyId: string; payload: Buffer } {
   const parts = token.split(':')
   if (parts.length !== 3 || parts[0] !== VERSION || !ID_RE.test(parts[1]!)) return fail()
+  // 같은 암호문에 토큰이 하나만 있도록 정규형 base64url만 받는다(느슨한 디코더는 쓰레기·남는 비트를 무시한다).
+  if (!/^[A-Za-z0-9_-]+$/.test(parts[2]!)) return fail()
   const payload = Buffer.from(parts[2]!, 'base64url')
+  if (payload.toString('base64url') !== parts[2]) return fail()
   if (payload.length < IV_LEN + TAG_LEN) return fail()
   return { keyId: parts[1]!, payload }
 }
@@ -64,6 +72,9 @@ function parseToken(token: string): { keyId: string; payload: Buffer } {
 export function createSecretBox(keyring: Keyring): SecretBox {
   const primary = keyring.keys.get(keyring.primaryId)
   if (!primary) throw new SecretBoxError('키 목록에 주 키가 없습니다.')
+  for (const k of keyring.keys.values()) {
+    if (k.length !== KEY_LEN) throw new SecretBoxError('키 길이가 32바이트가 아닙니다.')
+  }
   return {
     encrypt(plaintext, aad) {
       const iv = randomBytes(IV_LEN)

@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { parseKeyring } from './crypto.ts'
+import { parseKeyring, SecretBoxError } from './crypto.ts'
 import { env, SAFE_MESSAGE } from './meta.ts'
 
 export type ConfigFragment = z.ZodObject<Record<string, z.ZodType>>
@@ -44,8 +44,12 @@ export const encryptionConfig: ConfigFragment = z.object({
       try {
         parseKeyring(value)
       } catch (e) {
-        // parseKeyring 메시지는 키 원문을 담지 않으므로 load.ts가 그대로 보여 준다(SAFE_MESSAGE).
-        ctx.addIssue({ code: 'custom', message: (e as Error).message, params: { [SAFE_MESSAGE]: true } })
+        // SecretBoxError 메시지만 키 원문을 담지 않는다고 보장되므로 load.ts가 그대로 보여 준다(SAFE_MESSAGE).
+        if (e instanceof SecretBoxError) {
+          ctx.addIssue({ code: 'custom', message: e.message, params: { [SAFE_MESSAGE]: true } })
+        } else {
+          ctx.addIssue({ code: 'custom', message: '키 목록을 검증할 수 없습니다.' })
+        }
       }
     }),
     {
