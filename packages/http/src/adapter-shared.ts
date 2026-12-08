@@ -20,7 +20,7 @@ const KNOWN: Record<number, { code: string; title: string }> = {
 }
 
 /**
- * fw가 있으면 프레임워크의 4xx로 보고 매핑한다. 어댑터는 Hono의 HTTPException, Fastify의 statusCode 오류처럼
+ * fw가 있으면 프레임워크가 낸 오류로 보고 매핑한다. 4xx는 상태별 code로, 503은 unavailable로, 그 밖의 5xx는 internal_error(500)로 옮긴다. 어댑터는 Hono의 HTTPException, Fastify의 statusCode 오류처럼
  * 프레임워크 규약을 따르는 오류에만 fw를 만들어 준다. 임의 오류의 status 속성은 믿지 않는다(500으로 처리).
  */
 export function errorToProblem(

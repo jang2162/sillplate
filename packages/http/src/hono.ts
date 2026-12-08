@@ -7,6 +7,9 @@ import { problems, toProblemBody } from './problem.ts'
 import { resolveRequestId } from './request-id.ts'
 import { assertNoReservedConflict } from './reserved.ts'
 
+/** pino 호환 모양. http 패키지는 pino에 의존하지 않는다. */
+export type ErrorLogger = { error(obj: object, msg?: string): void }
+
 type CoreVariables = { Variables: { requestId: string } }
 
 // checkRoutes가 core 핸들러를 서비스 라우트와 구별하는 표식. 같은 경로·메서드의 서비스 라우트도 잡는다.
@@ -33,8 +36,9 @@ function problemResponse(c: Context, status: number, body: unknown) {
 }
 
 /** 서비스 라우트보다 먼저 부른다. 미들웨어는 이후에 등록된 라우트에만 적용된다. 예약 경로 검사는 라우트를 다 붙인 뒤 `checkRoutes`로 한다. */
-export function mountCore(app: Hono<any>, opts: CoreHttpOptions & { typeBaseUrl?: string }): void {
+export function mountCore(app: Hono<any>, opts: CoreHttpOptions & { typeBaseUrl?: string; logger?: ErrorLogger }): void {
   const { typeBaseUrl } = opts
+  const logger = opts.logger
   const handlers = createCoreHandlers(opts)
 
   app.use('*', async (c, next) => {
@@ -58,7 +62,11 @@ export function mountCore(app: Hono<any>, opts: CoreHttpOptions & { typeBaseUrl?
       { requestId: requestIdOf(c), typeBaseUrl },
       err instanceof HTTPException ? { status: err.status } : undefined,
     )
-    if (status >= 500) console.error(err) // 응답에는 싣지 않는다. 서비스가 로깅을 바꾸려면 onError를 다시 지정한다.
+    // 응답에는 싣지 않는다. logger를 안 주면 console.error로 남긴다.
+    if (status >= 500) {
+      if (logger) logger.error({ err, requestId: requestIdOf(c) }, 'unhandled error')
+      else console.error(err)
+    }
     return problemResponse(c, status, body)
   })
 

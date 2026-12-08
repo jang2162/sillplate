@@ -96,6 +96,16 @@ describe('fastify adapter', () => {
     await bare.close()
   })
 
+  it('does not warn on a correctly configured app when the client sends a valid req- id', async () => {
+    const lines: string[] = []
+    const logged = Fastify({ ...fastifyRequestIdOptions, logger: { level: 'info', stream: { write: (l: string) => void lines.push(l) } } })
+    await registerCore(logged, coreOptions)
+    const res = await logged.inject({ method: 'GET', url: '/health', headers: { 'x-request-id': 'req-abc123' } })
+    expect(res.headers['x-request-id']).toBe('req-abc123')
+    expect(lines.filter((l) => l.includes('fastifyRequestIdOptions'))).toHaveLength(0)
+    await logged.close()
+  })
+
   const uuidV7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
   it('requestIdHeader app: an invalid incoming id is replaced by a generated UUIDv7 in header and body', async () => {

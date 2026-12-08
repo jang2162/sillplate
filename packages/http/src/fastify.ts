@@ -64,18 +64,22 @@ export async function registerCore(app: FastifyInstance, opts: CoreHttpOptions &
     assertNoReservedConflict([route.url], [])
   })
 
-  // genReqId·requestIdHeader 대신 훅으로 정해 두 프레임워크의 동작을 맞춘다.
+  // fastifyRequestIdOptions(genReqId)가 기본 경로이고, 이 훅은 그것 없이 만든 앱에서도 ID를 검증하는 대비책이다.
   let warned = false
   app.addHook('onRequest', async (request: FastifyRequest, reply) => {
     // request.id는 앱 설정에 따라 원문 헤더, 커스텀 값, 기본 카운터(req-<base36>)일 수 있다.
-    // 검증을 통과하고 기본 카운터가 아닌 값만 그대로 쓰고, 아니면 헤더에서 다시 정한다(원문을 반사하지 않는다, ADR-0008 2.6).
+    // 검증을 통과하고 기본 카운터가 아닌 값은 그대로 쓴다. 아니면 헤더에서 다시 정한다(원문을 반사하지 않는다, ADR-0008 2.6).
     const trusted = resolveRequestId(request.id) === request.id && !DEFAULT_ID.test(request.id)
     if (!trusted) {
       const incoming = request.headers['x-request-id']
-      ;(request as { id: string }).id = resolveRequestId(typeof incoming === 'string' ? incoming : undefined)
-      if (!warned) {
-        warned = true
-        app.log.warn('fastifyRequestIdOptions 없이 만든 Fastify 앱입니다. 로그의 reqId가 응답의 X-Request-Id와 다를 수 있습니다.')
+      const resolved = resolveRequestId(typeof incoming === 'string' ? incoming : undefined)
+      // 해석한 값이 이미 request.id와 같으면(클라이언트가 req-… 형식 ID를 보낸 올바른 앱) 설정 문제가 아니므로 경고하지 않는다.
+      if (resolved !== request.id) {
+        ;(request as { id: string }).id = resolved
+        if (!warned) {
+          warned = true
+          app.log.warn('fastifyRequestIdOptions 없이 만든 Fastify 앱입니다. 로그의 reqId가 응답의 X-Request-Id와 다를 수 있습니다.')
+        }
       }
     }
     void reply.header(REQUEST_ID_HEADER, request.id)

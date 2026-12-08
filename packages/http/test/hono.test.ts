@@ -67,6 +67,22 @@ function build(): Hono {
   return app
 }
 
+describe('mountCore logger option', () => {
+  it('sends the 500 error and requestId to the injected logger instead of console.error', async () => {
+    const calls: Array<{ obj: Record<string, unknown>; msg?: string }> = []
+    const app = new Hono()
+    mountCore(app, { ...coreOptions, logger: { error: (obj, msg) => void calls.push({ obj: obj as Record<string, unknown>, msg }) } })
+    app.get('/svc/boom', () => {
+      throw new Error('db password=x')
+    })
+    const res = await app.request('/svc/boom', { headers: { 'x-request-id': 'rid-7' } })
+    expect(res.status).toBe(500)
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.obj.requestId).toBe('rid-7')
+    expect(calls[0]!.obj.err).toBeInstanceOf(Error)
+  })
+})
+
 describe('hono adapter', () => {
   const app = build()
   checkRoutes(app)
