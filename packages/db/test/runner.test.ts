@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createTestDatabase, startPostgres } from '@sillplate/testing'
 import pg from 'pg'
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { assertMigrationsApplied, MigrationError, MigrationPendingError, runMigrations } from '../src/index.ts'
 import type { MigrationSource } from '../src/index.ts'
 
@@ -89,7 +89,9 @@ describe('runMigrations', () => {
       '0003_never.sql': 'CREATE TABLE never_t (id int);',
     })
     const source: MigrationSource = { name: 'fail', dir, major: 0 }
-    await expect(runMigrations({ pool, sources: [source] })).rejects.toThrow()
+    const err = await runMigrations({ pool, sources: [source] }).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(MigrationError)
+    expect((err as Error).message).toContain('0002_bad.sql')
     const recorded = await rows('SELECT name FROM core.schema_migrations')
     expect(recorded.map((r) => r.name)).toEqual(['0001_ok.sql'])
     const tables = await rows("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' ORDER BY 1")
@@ -161,5 +163,69 @@ describe('runMigrations', () => {
     expect((err as Error).message).toBe('미적용 마이그레이션 2건이 있어 시작하지 않습니다. 먼저 실행하세요: reference-app migrate')
     await runMigrations({ pool, sources: [pkgA()] })
     await expect(assertMigrationsApplied({ pool, sources: [pkgA()], command: 'x' })).resolves.toBeUndefined()
+  })
+
+  it('rejects a service migrator when the pool has a single connection', async () => {
+    const small = new pg.Pool({ connectionString: pool.options.connectionString, max: 1 })
+    try {
+      const err = await runMigrations({
+        pool: small,
+        sources: [pkgA()],
+        service: { name: 'svc', migrate: async () => undefined },
+      }).catch((e: unknown) => e)
+      expect(err).toBeInstanceOf(MigrationError)
+      expect((err as Error).message).toBe('서비스 마이그레이션을 함께 실행하려면 DATABASE_POOL_MAX가 2 이상이어야 합니다.')
+    } finally {
+      await small.end()
+    }
+  })
+
+  it('rejects a baseline larger than the file count', async () => {
+    await runMigrations({ pool, sources: [pkgA()] })
+    const next: MigrationSource = { ...pkgA(), major: 1, baseline: 3, requires: { major: 0, version: 2 } }
+    await expect(runMigrations({ pool, sources: [next] })).rejects.toThrow(MigrationError)
+  })
+
+  it('rejects the next major without requires', async () => {
+    await runMigrations({ pool, sources: [pkgA()] })
+    await expect(runMigrations({ pool, sources: [{ ...pkgA(), major: 1 }] })).rejects.toThrow('requires')
+  })
+
+  it('rejects requires.major that differs from the DB major', async () => {
+    await runMigrations({ pool, sources: [pkgA()] })
+    const next: MigrationSource = { ...pkgA(), major: 1, requires: { major: 5, version: 1 } }
+    await expect(runMigrations({ pool, sources: [next] })).rejects.toThrow('requires.major(5)')
+  })
+
+  it('rejects the next major when the DB is below requires.version', async () => {
+    await runMigrations({ pool, sources: [pkgA()] })
+    const next: MigrationSource = { ...pkgA(), major: 1, requires: { major: 0, version: 3 } }
+    await expect(runMigrations({ pool, sources: [next] })).rejects.toThrow('현재 2번')
+  })
+
+  it('rejects a source whose major is lower than the DB', async () => {
+    const dir = await tempDir({ '0001_a.sql': 'SELECT 1;' })
+    await runMigrations({ pool, sources: [{ name: 'down', dir, major: 1 }] })
+    const err = await runMigrations({ pool, sources: [{ name: 'down', dir, major: 0 }] }).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(MigrationError)
+    expect((err as Error).message).toContain('더 새로운')
+  })
+
+  it('logs lock waiting and the empty run', async () => {
+    const lines: string[] = []
+    await runMigrations({ pool, sources: [pkgA()] })
+    await runMigrations({ pool, sources: [pkgA()], log: (l) => lines.push(l) })
+    expect(lines).toContain('적용할 마이그레이션이 없습니다.')
+    const holder = await pool.connect()
+    try {
+      await holder.query('SELECT pg_advisory_lock(7020251208)')
+      const waiting: string[] = []
+      const run = runMigrations({ pool, sources: [pkgA()], log: (l) => waiting.push(l) })
+      await vi.waitFor(() => expect(waiting).toContain('마이그레이션 잠금을 기다리는 중…'))
+      await holder.query('SELECT pg_advisory_unlock(7020251208)')
+      await run
+    } finally {
+      holder.release()
+    }
   })
 })

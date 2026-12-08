@@ -95,6 +95,9 @@ function planSource(source: MigrationSource, files: MigrationFile[], records: Mi
     )
   }
   const baseline = source.baseline ?? 0
+  if (baseline > files.length) {
+    throw new MigrationError(`${name}: baseline(${baseline})이 파일 수(${files.length})보다 큽니다.`)
+  }
   return files.map((file) => ({ file, baselineOnly: file.version <= baseline }))
 }
 
@@ -133,11 +136,16 @@ async function applyStep(client: pg.PoolClient, source: MigrationSource, file: M
   }
 }
 
-async function withLock<T>(pool: pg.Pool, fn: (client: pg.PoolClient) => Promise<T>): Promise<T> {
+async function withLock<T>(pool: pg.Pool, log: (line: string) => void, fn: (client: pg.PoolClient) => Promise<T>): Promise<T> {
   const client = await pool.connect()
   let broken: Error | undefined
   try {
-    await client.query('SELECT pg_advisory_lock($1)', [MIGRATION_LOCK_KEY])
+    const got = await client.query('SELECT pg_try_advisory_lock($1) AS ok', [MIGRATION_LOCK_KEY])
+    if (!got.rows[0].ok) {
+      // 다른 실행기가 끝나기를 기다리는 동안 멈춘 것처럼 보이지 않게 알린다.
+      log('마이그레이션 잠금을 기다리는 중…')
+      await client.query('SELECT pg_advisory_lock($1)', [MIGRATION_LOCK_KEY])
+    }
     return await fn(client)
   } finally {
     try {
@@ -159,8 +167,13 @@ export async function runMigrations(opts: {
   const { pool, sources, service, log = () => undefined } = opts
   const applied: string[] = []
 
+  // pg.Pool은 max가 없으면 10을 쓴다. 서비스 훅이 잠금 연결 말고 하나 더 필요하다.
+  if (service && (pool.options.max ?? 10) < 2) {
+    throw new MigrationError('서비스 마이그레이션을 함께 실행하려면 DATABASE_POOL_MAX가 2 이상이어야 합니다.')
+  }
+
   // 잠금 연결 하나로 core 전체와 서비스 훅을 감싼다. 서비스 훅은 pool의 다른 연결을 쓰므로 풀 크기는 2 이상이어야 한다.
-  await withLock(pool, async (client) => {
+  await withLock(pool, log, async (client) => {
     await client.query('CREATE SCHEMA IF NOT EXISTS core')
     await client.query(`CREATE TABLE IF NOT EXISTS core.schema_migrations (
       package text NOT NULL,
@@ -188,6 +201,8 @@ export async function runMigrations(opts: {
         log(`적용: ${source.name} ${file.name}`)
       }
     }
+
+    if (applied.length === 0) log('적용할 마이그레이션이 없습니다.')
 
     if (service) {
       log(`서비스 마이그레이션 실행: ${service.name}`)

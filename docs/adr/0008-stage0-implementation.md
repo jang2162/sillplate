@@ -47,6 +47,7 @@
 - 파일 이름은 `NNNN_<설명>.sql`이다. 4자리, 패키지 안에서 1부터 이어진다. 다른 이름은 `MigrationError`.
 - 첫 줄이 `-- sillplate:no-transaction`이면 트랜잭션 없이 실행한다(`CREATE INDEX CONCURRENTLY` 등). 그 밖에는 파일 하나가 트랜잭션 하나이며 기록 행 삽입도 같은 트랜잭션이다.
 - 체크섬은 파일 바이트의 sha256 hex다. 적용된 파일의 체크섬이 다르거나, 같은 메이저에서 적용 기록이 있는데 파일이 없으면 `MigrationError`로 멈춘다.
+- `-- sillplate:no-transaction` 파일은 문장 하나만 담고 멱등하게 쓴다(`IF NOT EXISTS` 등). SQL 실행과 기록 행 삽입이 한 트랜잭션이 아니어서, 사이에 멈추면 다음 실행이 같은 파일을 다시 실행한다.
 - 기록 테이블 `core.schema_migrations`의 열: `package text`, `major int`, `version int`, `name text`, `checksum text`, `applied_at timestamptz DEFAULT now()`. 기본 키는 `(package, major, version)`. 실행기가 먼저 멱등하게 만든다.
 - 메이저 규칙: DB에 기록된 그 패키지의 최대 major를 M이라 한다.
   - 기록이 없으면 모든 파일을 실행한다.
