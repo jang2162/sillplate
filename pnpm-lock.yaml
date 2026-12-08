@@ -14,6 +14,9 @@ importers:
       '@intellectronica/ruler':
         specifier: 0.3.44
         version: 0.3.44
+      '@sillplate/config':
+        specifier: workspace:*
+        version: link:packages/config
       '@types/node':
         specifier: 24.19.4
         version: 24.19.4
@@ -41,6 +44,37 @@ importers:
       vitest:
         specifier: 5.1.2
         version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@24.19.4)(vite@8.4.1(@types/node@24.19.4)(jiti@2.7.0)(yaml@2.9.1))
+
+  examples/reference-app:
+    dependencies:
+      '@sillplate/config':
+        specifier: workspace:*
+        version: link:../../packages/config
+      '@sillplate/db':
+        specifier: workspace:*
+        version: link:../../packages/db
+      '@sillplate/http':
+        specifier: workspace:*
+        version: link:../../packages/http
+      '@sillplate/telemetry':
+        specifier: workspace:*
+        version: link:../../packages/telemetry
+      fastify:
+        specifier: 5.12.8
+        version: 5.12.8
+      pg:
+        specifier: 8.23.1
+        version: 8.23.1
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@sillplate/testing':
+        specifier: workspace:*
+        version: link:../../packages/testing
+      '@types/pg':
+        specifier: 8.23.1
+        version: 8.23.1
 
   packages/config:
     dependencies:

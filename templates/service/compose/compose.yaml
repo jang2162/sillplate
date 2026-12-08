@@ -1,0 +1,55 @@
+# 서비스 셀프호스트용 Compose 시작점. 기준 앱(examples/reference-app/compose.yaml)의 일반형이다.
+#   SERVICE_IMAGE=ghcr.io/<조직>/<서비스>:<태그> POSTGRES_PASSWORD=<비밀번호> docker compose up -d --wait
+# 앱 설정은 같은 폴더의 .env에 둔다. 서비스의 .env.example은 설정 스키마에서 생성한다(ADR-0004 9장).
+#
+# DB 로그인: migrate와 app 모두 postgres 이미지의 슈퍼유저로 접속한다. 첫 migrate가 역할을 만들어 DB 모드는 `roles`가 되지만,
+# app도 슈퍼유저라 withTenant 밖의 쿼리는 RLS를 우회한다. 운영에서는 app을 슈퍼유저가 아닌 로그인으로 띄운다.
+
+x-app: &app
+  image: ${SERVICE_IMAGE:?SERVICE_IMAGE를 지정하세요}
+  env_file:
+    - path: .env
+      required: true
+  environment:
+    DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD를 지정하세요}@postgres:5432/app
+
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: app
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD를 지정하세요}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U postgres -d app']
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  # 이미지의 migrate 명령을 앱보다 먼저 한 번 실행한다(ADR-0005 5장).
+  migrate:
+    <<: *app
+    command: ['migrate']
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  app:
+    <<: *app
+    command: ['serve']
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      - '${SERVICE_HOST_PORT:-3000}:3000'
+    healthcheck:
+      test: ['CMD', 'node', '-e', "fetch('http://127.0.0.1:3000/ready').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+volumes:
+  pgdata:

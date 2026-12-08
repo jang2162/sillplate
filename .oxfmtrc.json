@@ -11,6 +11,7 @@
     "guideline.json",
     "docs/guideline/**",
     ".ruler/**",
-    ".guideline/**"
+    ".guideline/**",
+    "templates/service/helm/templates/**"
   ]
 }

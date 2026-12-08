@@ -1,0 +1,69 @@
+import { createTestDatabase, startPostgres } from '@sillplate/testing'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { runCli } from '../src/cli.ts'
+import { captureIo, validEnv } from './helpers.ts'
+
+let server: Awaited<ReturnType<typeof startPostgres>>
+beforeAll(async () => {
+  server = await startPostgres()
+}, 180_000)
+afterAll(async () => {
+  await server?.stop()
+})
+
+describe('reference-app cli', () => {
+  it('config check exits 1 listing all issues', async () => {
+    const { err, io } = captureIo()
+    expect(await runCli(['config', 'check'], {}, io)).toBe(1)
+    const text = err.join('\n')
+    for (const key of ['PUBLIC_URL', 'DATABASE_URL', 'SECRET_ENCRYPTION_KEYS']) expect(text).toContain(key)
+  })
+
+  it('serve refuses with pending migrations', async () => {
+    const { err, io } = captureIo()
+    expect(await runCli(['serve'], validEnv(await createTestDatabase(server.url)), io)).toBe(1)
+    expect(err.join('\n')).toContain('먼저 실행하세요: reference-app migrate')
+  })
+
+  it('migrate then migrate status shows none pending', async () => {
+    const env = validEnv(await createTestDatabase(server.url))
+    const before = captureIo()
+    expect(await runCli(['migrate', 'status'], env, before.io)).toBe(0)
+    expect(before.out).toContain('남은 파일 1건:')
+    expect(before.out).toContain('  - @sillplate/db 0001_core_foundation.sql')
+
+    const migrate = captureIo()
+    expect(await runCli(['migrate'], env, migrate.io)).toBe(0)
+    expect(migrate.out).toContain('적용: @sillplate/db 0001_core_foundation.sql')
+
+    const after = captureIo()
+    expect(await runCli(['migrate', 'status'], env, after.io)).toBe(0)
+    // Testcontainers 사용자는 슈퍼유저라 역할을 만들 수 있다.
+    expect(after.out).toEqual(['DB 모드: roles', '적용: 1건', '남은 파일: 없음'])
+  })
+
+  it('config check reports the DB mode when the DB is reachable', async () => {
+    const env = validEnv(await createTestDatabase(server.url))
+    await runCli(['migrate'], env, captureIo().io)
+    const { out, err, io } = captureIo()
+    expect(await runCli(['config', 'check'], env, io)).toBe(0)
+    expect(out[0]).toBe('설정 정상')
+    expect(out).toContain('SECRET_ENCRYPTION_KEYS=****')
+    expect(out.at(-1)).toBe('DB 모드: roles')
+    expect(err).toEqual([])
+  })
+
+  it('config check still exits 0 when the DB is unreachable', async () => {
+    const { out, io } = captureIo()
+    expect(await runCli(['config', 'check'], validEnv('postgres://u:p@127.0.0.1:1/x'), io)).toBe(0)
+    expect(out.at(-1)).toBe('DB 모드: 확인 못 함(연결 실패)')
+  })
+
+  it('exits 2 on usage errors', async () => {
+    for (const argv of [['bogus'], ['migrate', 'nope'], ['config'], ['serve', '--nope']]) {
+      const { err, io } = captureIo()
+      expect(await runCli(argv, {}, io)).toBe(2)
+      expect(err.join('\n')).toContain('사용법')
+    }
+  })
+})

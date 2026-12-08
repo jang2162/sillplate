@@ -15,6 +15,7 @@ concurrency:
 jobs:
   lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
@@ -24,6 +25,7 @@ jobs:
 
   typecheck:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
@@ -41,25 +43,41 @@ jobs:
       - run: pnpm test
 
   gen-check:
-    # Task 13에서 내용을 채운다. hashFiles는 잡 수준 if에서 못 쓰므로 단계에 건다.
+    # .env.example과 설정 문서는 설정 스키마에서 생성한다. 커밋된 것과 다르면 실패한다(ADR-0004 9장).
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - if: hashFiles('examples/reference-app/Dockerfile') != ''
-        run: echo "gen-check placeholder"
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm gen
+      - run: git diff --exit-code
 
   image:
-    # Task 13에서 내용을 채운다. hashFiles는 잡 수준 if에서 못 쓰므로 단계에 건다.
+    # 클라우드와 셀프호스트가 같은 이미지를 쓰므로 두 아키텍처를 모두 빌드해 본다. arm64는 QEMU로 돈다.
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - if: hashFiles('examples/reference-app/Dockerfile') != ''
-        run: echo "image placeholder"
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: examples/reference-app/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
 
   smoke:
-    # Task 13에서 내용을 채운다. hashFiles는 잡 수준 if에서 못 쓰므로 단계에 건다.
+    # 0단계 완료 기준: 기준 앱이 Compose로 떠서 /health, /ready, /api/config가 200을 낸다.
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - if: hashFiles('examples/reference-app/Dockerfile') != ''
-        run: echo "smoke placeholder"
+      - run: scripts/smoke.sh
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.3
+      - run: helm lint templates/service/helm

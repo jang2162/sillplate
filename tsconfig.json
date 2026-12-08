@@ -5,6 +5,7 @@
     { "path": "packages/testing" },
     { "path": "packages/db" },
     { "path": "packages/http" },
-    { "path": "packages/telemetry" }
+    { "path": "packages/telemetry" },
+    { "path": "examples/reference-app" }
   ]
 }

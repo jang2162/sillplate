@@ -1,0 +1,27 @@
+{
+  "name": "reference-app",
+  "version": "0.0.0",
+  "private": true,
+  "license": "MIT",
+  "files": [
+    "dist"
+  ],
+  "type": "module",
+  "scripts": {
+    "build": "tsc -b",
+    "gen": "node --conditions=@sillplate/source ../../scripts/gen-config.ts"
+  },
+  "dependencies": {
+    "@sillplate/config": "workspace:*",
+    "@sillplate/db": "workspace:*",
+    "@sillplate/http": "workspace:*",
+    "@sillplate/telemetry": "workspace:*",
+    "fastify": "5.12.8",
+    "pg": "8.23.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@sillplate/testing": "workspace:*",
+    "@types/pg": "8.23.1"
+  }
+}

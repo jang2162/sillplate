@@ -1,0 +1,27 @@
+image:
+  repository: ghcr.io/example/service
+  # 비우면 Chart.yaml의 appVersion을 쓴다.
+  tag: ''
+  pullPolicy: IfNotPresent
+
+replicaCount: 1
+
+service:
+  type: ClusterIP
+  port: 80
+
+# 시크릿이 아닌 설정. 값은 문자열로 준다(이름은 서비스의 설정 문서를 따른다).
+env:
+  PUBLIC_URL: https://app.example.com
+  DEPLOYMENT_MODE: selfhost
+
+# 시크릿은 차트가 만들지 않고 이미 있는 Secret을 참조한다. 키 이름이 곧 환경 변수 이름이다
+# (예: DATABASE_URL, SECRET_ENCRYPTION_KEYS). 마이그레이션 Job이 설치 전에 돌므로 Secret은 먼저 만들어 둔다.
+secrets:
+  existingSecret: service-secrets
+
+migrate:
+  # false면 Job을 만들지 않는다. 앱의 MIGRATE_ON_START나 별도 단계로 마이그레이션해야 한다.
+  enabled: true
+
+resources: {}
