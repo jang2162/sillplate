@@ -1,7 +1,24 @@
 {
   "name": "@sillplate/http",
   "version": "0.0.0",
+  "description": "Health, readiness, and config routes with RFC 9457 errors for Fastify and Hono",
+  "keywords": [
+    "fastify",
+    "hono",
+    "http",
+    "problem-details",
+    "rfc9457",
+    "saas",
+    "sillplate"
+  ],
+  "homepage": "https://github.com/jang2162/sillplate/tree/main/packages/http#readme",
+  "bugs": "https://github.com/jang2162/sillplate/issues",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jang2162/sillplate.git",
+    "directory": "packages/http"
+  },
   "files": [
     "dist"
   ],
@@ -48,5 +65,8 @@
     "hono": {
       "optional": true
     }
+  },
+  "engines": {
+    "node": ">=24"
   }
 }

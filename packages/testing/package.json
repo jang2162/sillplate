@@ -1,7 +1,22 @@
 {
   "name": "@sillplate/testing",
   "version": "0.0.0",
+  "description": "Testcontainers PostgreSQL helpers for testing sillplate services",
+  "keywords": [
+    "postgresql",
+    "saas",
+    "sillplate",
+    "testcontainers",
+    "testing"
+  ],
+  "homepage": "https://github.com/jang2162/sillplate/tree/main/packages/testing#readme",
+  "bugs": "https://github.com/jang2162/sillplate/issues",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jang2162/sillplate.git",
+    "directory": "packages/testing"
+  },
   "files": [
     "dist"
   ],
@@ -25,5 +40,8 @@
   },
   "devDependencies": {
     "@types/pg": "8.23.1"
+  },
+  "engines": {
+    "node": ">=24"
   }
 }

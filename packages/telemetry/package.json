@@ -1,7 +1,23 @@
 {
   "name": "@sillplate/telemetry",
   "version": "0.0.0",
+  "description": "pino logging and OpenTelemetry tracing setup for sillplate services",
+  "keywords": [
+    "logging",
+    "opentelemetry",
+    "pino",
+    "saas",
+    "sillplate",
+    "tracing"
+  ],
+  "homepage": "https://github.com/jang2162/sillplate/tree/main/packages/telemetry#readme",
+  "bugs": "https://github.com/jang2162/sillplate/issues",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jang2162/sillplate.git",
+    "directory": "packages/telemetry"
+  },
   "files": [
     "dist"
   ],
@@ -42,5 +58,8 @@
     "pino": "^10.4.0",
     "pino-pretty": "^13.2.0",
     "zod": "^4.6.7"
+  },
+  "engines": {
+    "node": ">=24"
   }
 }

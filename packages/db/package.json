@@ -1,7 +1,24 @@
 {
   "name": "@sillplate/db",
   "version": "0.0.0",
+  "description": "PostgreSQL migrations, tenant row-level security, and Kysely helpers for sillplate services",
+  "keywords": [
+    "kysely",
+    "migrations",
+    "multi-tenant",
+    "postgresql",
+    "row-level-security",
+    "saas",
+    "sillplate"
+  ],
+  "homepage": "https://github.com/jang2162/sillplate/tree/main/packages/db#readme",
+  "bugs": "https://github.com/jang2162/sillplate/issues",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jang2162/sillplate.git",
+    "directory": "packages/db"
+  },
   "files": [
     "dist",
     "migrations"
@@ -29,5 +46,8 @@
   "devDependencies": {
     "@sillplate/testing": "workspace:*",
     "@types/pg": "8.23.1"
+  },
+  "engines": {
+    "node": ">=24"
   }
 }

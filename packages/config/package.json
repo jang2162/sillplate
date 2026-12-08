@@ -1,7 +1,23 @@
 {
   "name": "@sillplate/config",
   "version": "0.0.0",
+  "description": "Environment variable schema, config loading, and secret encryption for sillplate services",
+  "keywords": [
+    "config",
+    "env",
+    "saas",
+    "secrets",
+    "sillplate",
+    "zod"
+  ],
+  "homepage": "https://github.com/jang2162/sillplate/tree/main/packages/config#readme",
+  "bugs": "https://github.com/jang2162/sillplate/issues",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jang2162/sillplate.git",
+    "directory": "packages/config"
+  },
   "files": [
     "dist"
   ],
@@ -21,5 +37,8 @@
   },
   "dependencies": {
     "zod": "^4.6.7"
+  },
+  "engines": {
+    "node": ">=24"
   }
 }
