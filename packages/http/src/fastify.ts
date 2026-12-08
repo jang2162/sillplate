@@ -8,6 +8,8 @@ import type { FieldError } from './problem.ts'
 import { resolveRequestId } from './request-id.ts'
 import { assertNoReservedConflict } from './reserved.ts'
 
+const DEFAULT_ID = /^req-[0-9a-z]+$/
+
 type CoreRouteConfig = { sillplateCore?: boolean }
 
 function send(reply: FastifyReply, res: CoreResponse): FastifyReply {
@@ -65,11 +67,11 @@ export async function registerCore(app: FastifyInstance, opts: CoreHttpOptions &
   // genReqId·requestIdHeader 대신 훅으로 정해 두 프레임워크의 동작을 맞춘다.
   let warned = false
   app.addHook('onRequest', async (request: FastifyRequest, reply) => {
-    const incoming = request.headers['x-request-id']
-    const valid = typeof incoming === 'string' && resolveRequestId(incoming) === incoming
-    // 옵션이 적용됐다면 유효한 헤더는 그대로 id가 되고, 아니면 기본 id(req-N)가 아니다.
-    const configured = valid ? request.id === incoming : !/^req-\d+$/.test(request.id)
-    if (!configured) {
+    // request.id는 앱 설정에 따라 원문 헤더, 커스텀 값, 기본 카운터(req-<base36>)일 수 있다.
+    // 검증을 통과하고 기본 카운터가 아닌 값만 그대로 쓰고, 아니면 헤더에서 다시 정한다(원문을 반사하지 않는다, ADR-0008 2.6).
+    const trusted = resolveRequestId(request.id) === request.id && !DEFAULT_ID.test(request.id)
+    if (!trusted) {
+      const incoming = request.headers['x-request-id']
       ;(request as { id: string }).id = resolveRequestId(typeof incoming === 'string' ? incoming : undefined)
       if (!warned) {
         warned = true

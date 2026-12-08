@@ -95,4 +95,28 @@ describe('fastify adapter', () => {
     expect(lines.filter((l) => l.includes('fastifyRequestIdOptions'))).toHaveLength(1)
     await bare.close()
   })
+
+  const uuidV7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$/
+
+  it('requestIdHeader app: an invalid incoming id is replaced by a generated UUIDv7 in header and body', async () => {
+    const raw = Fastify({ requestIdHeader: 'x-request-id' })
+    await registerCore(raw, coreOptions)
+    for (const bad of ['bad id', 'a'.repeat(300)]) {
+      const res = await raw.inject({ method: 'GET', url: '/nope', headers: { 'x-request-id': bad } })
+      const header = String(res.headers['x-request-id'])
+      expect(header).toMatch(uuidV7)
+      expect(res.json().requestId).toBe(header)
+    }
+    await raw.close()
+  })
+
+  it('app without options: ids stay UUIDv7 past the base-36 counter rollover', async () => {
+    const bare = Fastify()
+    await registerCore(bare, coreOptions)
+    for (let i = 0; i < 40; i++) {
+      const res = await bare.inject({ method: 'GET', url: '/health' })
+      expect(String(res.headers['x-request-id'])).toMatch(uuidV7)
+    }
+    await bare.close()
+  })
 })

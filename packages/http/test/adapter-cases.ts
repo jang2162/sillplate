@@ -150,6 +150,18 @@ export const cases: AdapterCase[] = [
     expected: { status: 401, contentType: problem, check: (_r, b) => expect(b).toMatchObject({ status: 401, code: 'unauthenticated' }) },
   },
   {
+    name: 'HTTPException(503) maps to 503 unavailable',
+    request: { method: 'GET', path: '/svc/http-exception-503' },
+    only: 'hono',
+    expected: { status: 503, contentType: problem, check: (_r, b) => expect(b).toMatchObject({ status: 503, code: 'unavailable' }) },
+  },
+  {
+    name: 'HTTPException(502) stays a 500 internal_error',
+    request: { method: 'GET', path: '/svc/http-exception-502' },
+    only: 'hono',
+    expected: { status: 500, contentType: problem, check: (_r, b) => expect(b).toMatchObject({ status: 500, code: 'internal_error' }) },
+  },
+  {
     name: 'HTTPException(418) keeps its status with code bad_request',
     request: { method: 'GET', path: '/svc/http-exception-418' },
     only: 'hono',

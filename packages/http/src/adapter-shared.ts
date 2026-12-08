@@ -1,4 +1,4 @@
-import { HttpProblem, toProblemBody } from './problem.ts'
+import { HttpProblem, problems, toProblemBody } from './problem.ts'
 import type { FieldError, ProblemBody } from './problem.ts'
 
 export const CORE_PATHS = ['/health', '/ready', '/api/config'] as const
@@ -28,7 +28,10 @@ export function errorToProblem(
   ctx: { requestId: string; typeBaseUrl?: string },
   fw?: FrameworkError,
 ): { status: number; body: ProblemBody } {
-  if (err instanceof HttpProblem || fw === undefined || fw.status < 400 || fw.status >= 500) return toProblemBody(err, ctx)
+  if (err instanceof HttpProblem || fw === undefined || fw.status < 400) return toProblemBody(err, ctx)
+  // 프레임워크가 낸 5xx 중 503만 ADR-0006 5.1의 unavailable로 옮기고, 나머지는 내부 오류(500)로 둔다.
+  if (fw.status === 503) return toProblemBody(problems.unavailable(), ctx)
+  if (fw.status >= 500) return toProblemBody(err, ctx)
   const known = KNOWN[fw.status] ?? { code: 'bad_request', title: 'Bad request' }
   const problem = new HttpProblem({
     status: fw.status,

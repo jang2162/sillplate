@@ -50,6 +50,12 @@ function build(): Hono {
   app.get('/svc/http-exception-418', () => {
     throw new HTTPException(418)
   })
+  app.get('/svc/http-exception-503', () => {
+    throw new HTTPException(503)
+  })
+  app.get('/svc/http-exception-502', () => {
+    throw new HTTPException(502)
+  })
   app.get('/raw', () => new Response('x'))
   // Hono는 c.req.json()의 파싱 실패를 SyntaxError로 던지고, validator('json')만 HTTPException(400)으로 바꾼다.
   app.post(
