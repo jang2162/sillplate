@@ -1,0 +1,166 @@
+# ADR-0006 API·오류 규칙
+
+- 상태: **결정됨** (2026-12-07, 11장 확인 항목 모두 제안대로 확정)
+- 날짜: 2026-12-07
+- 관련: ADR-0001(Zod → OpenAPI), ADR-0002(조직 식별, 권한, API 토큰), ADR-0003(웹훅 형식), ADR-0004(`/api/config`), saas-guidelines 12.8(`saas` 서버 API)
+
+## 1. 맥락
+
+- core 패키지가 각 서비스 안에 HTTP API를 붙인다: 인증, 조직·멤버, 감사 로그, 웹훅, API 토큰, SSO·SCIM, 설정(`/api/config`), 결제(`saas`).
+- 서비스마다 API 방식이 다르다. ERDD는 tRPC, 나머지는 REST다.
+- 고객은 API 토큰으로 core API와 서비스 API를 직접 호출한다(ADR-0002 3.6).
+
+## 2. 적용 범위
+
+| 대상 | 이 규칙 |
+|---|---|
+| core가 제공하는 API | **필수** |
+| 서비스의 외부 공개 API (API 토큰으로 호출, 문서로 공개) | **필수** |
+| 서비스 화면 전용 내부 API (tRPC 등) | 자유. 단 오류 코드(5장)와 권한 확인은 맞춘다 |
+| MCP 엔드포인트 | 프로토콜이 따로 있으므로 제외. 인증은 같은 API 토큰과 권한을 쓴다 |
+
+## 3. 경로와 버전
+
+### 3.1 경로
+
+| 경로 | 용도 |
+|---|---|
+| `/api/v1/orgs/{orgSlug}/...` | **조직 리소스.** 예: `/api/v1/orgs/acme/members`, `/api/v1/orgs/acme/audit-events`, `/api/v1/orgs/acme/billing/summary` |
+| `/api/v1/me/...` | 현재 사용자(내 조직 목록, 내 세션, 내 패스키) |
+| `/api/v1/admin/...` | 셀프호스트 인스턴스 관리자 |
+| `/api/auth/*` | Better Auth (경로 고정) |
+| `/api/config` | 프론트엔드 공개 설정 (ADR-0004) |
+| `/scim/v2/*` | SCIM 2.0 (표준 경로) |
+| `/health`, `/ready` | 생존 확인, 준비 확인(DB 연결·마이그레이션 적용 여부, ADR-0005) |
+| `/.well-known/*` | 표준 메타데이터 |
+
+- 위 경로는 **core 예약 경로**다. 서비스 라우트는 여기와 겹치면 안 된다. core가 시작할 때 충돌을 검사한다.
+- 조직은 ID 대신 slug로 지정할 수 있다(ADR-0002 2.6). API 토큰은 토큰에 묶인 조직과 경로의 조직이 다르면 거부한다.
+- 경로의 리소스 이름은 복수형, 소문자, `-` 구분(`audit-events`, `api-keys`).
+- saas-guidelines 12.8의 결제 API 경로를 `/api/v1/orgs/{orgSlug}/billing/*`로 바꿨다.
+
+### 3.2 버전
+
+- 경로에 메이저 버전(`/api/v1`)을 둔다.
+- v1 안에서는 **추가만 허용**한다(필드·엔드포인트·선택 파라미터 추가). 클라이언트는 모르는 필드를 무시해야 한다. ADR-0003 이벤트 규칙과 같다.
+- 깨지는 변경은 `/api/v2`로 낸다. v1은 최소 12개월 함께 유지하고, 응답에 `Deprecation`과 `Sunset` 헤더로 종료 일정을 알린다.
+
+## 4. 데이터 표현
+
+| 항목 | 규칙 |
+|---|---|
+| 형식 | JSON (`application/json`) |
+| 필드 이름 | `camelCase` |
+| ID | UUIDv7 문자열 |
+| 시각 | ISO 8601 UTC, `Z` 붙임 (`2026-12-07T11:00:00Z`) |
+| 금액 | `{ "amount": 1200, "currency": "USD" }` — 최소 단위 정수(센트). 실수 금지 |
+| 열거값 | 소문자 `snake_case` (`past_due`, `read_only`) |
+| 빈 값 | 필드를 빼지 않고 `null` |
+| 단일 리소스 응답 | 객체를 그대로 반환 (감싸지 않음) |
+| 목록 응답 | `{ "data": [...], "nextCursor": "..." \| null }` (6장) |
+
+## 5. 오류 형식
+
+**RFC 9457 Problem Details**(`application/problem+json`)를 쓰고, 기계가 읽는 고정 `code`를 붙인다.
+
+```json
+{
+  "type": "https://docs.<서비스 도메인>/errors/validation_failed",
+  "title": "Validation failed",
+  "status": 400,
+  "code": "validation_failed",
+  "detail": "2 fields are invalid.",
+  "requestId": "0193b2…",
+  "errors": [
+    { "path": "email", "code": "invalid_format", "message": "Must be a valid email." },
+    { "path": "role", "code": "not_allowed", "message": "Cannot assign a role higher than your own." }
+  ]
+}
+```
+
+- **화면은 `code`로 문구를 정한다**(i18n 키). `title`·`detail`은 사람이 읽는 영어 설명이고, 화면 문구로 쓰지 않는다.
+- `code`는 한번 정하면 바꾸지 않는다. 문서에 목록을 공개한다.
+- 500 오류에는 내부 정보(스택, SQL)를 넣지 않는다. `requestId`로 운영 로그를 찾는다(ADR-0003 4.6).
+
+### 5.1 상태 코드와 공통 `code`
+
+| 상태 | `code` | 경우 |
+|---|---|---|
+| 400 | `validation_failed` | 입력 검증 실패 (`errors`에 필드별 내용) |
+| 401 | `unauthenticated` | 로그인·토큰 없음 또는 만료 |
+| 403 | `permission_denied` | 권한 없음 (`authorize()` 실패, ADR-0002) |
+| 403 | `token_org_mismatch` | API 토큰의 조직과 경로의 조직이 다름 |
+| 403 | `password_change_required` | 최초 관리자·임시 비밀번호로 로그인한 제한 세션. 비밀번호 변경 전까지 다른 요청 불가 (ADR-0007 6.3) |
+| **402** | `entitlement_required` | 플랜에서 허용하지 않는 기능 (`feature` 포함) |
+| **402** | `limit_exceeded` | 한도 초과 (`resource`, `limit`, `usage` 포함) |
+| **402** | `billing_read_only` | 결제 실패·체험 종료로 읽기 전용 상태 (`status` 포함) |
+| 404 | `not_found` | 없음. **다른 조직의 리소스도 404**로 답한다(존재 여부를 드러내지 않음) |
+| 409 | `conflict` | 중복, 상태 충돌 |
+| 412 | `precondition_failed` | `If-Match` 불일치 (7.2) |
+| 422 | `idempotency_key_reused` | 같은 멱등 키에 다른 요청 본문 (7.1) |
+| 429 | `rate_limited` | 요청 한도 초과 (`Retry-After` 헤더) |
+| 500 | `internal_error` | 서버 오류 |
+| 503 | `unavailable` | 점검·과부하 |
+
+### 5.2 권한 거부와 결제 거부를 나눈다
+
+- **403**은 "이 사람은 할 수 없음"(역할 문제) → 화면은 "관리자에게 문의하세요".
+- **402**는 "이 조직의 플랜·결제 상태로는 할 수 없음" → 화면은 업그레이드·결제 안내(`saas`의 `LimitReachedDialog` 등).
+- 셀프호스트에서는 entitlements가 항상 허용이므로 402가 나오지 않는다.
+
+## 6. 목록과 페이지네이션
+
+- **커서 방식.** 요청 `?limit=50&cursor=...`, 응답 `{ "data": [...], "nextCursor": "..." }`. 마지막 페이지면 `nextCursor: null`.
+- `limit` 기본 50, 최대 200.
+- 커서는 내용을 알 수 없는 문자열(정렬 키 + ID를 인코딩). 클라이언트가 해석하지 않는다.
+- 정렬은 엔드포인트마다 허용 목록으로 제한한다. `?sort=-createdAt`(앞의 `-`는 내림차순).
+- 기간 필터는 `?from=…&to=…`(ISO 8601).
+- 전체 개수는 기본으로 주지 않는다(큰 테이블에서 비쌈). 필요한 엔드포인트만 따로 제공한다.
+
+## 7. 안전한 변경
+
+### 7.1 멱등 키
+
+- 생성·결제처럼 **두 번 실행되면 곤란한 `POST`** 는 `Idempotency-Key` 헤더를 받는다. 예: 결제 세션 생성, 초대 보내기, 웹훅 엔드포인트 생성, API 토큰 생성.
+- 같은 키로 다시 오면 처음 응답을 그대로 돌려준다(24시간 보관). 같은 키에 본문이 다르면 422.
+- core 미들웨어로 제공한다.
+
+### 7.2 동시 수정 방지
+
+- 조직 설정, 보안 정책, SSO 연결처럼 **여러 관리자가 함께 고치는 설정**은 응답에 `ETag`를 주고, 수정 요청에 `If-Match`를 요구한다. 그사이 다른 사람이 바꿨으면 412.
+
+## 8. 인증·요청 공통
+
+| 항목 | 규칙 |
+|---|---|
+| 브라우저 | 세션 쿠키(`HttpOnly`, `Secure`, `SameSite=Lax`). 상태를 바꾸는 요청은 Origin 확인(Better Auth CSRF 방어) |
+| API 토큰 | `Authorization: Bearer <토큰>` |
+| CORS | 기본으로 허용하지 않음(같은 출처). 토큰 API는 서버 간 호출 용도 |
+| 요청 ID | `X-Request-Id`를 받으면 그대로, 없으면 생성해서 응답 헤더와 오류 본문에 넣음. W3C `traceparent` 전파 |
+| 요청 한도 | 사용자·토큰·IP 단위. `RateLimit-Limit`·`RateLimit-Remaining`·`RateLimit-Reset` 헤더, 초과 시 429 + `Retry-After`. 셀프호스트는 설정으로 조정(ADR-0004) |
+| 시간대 | 서버는 항상 UTC. 화면 표시는 클라이언트가 변환 |
+
+## 9. 문서
+
+- core와 서비스 공개 API는 Zod 스키마에서 **OpenAPI 3.1**을 생성한다(ADR-0001). 생성 도구는 서비스의 백엔드 프레임워크에 맞춘다(Fastify·Hono 어댑터).
+- 각 서비스는 `/api/v1/openapi.json`을 제공하고, 문서 사이트(`docs.<서비스 도메인>`)에서 보여 준다.
+- 오류 `code` 목록과 `type` URL 문서 페이지를 함께 생성한다.
+- CI에서 직전 릴리스의 OpenAPI와 비교해 **깨지는 변경을 자동으로 찾아** 실패시킨다(3.2 규칙 강제).
+
+## 10. 영향
+
+- core: 경로 충돌 검사, Problem Details 오류 변환, 커서 페이지네이션 도우미, 멱등 키 미들웨어, ETag 도우미, 요청 ID·요청 한도 미들웨어, OpenAPI 생성·호환성 검사. Fastify·Hono 어댑터 양쪽에 제공.
+- `saas`: 서버 API 경로를 `/api/v1/orgs/{orgSlug}/billing/*`로 바꾸고, 결제·한도 거부를 402 + `code`로 반환.
+- 서비스: 외부 공개 API를 이 규칙에 맞춘다. 화면 전용 tRPC는 유지하되 오류 `code`를 맞춘다.
+- saas-guidelines 12.6, 12.8, 15.2를 이 문서에 맞게 고쳤다.
+
+## 11. 결정 기록
+
+| # | 항목 | 결정 |
+|---|---|---|
+| 1 | 적용 범위 | core API와 서비스 외부 공개 API는 필수, 화면 전용 내부 API(tRPC 등)는 자유(오류 `code`만 맞춤) |
+| 2 | 경로·버전 | `/api/v1/...`, 조직 리소스는 `/api/v1/orgs/{orgSlug}/...`, core 예약 경로 목록. v1 안에서는 추가만, 깨지는 변경은 v2 + 12개월 병행 |
+| 3 | 오류 형식 | RFC 9457 Problem Details + 고정 `code`, 화면 문구는 `code`로 |
+| 4 | 결제·한도 거부 | 402 + `code`(`entitlement_required`, `limit_exceeded`, `billing_read_only`)로 권한 거부 403과 구분 |
+| 5 | 페이지네이션 | 커서 방식, `{ data, nextCursor }`, 기본 50·최대 200, 전체 개수 기본 미제공 |
+| 6 | 안전한 변경 | 중복 실행이 곤란한 POST는 `Idempotency-Key`, 공동 수정 설정은 `ETag`/`If-Match` |

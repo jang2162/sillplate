@@ -1,0 +1,140 @@
+# ADR-0004 설정 규칙
+
+- 상태: **결정됨** (2026-12-07, 11장 확인 항목 모두 제안대로 확정)
+- 날짜: 2026-12-07
+- 관련: saas-guidelines 4.2(배포 모드), 11.3(이미지 하나), 12.2(`config`, `instance-admin`), 13.1(시크릿 주입), ADR-0002(2.10), ADR-0003(보존·IP 설정)
+
+## 1. 맥락
+
+- 클라우드와 셀프호스트가 **같은 이미지**를 쓰고, 차이는 설정으로만 만든다(11.3).
+- 셀프호스트 사용자가 직접 설정을 쓰므로, 잘못된 설정은 시작할 때 바로 알려 줘야 한다.
+- core 패키지 여러 개가 각자 설정을 갖고, 서비스가 그것을 합쳐 쓴다.
+- 현재 5개 서비스의 환경 변수 이름 규칙이 서로 다르다.
+  - 접두어 없음: ERDD의 `DATABASE_URL`, `ADMIN_EMAIL`
+  - 서비스 접두어: mintage-stamp의 `MINTAGE_PUBLIC_URL`, keyring-notes의 `KEYRING_PUBLIC_URL`
+  - 혼합: dodok.chat의 `DODOK_WORKSPACE_NAME`과 `S3_BUCKET`
+
+## 2. 설정의 두 종류
+
+| 종류 | 예 | 출처 | 바꾸려면 |
+|---|---|---|---|
+| **배포 설정** | DB 주소, 공개 URL, 비밀 키, 배포 모드, 스토리지 종류 | 환경 변수 (+ `_FILE`) | 재시작 |
+| **운영 설정** | SMTP 서버, 가입 정책, 감사 로그 보존 기간, 웹훅 사설망 허용 | DB + 셀프호스트 관리자 화면(`instance-admin`) | 화면에서 즉시 |
+
+- 운영 설정도 환경 변수로 줄 수 있다. **환경 변수가 있으면 환경 변수가 이긴다.** 관리자 화면에는 "환경 변수로 고정됨"이라고 표시하고 수정할 수 없게 한다(Docker·Helm으로 선언적으로 관리하는 사용자를 위해).
+- 설정 파일(YAML 등)은 두지 않는다.
+
+## 3. 환경 변수 이름 규칙
+
+| 구분 | 규칙 | 예 |
+|---|---|---|
+| 업계 표준 | 그대로 쓴다 | `DATABASE_URL`, `PORT`, `HOST`, `NODE_ENV`, `TZ`, `OTEL_EXPORTER_OTLP_ENDPOINT` |
+| core 공통 | **접두어 없이 기능 영역 이름**으로 시작 | `PUBLIC_URL`, `AUTH_SECRET`, `SMTP_HOST`, `STORAGE_DRIVER`, `S3_BUCKET`, `AUDIT_RETENTION_DAYS` |
+| 클라우드 전용 | `PLATFORM_` | `PLATFORM_URL`, `PLATFORM_SERVICE_ID`, `PLATFORM_CREDENTIAL` |
+| 서비스 고유 | **`<서비스>_` 접두어** | `WIREBOUND_THEME_DIR`, `DODOK_BRIDGE_URL`, `MINTAGE_WORKERS` |
+
+- core 공통 변수는 모든 서비스에서 이름이 같다. 그래서 core에 설정 문서를 한 번만 쓰고, 셀프호스트 템플릿(Compose·Helm)을 재사용할 수 있다.
+- 서비스 고유 변수는 접두어로 core 변수와 충돌하지 않게 한다.
+- 대문자와 `_`만 쓴다. 불리언은 `true`/`false`, 기간은 단위를 이름에 넣는다(`_DAYS`, `_SECONDS`, `_HOURS`).
+
+**기존 서비스 변수 이전:** 서비스가 core를 도입할 때, 기존 이름(예: `MINTAGE_PUBLIC_URL`)은 **별칭**으로 다음 메이저 버전 전까지 받는다. 시작 로그에 경고를 남긴다("`MINTAGE_PUBLIC_URL`은 `PUBLIC_URL`로 바뀌었습니다"). core `config`가 별칭 선언을 지원한다.
+
+## 4. core 공통 변수 (초안)
+
+| 변수 | 필수 | 기본값 | 설명 |
+|---|:-:|---|---|
+| `DEPLOYMENT_MODE` | | `selfhost` | `selfhost` \| `cloud`. 실행 중에 바뀌지 않음 |
+| `PUBLIC_URL` | ✓ | | 외부에서 접속하는 주소. 링크·쿠키·OIDC 콜백·웹훅 `dataschema` 생성에 사용 |
+| `HOST`, `PORT` | | `0.0.0.0`, `3000` | |
+| `TRUST_PROXY` | | (없음) | 신뢰할 프록시 IP·대역. 실제 클라이언트 IP 판단(감사 로그, rate limit) |
+| `DATABASE_URL` | ✓ | | PostgreSQL (ADR-0002 2.10.1) |
+| `DATABASE_POOL_MAX` | | `10` | |
+| `AUTH_SECRET` | ✓ | | 세션·토큰 서명용. 32바이트 이상. Better Auth 비밀 키로 전달 |
+| `SECRET_ENCRYPTION_KEYS` | ✓ | | DB에 저장하는 비밀값 암호화 키 목록(6장) |
+| `SMTP_URL` 또는 `SMTP_HOST`·`SMTP_PORT`·`SMTP_USER`·`SMTP_PASSWORD` | | | 운영 설정으로도 가능 |
+| `MAIL_FROM` | | | 발신 주소 |
+| `STORAGE_DRIVER` | | `fs` | `fs` \| `s3` |
+| `STORAGE_FS_DIR` | | `/data` | |
+| `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_FORCE_PATH_STYLE` | `s3`일 때 | | |
+| `LOG_LEVEL`, `LOG_FORMAT` | | `info`, `json` | |
+| `OTEL_*` | | | OpenTelemetry 표준 변수 그대로 |
+| `TELEMETRY_DISABLED` | | `false` | 7.1 |
+| `AUDIT_RETENTION_DAYS` | | `365` | ADR-0003, 운영 설정 가능 |
+| `AUDIT_LOG_IP` | | `true` | ADR-0003, 운영 설정 가능 |
+| `WEBHOOK_ALLOW_PRIVATE_NETWORKS` | | `false` | ADR-0003 6장, 운영 설정 가능 |
+| `SIGNUP_MODE` | | `invite` (셀프호스트) / `open` (클라우드) | `open` \| `invite` \| `disabled`, 운영 설정 가능 |
+| `INITIAL_ADMIN_USERNAME`, `INITIAL_ADMIN_PASSWORD`, `INITIAL_ADMIN_EMAIL` | 관리자가 없을 때 (이메일은 선택) | | 셀프호스트 전용. 첫 실행 시 인스턴스 관리자 생성, 첫 로그인에 비밀번호 강제 변경. 생성 후에는 무시. `cloud`에서 설정하면 시작 실패 (ADR-0007 6장) |
+| `AUTH_MAGIC_LINK_ENABLED`, `AUTH_SOCIAL_<공급자>_CLIENT_ID`·`_CLIENT_SECRET` 등 | | | 확장 인증 수단. 필요한 외부 자원이 없으면 자동 비활성 (ADR-0007 8장) |
+| `PLATFORM_URL`, `PLATFORM_SERVICE_ID`, `PLATFORM_CREDENTIAL` | `cloud`일 때 | | 없으면 시작 실패 |
+
+## 5. 시크릿
+
+- 시크릿 변수는 모두 **`_FILE` 변형**을 지원한다. 예: `AUTH_SECRET_FILE=/run/secrets/auth_secret`. Docker secrets, Kubernetes Secret 볼륨과 맞춘다. 둘 다 있으면 시작 실패.
+- 클라우드에서는 Secrets Manager 값을 ECS 태스크 환경 변수로 넣는다(13.1). 앱은 출처를 구분하지 않는다.
+- 시크릿은 로그, 오류 메시지, 설정 확인 출력에서 항상 `****`로 가린다. 스키마에서 `secret: true`로 선언한다.
+
+## 6. DB에 저장하는 비밀값
+
+SSO 인증서 개인 키, 웹훅 서명 비밀값, 운영 설정의 SMTP 비밀번호처럼 **원문이 다시 필요한 값**은 DB에 암호화해서 저장한다.
+
+| 값의 종류 | 저장 방식 |
+|---|---|
+| 원문이 다시 필요 (SSO 개인 키, 웹훅 서명 비밀값, SMTP 비밀번호) | **AES-256-GCM 암호화.** 키는 `SECRET_ENCRYPTION_KEYS` |
+| 확인만 하면 됨 (API 토큰, SCIM 토큰, 복구 코드) | **해시만 저장.** 원문은 만들 때 한 번만 보여 줌 |
+
+- `SECRET_ENCRYPTION_KEYS`는 `키ID:키` 목록이다(쉼표 구분). 첫 번째 키로 암호화하고, 복호화는 저장된 키 ID로 찾는다.
+- **키 교체:** 새 키를 앞에 추가 → 재시작 → 재암호화 명령 실행 → 옛 키 제거.
+- `AUTH_SECRET`과 분리한다. 세션 비밀 키를 바꿔도 저장된 비밀값은 그대로 읽을 수 있게 하기 위해서다.
+
+## 7. 검증
+
+- core 패키지마다 자기 설정의 **Zod 스키마 조각**을 내보낸다. 서비스는 core 조각과 서비스 고유 조각을 합쳐 하나의 스키마를 만든다.
+
+```ts
+export const config = loadConfig({
+  core: [coreBase, authConfig, mailConfig, storageConfig, auditConfig],
+  service: z.object({
+    WIREBOUND_THEME_DIR: z.string().default('/themes').describe('테마 폴더'),
+  }),
+})
+```
+
+- **시작할 때 전체를 검증**하고, 실패하면 **모든 오류를 한 번에** 보여 주고 종료한다. 첫 번째 오류만 보여 주지 않는다. 오류마다 고치는 방법을 함께 쓴다.
+  ```
+  설정 오류 2건:
+    - PUBLIC_URL: 필수입니다. 예) PUBLIC_URL=https://wirebound.example.com
+    - S3_BUCKET: STORAGE_DRIVER=s3 이면 필수입니다.
+  ```
+- 알려진 접두어(`SMTP_`, `S3_`, `AUTH_` 등)로 시작하지만 스키마에 없는 변수는 **오타 경고**를 남긴다. 예: "`SMTP_PASWORD`는 알 수 없는 변수입니다. `SMTP_PASSWORD`를 뜻하셨나요?"
+- **`config check` 명령:** 이미지 안에서 `<서비스> config check`를 실행하면 검증 결과와 최종 설정값(시크릿 가림)을 출력하고 종료한다. 셀프호스트 문제 해결과 CI에서 쓴다.
+- 앱 코드는 `process.env`를 직접 읽지 않는다. 검증된 `config` 객체만 쓴다. 린트 규칙으로 막는다.
+
+## 8. 프론트엔드 설정
+
+- **빌드할 때 설정값을 넣지 않는다**(`VITE_*` 같은 빌드 시점 환경 변수 금지). 같은 이미지가 어느 도메인, 어느 모드에서든 동작해야 하기 때문이다(셀프호스트).
+- 프론트엔드는 시작할 때 서버의 `GET /api/config`(공개 가능한 값만)를 받는다. 예: `publicUrl`, `deploymentMode`, 가입 정책, 활성화된 로그인 방식, 기능 플래그, `saas.enabled`.
+- 공개 가능한 항목은 스키마에서 `public: true`로 선언한 것만 내보낸다.
+
+## 9. 문서와 예시 파일 자동 생성
+
+- `.env.example`과 설정 문서(변수 표)는 **스키마에서 생성**한다. 스키마의 `describe()`, 기본값, 필수 여부, `secret` 표시가 그대로 문서가 된다.
+- CI에서 생성 결과와 저장소의 파일이 다르면 실패시킨다. 문서와 코드가 어긋나지 않는다.
+- core 공통 변수 문서는 core 저장소에서 한 번 생성하고, 서비스 문서는 서비스 고유 변수만 추가로 생성해 core 문서를 링크한다.
+
+## 10. 영향
+
+- core `config` 패키지: 스키마 조각 합치기, `_FILE` 처리, 별칭, 오타 경고, 시크릿 가림, `config check` 명령, 문서·`.env.example` 생성.
+- core `crypto`(또는 `config` 안의 모듈): `SECRET_ENCRYPTION_KEYS` 기반 암호화·복호화, 재암호화 명령.
+- `instance-admin`: 운영 설정 화면, "환경 변수로 고정됨" 표시.
+- 각 서비스: core 도입 시 기존 변수를 별칭으로 등록하고, `VITE_*` 빌드 시점 값을 `/api/config`로 옮긴다.
+- saas-guidelines 12.2, 15.2를 이 문서에 맞게 고쳤다.
+
+## 11. 결정 기록
+
+| # | 항목 | 결정 |
+|---|---|---|
+| 1 | 이름 규칙 | 표준 이름 그대로, core 공통은 접두어 없이 기능 영역 이름(`AUTH_`, `SMTP_`, `S3_` …), 클라우드 전용 `PLATFORM_`, 서비스 고유는 `<서비스>_`. 기존 이름은 별칭으로 다음 메이저까지 허용 |
+| 2 | 설정 출처 | 배포 설정은 환경 변수(+`_FILE`), 운영 설정은 DB + 관리자 화면. 둘 다 있으면 환경 변수 우선. 설정 파일 없음 |
+| 3 | DB 비밀값 | 원문 필요한 값은 `SECRET_ENCRYPTION_KEYS`로 AES-256-GCM 암호화(키 교체 지원), 토큰류는 해시만 저장. `AUTH_SECRET`과 분리 |
+| 4 | 프론트엔드 설정 | 빌드 시점 주입 금지, `GET /api/config`로 실행 시점에 받음 |
+| 5 | 문서 자동 생성 | `.env.example`과 설정 문서를 스키마에서 생성, CI에서 차이 검사 |

@@ -1,0 +1,23 @@
+# sillplate
+
+SaaS 서비스들이 함께 쓰는 공통 라이브러리 모노레포입니다. 문서 속 "core"는 이 저장소를 가리키는 역할 이름이고, 코드와 패키지 이름에는 `sillplate`(`@sillplate/*`)를 씁니다.
+
+## 먼저 읽을 문서
+
+1. `docs/handoff-stage0-sillplate.md` — 0단계(기반) 작업 범위, 순서, 꼭 검증할 것, 하지 않을 것
+2. `docs/adr/` — 결정된 설계 (ADR-0001~0007). 요약 문서와 내용이 다르면 ADR이 우선합니다.
+   - 0001 기술 스택
+   - 0002 테넌트와 권한 모델
+   - 0003 이벤트와 감사 로그
+   - 0004 설정
+   - 0005 DB 마이그레이션
+   - 0006 API와 오류
+   - 0007 기본 인증 수단과 최초 관리자
+3. `docs/saas-guidelines.md` — 전체 가이드. 장 번호(예: 15.3)는 이 문서를 가리킵니다.
+
+## 작업 규칙
+
+- 새 설계 결정은 `docs/adr/`에 다음 번호(0008~)로 ADR을 추가해 기록합니다.
+- 결정을 바꾸면 해당 ADR을 고치고 상태와 날짜를 갱신합니다.
+- 고정 이름은 바꾸지 않습니다: PostgreSQL 스키마 `core`, `core.schema_migrations`, `core.enable_tenant_rls()`.
+- 개인 프로젝트 관례(mise, lefthook, oxc, guideline-manage)를 따릅니다.
