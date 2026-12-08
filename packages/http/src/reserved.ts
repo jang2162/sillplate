@@ -10,6 +10,7 @@ export const RESERVED_PATHS: readonly string[] = [
   '/.well-known',
 ]
 
+/** 호출자는 정규화된 라우트 패턴(쿼리 문자열 없음)을 넘긴다. 대소문자를 구분한다. */
 export function isReservedPath(path: string): boolean {
   return RESERVED_PATHS.some((r) => path === r || path.startsWith(`${r}/`))
 }

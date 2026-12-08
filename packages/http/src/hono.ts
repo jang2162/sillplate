@@ -1,0 +1,69 @@
+import type { Context, Hono } from 'hono'
+import { CORE_PATHS, errorToProblem, PROBLEM_CONTENT_TYPE, REQUEST_ID_HEADER } from './adapter-shared.ts'
+import { createCoreHandlers } from './core-routes.ts'
+import type { CoreHttpOptions, CoreResponse } from './core-routes.ts'
+import { problems, toProblemBody } from './problem.ts'
+import { resolveRequestId } from './request-id.ts'
+import { assertNoReservedConflict } from './reserved.ts'
+
+type CoreVariables = { Variables: { requestId: string } }
+
+// checkRoutes가 core 핸들러를 서비스 라우트와 구별하는 표식. 같은 경로·메서드의 서비스 라우트도 잡는다.
+const coreHandlers = new WeakSet<object>()
+
+function requestIdOf(c: Context): string {
+  // 미들웨어가 못 돈 경로(드물다)에서도 헤더와 본문이 같은 값을 갖게 한다.
+  const existing = (c as Context<CoreVariables>).get('requestId')
+  if (existing) return existing
+  const id = resolveRequestId(c.req.header('x-request-id'))
+  c.set('requestId', id)
+  return id
+}
+
+function respond(c: Context, res: CoreResponse) {
+  for (const [k, v] of Object.entries(res.headers)) c.header(k, v)
+  return c.body(JSON.stringify(res.body), res.status as 200)
+}
+
+function problemResponse(c: Context, status: number, body: unknown) {
+  c.header('Content-Type', PROBLEM_CONTENT_TYPE)
+  c.header(REQUEST_ID_HEADER, requestIdOf(c))
+  return c.body(JSON.stringify(body), status as 400)
+}
+
+/** 서비스 라우트를 붙이기 전에 부른다. 미들웨어는 이후에 등록된 라우트에만 적용된다. */
+export function mountCore(app: Hono<any>, opts: CoreHttpOptions & { typeBaseUrl?: string }): void {
+  const { typeBaseUrl } = opts
+  const handlers = createCoreHandlers(opts)
+
+  app.use('*', async (c, next) => {
+    const id = requestIdOf(c)
+    c.header(REQUEST_ID_HEADER, id)
+    await next()
+  })
+
+  const health = (c: Context) => respond(c, handlers.health())
+  const ready = async (c: Context) => respond(c, await handlers.ready({ requestId: requestIdOf(c), typeBaseUrl }))
+  const config = (c: Context) => respond(c, handlers.config())
+  for (const h of [health, ready, config]) coreHandlers.add(h)
+  app.get(CORE_PATHS[0], health)
+  app.get(CORE_PATHS[1], ready)
+  app.get(CORE_PATHS[2], config)
+
+  app.onError((err, c) => {
+    const { status, body } = errorToProblem(err, { requestId: requestIdOf(c), typeBaseUrl })
+    if (status >= 500) console.error(err) // 응답에는 싣지 않는다. 서비스가 로깅을 바꾸려면 onError를 다시 지정한다.
+    return problemResponse(c, status, body)
+  })
+
+  app.notFound((c) => {
+    const { status, body } = toProblemBody(problems.notFound(), { requestId: requestIdOf(c), typeBaseUrl })
+    return problemResponse(c, status, body)
+  })
+}
+
+/** 서비스가 라우트를 다 붙인 뒤 부른다. core 핸들러가 아닌 라우트가 예약 경로를 쓰면 던진다. */
+export function checkRoutes(app: Hono<any>): void {
+  const paths = app.routes.filter((r) => !coreHandlers.has(r.handler)).map((r) => r.path)
+  assertNoReservedConflict(paths, [])
+}

@@ -1,0 +1,76 @@
+import { Hono } from 'hono'
+import { validator } from 'hono/validator'
+import { describe, expect, it } from 'vitest'
+import { z } from 'zod'
+import { problems } from '../src/index.ts'
+import { checkRoutes, mountCore } from '../src/hono.ts'
+import { cases, readinessState } from './adapter-cases.ts'
+
+const coreOptions = {
+  publicConfig: () => ({ appName: 'demo' }),
+  readiness: [
+    {
+      name: 'db',
+      check: async () => {
+        if (readinessState.fail) throw new Error('password=x')
+      },
+    },
+  ],
+  typeBaseUrl: 'https://docs.example.test/errors',
+}
+
+function build(): Hono {
+  const app = new Hono()
+  mountCore(app, coreOptions)
+  app.get('/svc/zod', () => z.object({ a: z.string() }).parse({}) as never)
+  app.get('/svc/boom', () => {
+    throw new Error('db password=x')
+  })
+  app.get('/svc/conflict', () => {
+    throw problems.conflict()
+  })
+  // Hono는 c.req.json()의 파싱 실패를 SyntaxError로 던지고, validator('json')만 HTTPException(400)으로 바꾼다.
+  app.post(
+    '/svc/echo',
+    validator('json', (v) => v),
+    (c) => c.json(c.req.valid('json')),
+  )
+  app.post('/svc/raw-json', async (c) => c.json(await c.req.json()))
+  return app
+}
+
+describe('hono adapter', () => {
+  const app = build()
+  checkRoutes(app)
+
+  it.each(cases)('$name', async (c) => {
+    readinessState.fail = c.failReady ?? false
+    const res = await app.request(c.request.path, { method: c.request.method, headers: c.request.headers, body: c.request.body })
+    const body = await res.text()
+    expect(res.status).toBe(c.expected.status)
+    expect(res.headers.get('content-type') ?? '').toMatch(c.expected.contentType)
+    c.expected.check?.({ status: res.status, headers: Object.fromEntries(res.headers.entries()), body }, JSON.parse(body))
+  })
+
+  it('raw c.req.json() SyntaxError stays a 500 that does not leak the parser message', async () => {
+    const res = await app.request('/svc/raw-json', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"a":' })
+    const body = await res.text()
+    expect(res.status).toBe(500)
+    expect(res.headers.get('content-type')).toMatch(/^application\/problem\+json/)
+    expect(body).not.toContain('JSON')
+  })
+
+  it('checkRoutes rejects a service route under a reserved path', () => {
+    const other = new Hono()
+    mountCore(other, coreOptions)
+    other.get('/api/config/x', (c) => c.text('x'))
+    expect(() => checkRoutes(other)).toThrow('예약 경로와 겹칩니다: /api/config/x')
+  })
+
+  it('checkRoutes accepts the core routes and ordinary service routes', () => {
+    const other = new Hono()
+    mountCore(other, coreOptions)
+    other.get('/svc/ok', (c) => c.text('x'))
+    expect(() => checkRoutes(other)).not.toThrow()
+  })
+})

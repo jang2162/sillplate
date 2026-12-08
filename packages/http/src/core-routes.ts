@@ -47,13 +47,13 @@ export function createCoreHandlers(opts: CoreHttpOptions): {
       if (results.every(([, r]) => r === 'ok')) {
         return { status: 200, headers: { ...JSON_HEADERS }, body: { status: 'ready', checks } }
       }
-      // requestId는 어댑터가 넘긴다. 없으면 빈 문자열이 아니라 필드를 뺀다.
       const { status, body } = toProblemBody(problems.unavailable('One or more readiness checks failed.'), {
         requestId: ctx?.requestId ?? '',
         typeBaseUrl: ctx?.typeBaseUrl,
       })
-      const { requestId: _unset, ...rest } = body
-      return { status, headers: { ...PROBLEM_HEADERS }, body: { ...(ctx?.requestId ? body : rest), checks } }
+      // requestId는 어댑터가 넘긴다. 없으면 빈 문자열을 싣지 않고 필드를 뺀다.
+      if (!ctx?.requestId) delete (body as { requestId?: string }).requestId
+      return { status, headers: { ...PROBLEM_HEADERS }, body: { ...body, checks } }
     },
 
     config: () => ({ status: 200, headers: { ...JSON_HEADERS, 'Cache-Control': 'no-store' }, body: opts.publicConfig() }),

@@ -37,6 +37,29 @@ describe('core handlers', () => {
     expect(JSON.stringify(res.body)).not.toContain('hunter2')
   })
 
+  it('ready(ctx) puts requestId and typeBaseUrl-based type in the 503 body; without ctx requestId is omitted', async () => {
+    const h = createCoreHandlers({
+      publicConfig: () => ({}),
+      readiness: [
+        {
+          name: 'db',
+          check: async () => {
+            throw new Error('x')
+          },
+        },
+      ],
+    })
+    const withCtx = await h.ready({ requestId: 'rid-1', typeBaseUrl: 'https://docs.example.test/errors' })
+    expect(withCtx.body).toMatchObject({
+      requestId: 'rid-1',
+      type: 'https://docs.example.test/errors/unavailable',
+      checks: { db: 'failed' },
+    })
+    const without = await h.ready()
+    expect(without.body).not.toHaveProperty('requestId')
+    expect(without.body).toMatchObject({ type: 'about:blank', code: 'unavailable' })
+  })
+
   it('ready times out to 503', async () => {
     const h = createCoreHandlers({ publicConfig: () => ({}), readiness: [{ name: 'x', check: never }], readinessTimeoutMs: 50 })
     const started = Date.now()

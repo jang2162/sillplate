@@ -11,6 +11,16 @@
       "@sillplate/source": "./src/index.ts",
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./fastify": {
+      "@sillplate/source": "./src/fastify.ts",
+      "types": "./dist/fastify.d.ts",
+      "default": "./dist/fastify.js"
+    },
+    "./hono": {
+      "@sillplate/source": "./src/hono.ts",
+      "types": "./dist/hono.d.ts",
+      "default": "./dist/hono.js"
     }
   },
   "publishConfig": {
@@ -23,6 +33,20 @@
     "uuid": "^14.0.3"
   },
   "devDependencies": {
+    "fastify": "5.12.8",
+    "hono": "4.13.24",
     "zod": "4.6.7"
+  },
+  "peerDependencies": {
+    "fastify": "^5.0.0",
+    "hono": "^4.0.0"
+  },
+  "peerDependenciesMeta": {
+    "fastify": {
+      "optional": true
+    },
+    "hono": {
+      "optional": true
+    }
   }
 }
