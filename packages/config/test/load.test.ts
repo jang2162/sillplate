@@ -82,14 +82,14 @@ test('alias is used with a warning', () => {
   const r = checkConfig({ core: [], service: aliased, env: { OLD_GREETING: 'yo' } })
   if (!r.ok) throw new Error('expected success')
   expect(r.values.REFAPP_GREETING).toBe('yo')
-  expect(r.warnings).toEqual(['OLD_GREETING은(는) REFAPP_GREETING로 바뀌었습니다. 다음 메이저 버전에서 옛 이름은 받지 않습니다.'])
+  expect(r.warnings).toEqual(['OLD_GREETING은(는) REFAPP_GREETING(으)로 바뀌었습니다. 다음 메이저 버전에서 옛 이름은 받지 않습니다.'])
 })
 
 test('new name wins over alias with a warning', () => {
   const r = checkConfig({ core: [], service: aliased, env: { OLD_GREETING: 'yo', REFAPP_GREETING: 'new' } })
   if (!r.ok) throw new Error('expected success')
   expect(r.values.REFAPP_GREETING).toBe('new')
-  expect(r.warnings).toEqual(['OLD_GREETING은(는) 무시됩니다. REFAPP_GREETING가 우선합니다.'])
+  expect(r.warnings).toEqual(['OLD_GREETING은(는) 무시됩니다. REFAPP_GREETING이(가) 우선합니다.'])
 })
 
 test('typo warning suggests the known key', () => {
@@ -138,4 +138,20 @@ test('PUBLIC_URL accepts only http and https', () => {
 test('suggestKey picks the closest within distance 2', () => {
   expect(suggestKey('SMTP_PASWORD', ['SMTP_HOST', 'SMTP_PASSWORD'])).toBe('SMTP_PASSWORD')
   expect(suggestKey('ZZZ', ['SMTP_HOST'])).toBeUndefined()
+})
+
+test('typo warning never suggests a deprecated alias', () => {
+  const r = checkConfig({ core: [], service: aliased, env: { OLD_GREETNG: 'x', REFAPP_GREETING: 'a' } })
+  expect(r.warnings).toEqual([])
+  const r2 = checkConfig({ core: [], service: aliased, env: { REFAPP_GREETNG: 'x' } })
+  expect(r2.warnings).toEqual(['REFAPP_GREETNG은(는) 알 수 없는 변수입니다. REFAPP_GREETING을(를) 뜻하셨나요?'])
+  const aliasOnly = z.object({ REFAPP_NAME: env(z.string().default('a'), { description: 'n', aliases: ['REFAPP_OLDNAME'] }) })
+  const r3 = checkConfig({ core: [], service: aliasOnly, env: { REFAPP_OLDNAMX: 'x' } })
+  expect(r3.warnings).toEqual(['REFAPP_OLDNAMX은(는) 알 수 없는 변수입니다.'])
+})
+
+test('secret _FILE that is empty after trimming counts as missing', () => {
+  const r = checkConfig({ core: [encryptionConfig], env: { SECRET_ENCRYPTION_KEYS_FILE: '/s' }, readFile: () => '\n' })
+  if (r.ok) throw new Error('expected failure')
+  expect(r.issues).toEqual([{ key: 'SECRET_ENCRYPTION_KEYS', message: '필수입니다. 예) SECRET_ENCRYPTION_KEYS=k1:<base64 32바이트>' }])
 })

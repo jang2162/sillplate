@@ -44,6 +44,8 @@ export function checkConfig<S extends ConfigFragment = ConfigFragment>(opts: Loa
   const input: Record<string, string> = {}
   const failedKeys = new Set<string>()
   const known = new Set<string>()
+  // 옛 이름(alias)은 아는 이름이지만 제안 대상은 아니다.
+  const suggestable: string[] = []
   const fail = (key: string, message: string, schemaKey = key) => {
     issues.push({ key, message })
     failedKeys.add(schemaKey)
@@ -52,12 +54,14 @@ export function checkConfig<S extends ConfigFragment = ConfigFragment>(opts: Loa
   for (const [key, field] of Object.entries(merged.shape)) {
     const meta = getEnvMeta(field)
     known.add(key)
+    suggestable.push(key)
     for (const alias of meta?.aliases ?? []) known.add(alias)
 
     let value = present(source[key])
     if (meta?.secret) {
       const fileKey = `${key}_FILE`
       known.add(fileKey)
+      suggestable.push(fileKey)
       const path = present(source[fileKey])
       if (path !== undefined) {
         if (value !== undefined) {
@@ -66,7 +70,8 @@ export function checkConfig<S extends ConfigFragment = ConfigFragment>(opts: Loa
         }
         try {
           // 끝의 줄바꿈 하나만 뗀다. 시크릿 끝의 공백은 값의 일부일 수 있다.
-          value = readFile(path).replace(/\r?\n$/, '')
+          // 내용이 비었으면 값이 없는 것으로 본다(빈 파일을 마운트한 경우).
+          value = present(readFile(path).replace(/\r?\n$/, ''))
         } catch {
           fail(fileKey, `파일을 읽을 수 없습니다(${path}).`, key)
           continue
@@ -79,9 +84,9 @@ export function checkConfig<S extends ConfigFragment = ConfigFragment>(opts: Loa
       if (old === undefined) continue
       if (value === undefined) {
         value = old
-        warnings.push(`${alias}은(는) ${key}로 바뀌었습니다. 다음 메이저 버전에서 옛 이름은 받지 않습니다.`)
+        warnings.push(`${alias}은(는) ${key}(으)로 바뀌었습니다. 다음 메이저 버전에서 옛 이름은 받지 않습니다.`)
       } else {
-        warnings.push(`${alias}은(는) 무시됩니다. ${key}가 우선합니다.`)
+        warnings.push(`${alias}은(는) 무시됩니다. ${key}이(가) 우선합니다.`)
       }
     }
 
@@ -94,11 +99,10 @@ export function checkConfig<S extends ConfigFragment = ConfigFragment>(opts: Loa
     const i = key.indexOf('_')
     if (i > 0) prefixes.add(key.slice(0, i + 1))
   }
-  const knownList = [...known]
   for (const name of Object.keys(source)) {
     if (known.has(name) || present(source[name]) === undefined) continue
     if (![...prefixes].some((p) => name.startsWith(p))) continue
-    const hint = suggestKey(name, knownList)
+    const hint = suggestKey(name, suggestable)
     warnings.push(`${name}은(는) 알 수 없는 변수입니다.${hint ? ` ${hint}을(를) 뜻하셨나요?` : ''}`)
   }
 
