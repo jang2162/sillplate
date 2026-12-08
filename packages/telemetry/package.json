@@ -16,6 +16,11 @@
       "@sillplate/source": "./src/otel.ts",
       "types": "./dist/otel.d.ts",
       "default": "./dist/otel.js"
+    },
+    "./config": {
+      "@sillplate/source": "./src/config.ts",
+      "types": "./dist/config.d.ts",
+      "default": "./dist/config.js"
     }
   },
   "publishConfig": {
