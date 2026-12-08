@@ -18,6 +18,9 @@ export type Telemetry = { shutdown(): Promise<void> }
 
 const NOOP: Telemetry = { shutdown: async () => {} }
 
+// 훅은 프로세스 전역이다. 두 번 등록하면 이후 모듈이 두 번 감싸지므로 한 번만 건다.
+let hookRegistered = false
+
 export function shouldEnable(opts: Omit<TelemetryOptions, 'onError'>): boolean {
   if (opts.disabled) return false
   return Boolean(opts.endpoint) || (opts.spanProcessors?.length ?? 0) > 0
@@ -35,7 +38,10 @@ export function tracesUrl(endpoint: string): string {
 export async function startTelemetry(opts: TelemetryOptions): Promise<Telemetry> {
   if (!shouldEnable(opts)) return NOOP
 
-  register('@opentelemetry/instrumentation/hook.mjs', import.meta.url)
+  if (!hookRegistered) {
+    register('@opentelemetry/instrumentation/hook.mjs', import.meta.url)
+    hookRegistered = true
+  }
   const [{ NodeSDK }, { getNodeAutoInstrumentations }, { resourceFromAttributes }, semconv] = await Promise.all([
     import('@opentelemetry/sdk-node'),
     import('@opentelemetry/auto-instrumentations-node'),

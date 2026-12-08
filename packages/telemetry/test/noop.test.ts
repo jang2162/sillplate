@@ -1,21 +1,37 @@
-import { trace } from '@opentelemetry/api'
-import type { ProxyTracerProvider } from '@opentelemetry/api'
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { shouldEnable, startTelemetry, tracesUrl } from '../src/otel.ts'
 
-// 전역 트레이서 공급자를 건드리므로 이 파일은 SDK를 켜는 otel.test.ts와 분리한다(vitest는 파일마다 워커를 쓴다).
+// SDK 모듈이 불러와지거나 NodeSDK가 만들어지면 no-op이 아니다. 전역 트레이서 공급자 대신 이것을 직접 센다.
+const sdk = vi.hoisted(() => ({ loads: 0, constructed: 0 }))
+vi.mock('@opentelemetry/sdk-node', () => {
+  sdk.loads++
+  return {
+    NodeSDK: class {
+      constructor() {
+        sdk.constructed++
+      }
+      start() {}
+      async shutdown() {}
+    },
+  }
+})
+
 describe('startTelemetry no-op', () => {
-  it('leaves the global tracer provider untouched without endpoint or processors', async () => {
+  beforeEach(() => {
+    sdk.loads = 0
+    sdk.constructed = 0
+  })
+
+  it('neither loads nor constructs the SDK without endpoint or processors', async () => {
     const t = await startTelemetry({ serviceName: 'svc', serviceVersion: '0.0.0' })
-    const delegate = (trace.getTracerProvider() as ProxyTracerProvider).getDelegate()
-    expect(delegate.constructor.name).toBe('NoopTracerProvider')
+    expect(sdk).toEqual({ loads: 0, constructed: 0 })
     await t.shutdown()
     await t.shutdown()
   })
 
   it('stays a no-op when disabled even with an endpoint', async () => {
     const t = await startTelemetry({ serviceName: 'svc', serviceVersion: '0.0.0', endpoint: 'http://127.0.0.1:1', disabled: true })
-    expect((trace.getTracerProvider() as ProxyTracerProvider).getDelegate().constructor.name).toBe('NoopTracerProvider')
+    expect(sdk).toEqual({ loads: 0, constructed: 0 })
     await t.shutdown()
   })
 })
