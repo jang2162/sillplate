@@ -1,0 +1,45 @@
+import { z } from 'zod'
+import { env } from './meta.ts'
+
+export type ConfigFragment = z.ZodObject<Record<string, z.ZodType>>
+
+/** `"true"`/`"false"` 문자열만 받는다. `yes`·`1` 같은 값은 오타를 숨기므로 거부한다. */
+export function booleanEnv(defaultValue: boolean) {
+  return z
+    .enum(['true', 'false'])
+    .transform((v) => v === 'true')
+    .default(defaultValue)
+}
+
+export const coreBase: ConfigFragment = z.object({
+  DEPLOYMENT_MODE: env(z.enum(['selfhost', 'cloud']).default('selfhost'), {
+    description: '배포 형태(selfhost 또는 cloud). 실행 중에 바뀌지 않는다.',
+    public: 'deploymentMode',
+  }),
+  PUBLIC_URL: env(
+    z.url().transform((v) => v.replace(/\/+$/, '')),
+    {
+      description: '외부에서 접속하는 주소. 링크·쿠키·OIDC 콜백·웹훅 생성에 쓴다.',
+      public: 'publicUrl',
+      example: 'https://app.example.com',
+    },
+  ),
+  HOST: env(z.string().default('0.0.0.0'), { description: '서버가 바인딩할 주소.' }),
+  PORT: env(z.coerce.number().int().min(1).max(65535).default(3000), { description: '서버가 듣는 포트(1~65535).' }),
+  TRUST_PROXY: env(z.string().optional(), {
+    description: '신뢰할 프록시 IP·대역. 실제 클라이언트 IP 판단(감사 로그, rate limit)에 쓴다.',
+  }),
+  LOG_LEVEL: env(z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'), {
+    description: '로그 수준(fatal, error, warn, info, debug, trace).',
+  }),
+  LOG_FORMAT: env(z.enum(['json', 'pretty']).default('json'), { description: '로그 형식(json 또는 pretty).' }),
+  TELEMETRY_DISABLED: env(booleanEnv(false), { description: 'true면 익명 사용 통계 전송을 끈다.' }),
+})
+
+export const encryptionConfig: ConfigFragment = z.object({
+  SECRET_ENCRYPTION_KEYS: env(z.string().min(1), {
+    description: 'DB에 저장하는 비밀값을 암호화하는 키 목록(`id:base64 32바이트`, 쉼표 구분).',
+    secret: true,
+    example: 'k1:<base64 32바이트>',
+  }),
+})

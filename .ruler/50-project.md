@@ -18,7 +18,7 @@ SaaS 서비스들이 함께 쓰는 공통 라이브러리 모노레포입니다.
 
 ## 작업 규칙
 
-- 새 설계 결정은 `docs/adr/`에 다음 번호(0008~)로 ADR을 추가해 기록합니다.
+- 새 설계 결정은 `docs/adr/`에 다음 번호(0009~)로 ADR을 추가해 기록합니다.
 - 결정을 바꾸면 해당 ADR을 고치고 상태와 날짜를 갱신합니다.
 - 고정 이름은 바꾸지 않습니다: PostgreSQL 스키마 `core`, `core.schema_migrations`, `core.enable_tenant_rls()`.
 - 개인 프로젝트 관례(mise, lefthook, oxc, guideline-manage)를 따릅니다.
