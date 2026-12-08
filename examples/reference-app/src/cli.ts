@@ -168,8 +168,11 @@ async function serve(config: AppConfig, hooks: ServeHooks): Promise<number> {
   hooks.onListening?.(url)
   const reason = await stopped.promise
   logger.info({ reason }, '종료 신호를 받아 서버를 닫습니다')
-  await app.close()
-  await handle.close()
+  try {
+    await app.close()
+  } finally {
+    await handle.close()
+  }
   return 0
 }
 
