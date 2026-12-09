@@ -19,7 +19,7 @@ SaaS 서비스들이 함께 쓰는 공통 라이브러리 모노레포입니다.
 ## 작업 규칙
 
 - 새 설계 결정은 `docs/adr/`에 다음 번호(0010~)로 ADR을 추가해 기록합니다.
-- 결정을 바꾸면 해당 ADR을 고치고 상태와 날짜를 갱신합니다.
+- 결정을 바꾸면 해당 ADR을 고치고 상태와 날짜를 갱신합니다. ADR은 「문서는 지금을 말한다」 규칙의 예외로 개정 이력을 남깁니다: 상태 줄에 `(<원래 날짜>, <날짜> <무엇> 개정)`, 「결정 기록」 표의 그 행에 `<날짜> 개정: <이전 결정>에서 <새 결정>으로 바꿨다`를 씁니다.
 - 고정 이름은 바꾸지 않습니다: PostgreSQL 스키마 `core`, `core.schema_migrations`, `core.enable_tenant_rls()`.
 - 개인 프로젝트 관례(mise, lefthook, oxc, guideline-manage)를 따릅니다.
 
@@ -37,6 +37,7 @@ SaaS 서비스들이 함께 쓰는 공통 라이브러리 모노레포입니다.
 | 테스트 | `pnpm test` (실행된 파일·테스트 개수를 출력에서 확인) |
 | 생성물(`.env.example`, 설정 문서) 갱신 | `pnpm gen` 뒤 `git status --porcelain`이 비어 있어야 함 |
 | 빌드 | `pnpm build` |
+| 워크플로 린트 | `mise exec aqua:rhysd/actionlint@1.7.12 shellcheck@0.11.0 -- actionlint .github/workflows/*.yml` |
 | 기준 앱 실행 확인(Compose, 3개 경로가 200) | `REFAPP_HOST_PORT=<빈 포트> SMOKE_PROJECT=<고유 이름> scripts/smoke.sh` |
 | 변경 기록 추가 | `pnpm changeset` (대화형이라 에이전트는 `.changeset/<이름>.md`에 frontmatter `'<패키지>': patch`와 본문을 직접 쓴다) |
 | 지침 생성물 갱신 | `pnpm exec guideline apply` |
