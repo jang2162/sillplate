@@ -21,7 +21,7 @@
   - `version`: "chore: version packages" PR을 열거나 갱신한다. 이 PR을 병합하는 것이 릴리스 승인이다.
   - `pack`: 빌드하고 `changeset pack`으로 tarball을 만든다. `id-token` 권한이 없다.
   - `publish`: `pack`이 만든 tarball만 올리고, 태그와 GitHub Release를 만든다. 이 잡만 `id-token: write`를 갖는다.
-- `pack`과 `publish`는 저장소 변수 `NPM_TRUSTED_PUBLISHING`이 `'true'`일 때만 돈다. 변수가 없거나 다른 값이면 두 잡을 건너뛰고 실행은 성공으로 끝난다. `plan`과 `version`은 변수와 상관없이 돈다.
+- `pack`과 `publish`는 저장소 변수 `NPM_TRUSTED_PUBLISHING`이 `'true'`일 때만 돈다. GitHub Actions 식은 문자열을 대소문자 구분 없이 비교하므로 `TRUE`·`True`도 켠 것으로 본다. 값은 `true`로 넣는다. 변수가 없거나 그 밖의 값이면 두 잡을 건너뛰고 실행은 성공으로 끝난다. `plan`과 `version`은 변수와 상관없이 돈다.
   - 변수가 꺼진 채 모드가 `publish`이면 `plan`이 실행 요약에 notice("npm publish skipped")를 남긴다.
   - 건너뛴 버전은 사라지지 않는다. `select-mode`가 `main` push마다 npm을 다시 보므로, 변수를 켠 뒤 다음 `main` push에서 배포된다.
 - 워크플로 기본 권한은 없고(`permissions: {}`), 잡마다 필요한 권한만 연다. 진행 중인 실행은 취소하지 않는다(`cancel-in-progress: false`). 일부 패키지만 올라간 상태를 만들지 않기 위해서다.
@@ -37,7 +37,8 @@
   - `changeset publish`는 패키지 디렉터리마다 `pnpm publish`를 부른다. 2FA가 필요하면 첫 패키지에서 대화형으로 다시 시도해 인증을 받는다. 그래서 TTY가 있는 터미널에서 돌린다.
   - 성공한 패키지마다 로컬에 annotated 태그 `<패키지>@<버전>`(예: `@sillplate/config@0.1.0`)을 만들고 push하지 않는다. 사람이 push한다. 공개 패키지의 빠진 태그는 이후 워크플로가 채우지 않는다(changesets는 tag-only 릴리스를 private 패키지에만 만든다).
   - GitHub Release는 만들지 않는다. 필요하면 사람이 태그로 만든다.
-- **워크플로 배포로 넘어가기:** 패키지마다 trusted publisher를 등록하고 저장소 변수 `NPM_TRUSTED_PUBLISHING`을 `'true'`로 켠다. 등록한 설정은 2일 안에 배포에 성공해야 하므로(「맥락」 절) 다음 릴리스의 Version PR을 병합하기 직전에 등록한다.
+- **워크플로 배포로 넘어가기:** 저장소 변수 `NPM_TRUSTED_PUBLISHING`을 `true`로 켜고 계속 켜 둔다. trusted publisher는 패키지마다 따로 있고 새 설정은 만든 뒤 2일 안에 그 패키지가 배포에 성공해야 하므로(「맥락」 절), 다섯 패키지를 한꺼번에 등록하지 않는다. **그 패키지가 처음 들어가는 Version PR을 병합하기 직전에, 그 PR이 버전을 올리는 패키지 중 아직 등록되지 않은 것만** 등록한다. 그래서 다섯 패키지가 모두 한 번씩 워크플로로 배포될 때까지는 Version PR마다 trusted publisher가 없는 패키지가 있는지 확인한다.
+  - 대안: 첫 워크플로 릴리스에 다섯 패키지 모두의 changeset을 넣어 한 Version PR로 다섯 개를 함께 등록·검증한다.
 - 로컬 첫 배포를 고른 이유: 토큰을 한 번이라도 만들면 2FA를 건너뛰는 자격이 시크릿 저장소에 놓인다. 사람이 2FA로 올리면 그런 자격이 생기지 않는다. 대가로 첫 버전은 로컬에서 빌드되고 provenance가 없으며, 태그 push와 GitHub Release를 사람이 맡는다.
 - 워크플로의 `publish` 잡은 `NPM_CONFIG_PROVENANCE=true`를 준다. npm은 공개 저장소·공개 패키지일 때만 provenance를 저절로 켜는데(npm CLI `lib/utils/oidc.js`), 명시하면 그 조건과 상관없이 provenance를 만들고 못 만들면 올리지 않고 실패한다.
 - provenance와 trusted publishing은 `package.json`의 `repository.url`이 배포하는 GitHub 저장소와 정확히 맞아야 한다(대소문자 구분). 모든 패키지는 `git+https://github.com/jang2162/sillplate.git`과 `directory`를 갖는다.
@@ -75,7 +76,7 @@ npm 조직 확보, 저장소 설정, 첫 배포, trusted publisher 등록 순서
 - `GITHUB_TOKEN`으로 연 Version PR에서는 CI(`ci.yml`)가 저절로 돌지 않는다. 사람이 PR을 닫았다 다시 열면 돈다.
 - Version PR 커밋은 github-actions[bot] 이름의 `Signed-off-by`를 커밋 메시지에 담는다. DCO GitHub App은 작성자가 Bot인 커밋을 검사하지 않으므로(dcoapp/app `lib/dco.js`) 통과에 필요하지는 않고, 사람 커밋 기준과 맞추려 둔다.
 - 변수 `NPM_TRUSTED_PUBLISHING`이 꺼져 있으면 Version PR을 병합해도 아무것도 올라가지 않는다. 실행은 성공으로 끝나고 `plan`의 notice로만 보인다.
-- 변수를 켰는데 trusted publisher가 없거나 만료됐으면 `publish` 잡이 인증 오류로 실패한다. 아무것도 올라가지 않으므로, 등록한 뒤 실패한 잡을 다시 실행하면 된다(`pack` 산출물은 30일 보존).
+- 변수를 켰는데 Version PR이 올리는 패키지 중 trusted publisher가 없거나 만료된 것이 있으면 `publish` 잡이 그 패키지에서 인증 오류로 실패한다. 다른 패키지는 이미 올라가 있을 수 있다(changesets는 의존 순서 묶음 단위로 올리고 실패한 묶음에서 멈추며, 액션은 성공한 패키지의 태그와 GitHub Release를 만든다). 등록한 뒤 실패한 잡을 다시 실행하면 이미 올라간 버전은 건너뛰고 나머지만 올린다(`pack` 산출물은 30일 보존).
 - 첫 버전(로컬 배포)에는 provenance가 없다. `npm audit signatures`로 provenance를 확인하는 것은 워크플로로 올린 버전부터다.
 - pnpm을 11로 올리면 `pnpm publish`가 npm을 거치지 않는다. 그때 OIDC와 provenance 동작을 다시 확인한다.
 - Node를 올려 딸린 npm이 12 이상이 되면, changesets가 pnpm에 넘기는 `--no-git-checks`를 npm이 거부할 수 있다(npm 11.19는 경고만 낸다). 그때 배포 경로를 다시 확인한다.
