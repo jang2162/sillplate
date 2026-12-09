@@ -1,6 +1,6 @@
 {
   "name": "@sillplate/db",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "PostgreSQL migrations, tenant row-level security, and Kysely helpers for sillplate services",
   "keywords": [
     "kysely",
