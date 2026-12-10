@@ -21,9 +21,13 @@ SaaS 서비스를 만드는 개발자를 위한 공통 TypeScript 라이브러�
 
 ## 설치
 
-요구 사항: Node.js 24 이상, pnpm, mise(고정된 Node.js와 pnpm을 설치), Docker(기준 앱 실행과 DB 테스트에 필요)
+서비스에서 쓰려면 npm에서 설치하세요. 처음부터 세우는 순서는 [서비스 시작 가이드](docs/guides/service-setup.md)에 있습니다.
 
-패키지는 아직 npm에 배포하지 않았습니다. 지금은 저장소를 클론해 사용하세요.
+### 저장소에서 작업하기
+
+빠른 시작의 기준 앱을 돌리거나 기여하려면 저장소를 클론하세요.
+
+요구 사항: Node.js 24 이상, pnpm, mise(고정된 Node.js와 pnpm을 설치), Docker(기준 앱 실행과 DB 테스트에 필요)
 
 ```bash
 mise trust && mise install

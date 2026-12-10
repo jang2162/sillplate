@@ -20,9 +20,13 @@ Every SaaS service rebuilds the same foundation: config validation, database mig
 
 ## Installation
 
-Requirements: Node.js 24 or later, pnpm, mise (installs the pinned Node.js and pnpm), Docker (needed to run the reference app and the database tests)
+To use the packages in a service, install them from npm. See the [Service setup guide (Korean)](docs/guides/service-setup.md) for the full setup.
 
-The packages are not published to npm yet. For now, clone the repository.
+### Working in this repository
+
+Clone the repository to run the reference app in the Quick Start or to contribute.
+
+Requirements: Node.js 24 or later, pnpm, mise (installs the pinned Node.js and pnpm), Docker (needed to run the reference app and the database tests)
 
 ```bash
 mise trust && mise install
