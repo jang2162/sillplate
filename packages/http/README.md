@@ -29,6 +29,7 @@ The reference app registers the core routes on Fastify in [`examples/reference-a
 ## Documentation
 
 - [sillplate README](https://github.com/jang2162/sillplate/blob/main/README.md)
+- [Service setup guide (Korean)](https://github.com/jang2162/sillplate/blob/main/docs/guides/service-setup.md)
 - [Stage 0 implementation decisions (Korean)](https://github.com/jang2162/sillplate/blob/main/docs/adr/0008-stage0-implementation.md)
 
 ## License

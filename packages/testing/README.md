@@ -23,6 +23,7 @@ The `@sillplate/db` tests use these helpers in [`packages/db/test`](https://gith
 ## Documentation
 
 - [sillplate README](https://github.com/jang2162/sillplate/blob/main/README.md)
+- [Service setup guide (Korean)](https://github.com/jang2162/sillplate/blob/main/docs/guides/service-setup.md)
 - [Stage 0 implementation decisions (Korean)](https://github.com/jang2162/sillplate/blob/main/docs/adr/0008-stage0-implementation.md)
 
 ## License

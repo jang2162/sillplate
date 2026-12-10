@@ -78,6 +78,7 @@ core 공통 환경 변수는 [core 공통 설정](docs/guides/configuration.md) 
 
 - [전체 가이드](docs/guides/saas-guidelines.md)
 - [core 공통 설정](docs/guides/configuration.md)
+- [서비스 시작 가이드](docs/guides/service-setup.md)
 
 ## 기여하기
 

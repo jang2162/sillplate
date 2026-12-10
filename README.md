@@ -77,6 +77,7 @@ The core environment variables are listed in a table in [Core configuration (Kor
 
 - [Full guide (Korean)](docs/guides/saas-guidelines.md)
 - [Core configuration (Korean)](docs/guides/configuration.md)
+- [Service setup guide (Korean)](docs/guides/service-setup.md)
 
 ## Contributing
 

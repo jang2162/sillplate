@@ -1,0 +1,695 @@
+# 서비스 시작 가이드
+
+npm에 배포된 `@sillplate/*` 패키지로 새 SaaS 서비스 저장소를 처음부터 세우는 순서를 설명합니다. 빈 디렉터리에서 시작해 설정 검증, 텔레메트리, DB 마이그레이션, HTTP 서버, 테스트, 컨테이너 이미지까지 이어 붙입니다.
+
+대상 독자는 sillplate를 처음 도입하는 서비스 개발자입니다. 코드 조각은 기준 앱(`examples/reference-app/`)을 줄인 것이고, 예시 서비스 이름은 `notes`입니다.
+
+> [!NOTE]
+> 이 문서의 설계 규칙 요약과 `docs/adr/`의 ADR이 다르면 ADR이 우선합니다.
+
+## 전제
+
+| 항목 | 요구 사항 | 근거 |
+| --- | --- | --- |
+| Node.js | 24 이상 | 모든 패키지의 `engines.node`가 `>=24` |
+| 모듈 형식 | ESM만. 서비스 `package.json`에 `"type": "module"`을 둡니다 | 모든 패키지가 `"type": "module"`이고 `exports`가 ESM 파일만 가리킴 |
+| 패키지 매니저 | pnpm | 기준 앱과 sillplate 저장소가 pnpm을 씀 |
+| PostgreSQL | 16 이상 | ADR-0001 「결정」, `@sillplate/db` README |
+| Docker | 로컬 PostgreSQL, Testcontainers 테스트, 이미지 빌드에 필요 | `@sillplate/testing`이 Testcontainers를 씀 |
+
+## core가 고정하는 것과 서비스가 정하는 것
+
+서비스 코드를 쓰기 전에 무엇을 바꿔도 되는지 구분하세요.
+
+| core가 고정함 (서비스가 바꾸지 않음) | 서비스가 정함 |
+| --- | --- |
+| PostgreSQL 스키마 `core`, 기록 테이블 `core.schema_migrations`, 함수 `core.enable_tenant_rls()` | 서비스 이름과 CLI 이름(이 문서는 `notes`) |
+| DB 역할 `app_owner`, `app_user`, `app_system`과 DB 모드 `roles`·`single` | 서비스 고유 환경 변수(`<서비스>_` 접두어, 예: `NOTES_GREETING`) |
+| core 공통 환경 변수 이름(`PUBLIC_URL`, `DATABASE_URL`, `PORT` 등) | 웹 프레임워크(Fastify 또는 Hono), DB 접근 도구 |
+| 예약 경로 `/health`, `/ready`, `/api/config`, `/api/v1/orgs`, `/api/v1/me`, `/api/v1/admin`, `/api/auth`, `/scim/v2`, `/.well-known` | 서비스 테이블(`public` 스키마)과 서비스 라우트 |
+| 마이그레이션 잠금 키, 요청 ID 규칙 | 포트 값(`PORT`, 기본 `3000`). 배포 템플릿은 컨테이너 포트 `3000`을 가정합니다 |
+
+## 프로젝트 만들기
+
+빈 디렉터리에 `package.json`을 만드세요.
+
+```json
+{
+  "name": "notes",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json",
+    "test": "vitest run",
+    "start": "node --import ./dist/instrument.js ./dist/cli.js",
+    "gen": "node scripts/gen-env.ts"
+  }
+}
+```
+
+`tsconfig.json`을 만드세요. 소스는 `.ts` 확장자로 서로 import하고, 빌드가 `.js`로 바꿉니다(`rewriteRelativeImportExtensions`).
+
+```json
+{
+  "compilerOptions": {
+    "strict": true,
+    "module": "nodenext",
+    "target": "es2024",
+    "verbatimModuleSyntax": true,
+    "erasableSyntaxOnly": true,
+    "rewriteRelativeImportExtensions": true,
+    "outDir": "dist",
+    "rootDir": "src",
+    "types": ["node"]
+  },
+  "include": ["src"]
+}
+```
+
+테스트와 스크립트까지 타입 검사하는 `tsconfig.test.json`을 만드세요.
+
+```json
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "rootDir": "."
+  },
+  "include": ["src", "test", "scripts"]
+}
+```
+
+> [!WARNING]
+> `customConditions`나 `node --conditions`에 `@sillplate/source`를 넣지 마세요. 배포본에 없는 `src/*.ts`로 해석되어 `ERR_MODULE_NOT_FOUND`가 납니다(ADR-0009 「배포물」).
+
+## 패키지 설치
+
+런타임 의존성을 설치하세요.
+
+```bash
+pnpm add @sillplate/config @sillplate/db @sillplate/http @sillplate/telemetry fastify kysely zod
+```
+
+개발 의존성을 설치하세요.
+
+```bash
+pnpm add -D @sillplate/testing typescript @types/node@24 vitest
+```
+
+| 패키지 | 넣는 곳 | 이유 |
+| --- | --- | --- |
+| `@sillplate/config`, `@sillplate/db`, `@sillplate/http`, `@sillplate/telemetry` | `dependencies` | 실행 중에 씀 |
+| `fastify` (또는 `hono`) | `dependencies` | `@sillplate/http`의 선택 peer dependency. 쓰는 프레임워크 하나만 설치합니다 |
+| `zod` | `dependencies` | 서비스 설정 조각을 Zod 4로 씀. `@sillplate/config`의 범위(`^4.6.7`) 안이어야 합니다 |
+| `kysely` | `dependencies` | 서비스 마이그레이션 예시가 씀. `@sillplate/db`의 범위(`^0.29.9`) 안이어야 합니다 |
+| `@sillplate/testing` | `devDependencies` | Testcontainers PostgreSQL 도우미 |
+| `pg`, `@types/pg` | 직접 넣지 않아도 됨 | `@sillplate/db`가 둘 다 `dependencies`로 가져옴 |
+
+pnpm 10은 설치할 때 `Ignored build scripts`(`protobufjs`, `ssh2`, `cpu-features`) 경고를 냅니다. 이 문서의 단계는 이 스크립트를 승인하지 않아도 동작합니다.
+
+> [!WARNING]
+> `@sillplate/*` 패키지는 모두 같은 버전으로 맞추세요. `@sillplate/db`와 `@sillplate/telemetry`는 `@sillplate/config`에 의존합니다. 버전이 갈려 `@sillplate/config`가 두 벌 설치되면 설정 메타데이터 레지스트리도 두 벌이 됩니다. 그러면 core 조각의 시크릿 가림과 공개 설정이 조용히 빠질 수 있습니다. `pnpm why @sillplate/config`로 한 벌인지 확인하세요.
+
+## 설정
+
+`src/config.ts`에서 core 설정 조각과 서비스 고유 조각을 합칩니다. 서비스 고유 변수는 `<서비스>_` 접두어를 씁니다(ADR-0004 「환경 변수 이름 규칙」).
+
+```ts
+import { coreBase, encryptionConfig, env, loadConfig, mergeFragments } from '@sillplate/config'
+import type { ConfigFragment } from '@sillplate/config'
+import { dbConfig } from '@sillplate/db'
+import { telemetryConfig } from '@sillplate/telemetry/config'
+import { z } from 'zod'
+
+export const coreFragments: ConfigFragment[] = [coreBase, encryptionConfig, dbConfig, telemetryConfig]
+
+export const serviceConfig = z.object({
+  NOTES_GREETING: env(z.string().default('hello'), { description: '인사말', public: 'greeting' }),
+})
+
+export const schema: ConfigFragment = mergeFragments(coreFragments, serviceConfig)
+
+export type AppConfig = {
+  DEPLOYMENT_MODE: 'selfhost' | 'cloud'
+  PUBLIC_URL: string
+  HOST: string
+  PORT: number
+  TRUST_PROXY?: string
+  LOG_LEVEL: 'fatal' | 'error' | 'warn' | 'info' | 'debug' | 'trace'
+  LOG_FORMAT: 'json' | 'pretty'
+  TELEMETRY_DISABLED: boolean
+  SECRET_ENCRYPTION_KEYS: string
+  DATABASE_URL: string
+  DATABASE_POOL_MAX: number
+  MIGRATE_ON_START: boolean
+  OTEL_EXPORTER_OTLP_ENDPOINT?: string
+  OTEL_SERVICE_NAME?: string
+  NOTES_GREETING: string
+}
+
+/** 검증에 실패하면 모든 오류를 담은 `ConfigError`를 던진다. */
+export function readConfig(source: Record<string, string | undefined>, onWarning?: (message: string) => void): AppConfig {
+  // core 조각은 ConfigFragment로 타입이 지워져 값의 타입을 추론할 수 없다. 위 스키마와 같은 모양을 여기서 한 번 단언한다.
+  return loadConfig({ core: coreFragments, service: serviceConfig, env: source, onWarning }) as unknown as AppConfig
+}
+```
+
+- 서비스 변수를 더할 때는 `serviceConfig`와 `AppConfig`를 함께 고치세요.
+- `env(schema, meta)`는 `.default()`·`.optional()`을 모두 붙인 뒤 마지막에 감쌉니다. 먼저 감싸면 메타데이터가 사라집니다(ADR-0008 「설정 메타데이터」).
+- 시크릿은 `secret: true`로 선언합니다. 그러면 `<변수>_FILE`로도 받고 `config check` 출력에서 가려집니다.
+- `public`에 적은 키만 `GET /api/config`로 나갑니다.
+- 앱 코드는 `process.env`를 직접 읽지 않고 `readConfig`가 돌려준 값만 씁니다(ADR-0004 「검증」).
+
+core 공통 변수의 목록과 기본값은 [core 공통 설정](configuration.md)에 있습니다.
+
+## 텔레메트리 진입점
+
+`src/instrument.ts`는 앱의 다른 모듈보다 먼저 실행되는 진입점입니다. 실행 명령에 `node --import ./dist/instrument.js`를 붙여 띄웁니다.
+
+먼저 실행해야 하는 이유는 OpenTelemetry 자동 계측이 모듈을 불러오는 순간에 훅을 걸기 때문입니다. `pg`, `http`, pino 같은 계측 대상이 훅보다 먼저 로드되면 그 모듈의 트레이스가 빠집니다. 그래서 이 파일은 pino를 불러오지 않는 `@sillplate/telemetry/config`와 `@sillplate/telemetry/otel`만 씁니다. 루트 `@sillplate/telemetry`는 pino를 불러오므로 여기서 쓰지 않습니다(ADR-0008 「텔레메트리 시작과 OpenTelemetry 버전」).
+
+```ts
+import { readFileSync } from 'node:fs'
+import { checkConfig } from '@sillplate/config'
+import { telemetryConfig } from '@sillplate/telemetry/config'
+import { startTelemetry } from '@sillplate/telemetry/otel'
+
+// 텔레메트리 변수만 읽는다. 값이 틀리면 텔레메트리 없이 넘어가고, 오류 보고는 cli의 전체 설정 검증이 한다.
+const result = checkConfig({ core: [telemetryConfig] })
+const values = result.ok ? (result.values as { OTEL_EXPORTER_OTLP_ENDPOINT?: string; OTEL_SERVICE_NAME?: string }) : {}
+const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { name: string; version: string }
+
+export const telemetry = await startTelemetry({
+  serviceName: values.OTEL_SERVICE_NAME ?? pkg.name,
+  serviceVersion: pkg.version,
+  endpoint: values.OTEL_EXPORTER_OTLP_ENDPOINT,
+})
+```
+
+`OTEL_EXPORTER_OTLP_ENDPOINT`가 비어 있으면 `startTelemetry`는 아무것도 로드하지 않고, `shutdown()`만 있는 객체를 돌려줍니다.
+
+## HTTP 서버
+
+`src/server.ts`에서 Fastify 앱을 만들고 core 라우트(`/health`, `/ready`, `/api/config`)를 붙입니다.
+
+```ts
+import { publicConfig } from '@sillplate/config'
+import { coreDbSource, dbReadiness } from '@sillplate/db'
+import type { DbHandle } from '@sillplate/db'
+import { fastifyRequestIdOptions, registerCore } from '@sillplate/http/fastify'
+import type { createLogger } from '@sillplate/telemetry'
+import Fastify from 'fastify'
+import type { FastifyBaseLogger, FastifyInstance } from 'fastify'
+import { schema } from './config.ts'
+import type { AppConfig } from './config.ts'
+
+export type ServerDeps = {
+  config: AppConfig
+  pool: DbHandle['pool']
+  logger: ReturnType<typeof createLogger>
+}
+
+export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
+  const { config, pool } = deps
+  // pino Logger 타입 그대로는 registerCore가 받는 FastifyInstance와 맞지 않는다.
+  const logger: FastifyBaseLogger = deps.logger
+  // 요청 ID 옵션을 펼쳐 넣어야 로그의 reqId와 응답의 X-Request-Id가 같다(ADR-0008 「요청 ID 규칙」).
+  const app = Fastify({
+    ...fastifyRequestIdOptions,
+    loggerInstance: logger,
+    ...(config.TRUST_PROXY ? { trustProxy: config.TRUST_PROXY } : {}),
+  })
+  // 서비스 라우트보다 먼저 등록해야 예약 경로 충돌 검사가 서비스 라우트에 걸린다.
+  await registerCore(app, {
+    publicConfig: () => publicConfig(config, schema),
+    readiness: dbReadiness(pool, [coreDbSource]),
+  })
+  app.get('/api/v1/hello', async () => ({ message: config.NOTES_GREETING }))
+  return app
+}
+```
+
+- `registerCore`는 서비스 라우트보다 먼저 부릅니다. 그 뒤에 등록하는 라우트가 예약 경로와 겹치면 등록할 때 오류가 납니다.
+- 오류 응답은 RFC 9457 형식(`application/problem+json`)으로 바뀝니다. 서비스 라우트에서는 `@sillplate/http`의 `problems.notFound()` 같은 도우미나 `HttpProblem`을 던지세요. Zod 검증 오류는 `400 validation_failed`가 됩니다.
+- `dbReadiness`는 DB 연결과 **core** 마이그레이션 적용 여부만 봅니다. 서비스 마이그레이션까지 `/ready`에 넣으려면 `{ name, check }` 모양의 검사를 `readiness` 배열에 더하세요.
+- Hono를 쓰면 `@sillplate/http/hono`의 어댑터를 씁니다.
+
+## 서비스 마이그레이션
+
+마이그레이션은 두 갈래입니다(ADR-0005 「core와 서비스의 마이그레이션 분리」).
+
+| | core | 서비스 |
+| --- | --- | --- |
+| 파일 | `@sillplate/db` 패키지 안의 SQL(`migrations/`) | 서비스 저장소. 서비스가 고른 도구 |
+| 기록 | `core.schema_migrations` | 서비스 도구의 기록 테이블(Kysely는 `public.kysely_migration`) |
+| 실행 순서 | 먼저 | core 다음 |
+| 스키마 | `core` | `public`만 |
+
+core 실행기 `runMigrations`는 `service` 훅(`ServiceMigrator`)을 받아 core 다음에 실행합니다. 둘 다 한 어드바이저리 잠금 안에서 돌므로 컨테이너가 동시에 시작해도 한 번만 적용됩니다.
+
+`src/migrations.ts`에서 Kysely `Migrator`를 훅으로 감쌉니다. 다른 도구(drizzle-kit 등)를 쓰면 `migrate`와 `pending`만 그 도구로 바꾸세요.
+
+```ts
+import type { ServiceMigrator } from '@sillplate/db'
+import { sql } from 'kysely'
+import type { Kysely } from 'kysely'
+import { Migrator } from 'kysely/migration'
+import type { Migration } from 'kysely/migration'
+
+// 이름순으로 실행된다. 배포한 항목은 고치지 않고 새 항목을 더한다(ADR-0005 「앞으로만 진행」).
+const migrations: Record<string, Migration> = {
+  '0001_create_note': {
+    async up(db) {
+      await sql`CREATE TABLE public.note (id uuid PRIMARY KEY, org_id uuid NOT NULL, body text NOT NULL)`.execute(db)
+      await sql`CREATE INDEX note_org_id_idx ON public.note (org_id)`.execute(db)
+      await sql`SELECT core.enable_tenant_rls('public.note')`.execute(db)
+    },
+  },
+}
+
+export function serviceMigrator(db: Kysely<unknown>): ServiceMigrator {
+  const migrator = new Migrator({ db, provider: { getMigrations: async () => migrations } })
+  return {
+    name: 'notes',
+    async migrate() {
+      const { error } = await migrator.migrateToLatest()
+      if (error) throw error
+    },
+    async pending() {
+      return (await migrator.getMigrations()).filter((m) => !m.executedAt).length
+    },
+  }
+}
+```
+
+- 조직 데이터를 담는 테이블은 `org_id uuid NOT NULL`을 갖고, 만든 직후 `core.enable_tenant_rls('public.<테이블>')`을 부릅니다. RLS와 정책 `tenant_isolation`을 켜고, `roles` 모드면 `app_user`·`app_system`에 권한을 줍니다.
+- 서비스 마이그레이션은 `core` 스키마를 고치지 않습니다. drizzle-kit 같은 비교형 도구는 `public`만 관리하도록 설정하세요(ADR-0005 「Postgres 스키마 분리」).
+- 서비스 훅은 잠금 연결과 다른 풀 연결을 하나 더 씁니다. `DATABASE_POOL_MAX`가 2 이상이어야 합니다(기본 `10`).
+- 서비스 객체의 소유자는 로그인 사용자입니다. core 파일만 `roles` 모드에서 `app_owner`로 실행됩니다(ADR-0008 「DB 모드」).
+
+### 실행 시점
+
+기본은 배포의 **별도 단계**입니다. 앱보다 먼저 `<서비스> migrate`를 한 번 실행합니다(Compose의 `migrate` 서비스, Helm의 설치·업그레이드 전 Job). 컨테이너 하나로 띄우는 단순 셀프호스트만 `MIGRATE_ON_START=true`로 시작할 때 실행합니다. 미적용 마이그레이션이 있으면 앱은 시작을 거부하고 실행할 명령을 알려 줍니다(ADR-0005 「실행 방식」).
+
+## CLI와 종료 처리
+
+`src/cli.ts`는 이미지의 진입점입니다. 배포 템플릿이 가정하는 명령 `serve`(기본), `migrate`, `migrate status`, `config check`를 냅니다(`templates/README.md` 「이미지가 지켜야 할 약속」).
+
+```ts
+import { checkConfig, ConfigError, formatConfigCheck } from '@sillplate/config'
+import {
+  assertMigrationsApplied,
+  coreDbSource,
+  createDb,
+  getDbMode,
+  getMigrationStatus,
+  MigrationError,
+  MigrationPendingError,
+  runMigrations,
+} from '@sillplate/db'
+import type { DbHandle, ServiceMigrator } from '@sillplate/db'
+import { createLogger } from '@sillplate/telemetry'
+import { coreFragments, readConfig, schema, serviceConfig } from './config.ts'
+import type { AppConfig } from './config.ts'
+// --import로 이미 실행된 모듈과 같은 인스턴스다. 종료할 때 shutdown()을 부르려고 가져온다.
+import { telemetry } from './instrument.ts'
+import { serviceMigrator } from './migrations.ts'
+import { buildServer } from './server.ts'
+
+const NAME = 'notes'
+const SOURCES = [coreDbSource]
+const COMMANDS = ['serve', 'migrate', 'migrate status', 'config check']
+
+async function run(command: string): Promise<number> {
+  if (!COMMANDS.includes(command)) {
+    console.error(`사용법: ${NAME} [${COMMANDS.join(' | ')}]`)
+    return 2
+  }
+  if (command === 'config check') {
+    const { text, exitCode } = formatConfigCheck(checkConfig({ core: coreFragments, service: serviceConfig }), schema)
+    ;(exitCode === 0 ? process.stdout : process.stderr).write(text)
+    return exitCode
+  }
+  const config = readConfig(process.env, (message) => console.warn(`경고: ${message}`))
+  const handle = createDb(config)
+  const service = serviceMigrator(handle.db)
+  try {
+    if (command === 'migrate') {
+      await runMigrations({ pool: handle.pool, sources: SOURCES, service, log: console.log })
+      return 0
+    }
+    if (command === 'migrate status') {
+      const status = await getMigrationStatus({ pool: handle.pool, sources: SOURCES, service })
+      console.log(`DB 모드: ${(await getDbMode(handle.pool)) ?? '정해지지 않음(마이그레이션 전)'}`)
+      console.log(`core 남은 파일: ${status.pending.length}건, 서비스 남은 마이그레이션: ${status.servicePending}건`)
+      return 0
+    }
+    return await serve(config, handle, service)
+  } finally {
+    await handle.close()
+  }
+}
+
+async function serve(config: AppConfig, handle: DbHandle, service: ServiceMigrator): Promise<number> {
+  const logger = createLogger({ level: config.LOG_LEVEL, format: config.LOG_FORMAT, name: NAME })
+  // 시작(마이그레이션 포함) 중에 온 종료 신호도 받아 둔다.
+  const stopped = waitForSignal()
+  if (config.MIGRATE_ON_START) {
+    await runMigrations({ pool: handle.pool, sources: SOURCES, service, log: (line) => logger.info(line) })
+  } else {
+    await assertMigrationsApplied({ pool: handle.pool, sources: SOURCES, service, command: `${NAME} migrate` })
+  }
+  const app = await buildServer({ config, pool: handle.pool, logger })
+  try {
+    await app.listen({ host: config.HOST, port: config.PORT })
+    logger.info({ signal: await stopped }, '종료 신호를 받아 서버를 닫습니다')
+  } finally {
+    await app.close()
+  }
+  return 0
+}
+
+/** 첫 SIGTERM·SIGINT에서 둘 다 떼어, 두 번째 신호는 기본 동작(즉시 종료)으로 가게 한다. */
+function waitForSignal(): Promise<NodeJS.Signals> {
+  return new Promise((resolve) => {
+    const onSignal = (signal: NodeJS.Signals) => {
+      process.off('SIGTERM', onSignal)
+      process.off('SIGINT', onSignal)
+      resolve(signal)
+    }
+    process.on('SIGTERM', onSignal)
+    process.on('SIGINT', onSignal)
+  })
+}
+
+let code: number
+try {
+  code = await run(process.argv.slice(2).join(' ') || 'serve')
+} catch (e) {
+  // 이 세 오류는 시크릿 원문 없이 고칠 방법을 담는다.
+  const known = e instanceof ConfigError || e instanceof MigrationError || e instanceof MigrationPendingError
+  console.error(known ? e.message : `오류: ${e instanceof Error ? e.message : String(e)}`)
+  code = 1
+}
+await telemetry.shutdown()
+process.exitCode = code
+```
+
+종료 코드는 성공 `0`, 설정·마이그레이션 오류 `1`, 알 수 없는 명령 `2`입니다. 종료 순서는 HTTP 서버 → DB 풀 → 텔레메트리입니다. `createDb().close()`는 모든 연결의 소켓이 닫힐 때까지 최대 2초 기다립니다. 컨테이너의 종료 유예 시간(Compose `stop_grace_period` 등)은 이보다 넉넉하게 두세요(ADR-0008 「패키지 구성」).
+
+## 빌드하고 실행하기
+
+빌드하세요.
+
+```bash
+pnpm build
+```
+
+로컬 PostgreSQL을 띄우세요. 호스트 포트 `55432`는 예시입니다. 비어 있는 포트를 고르세요.
+
+```bash
+docker run -d --name notes-pg -e POSTGRES_PASSWORD=notes -e POSTGRES_DB=notes -p 55432:5432 postgres:16
+```
+
+필수 설정을 환경 변수로 주세요.
+
+```bash
+export PUBLIC_URL=http://localhost:3000
+export DATABASE_URL=postgres://postgres:notes@localhost:55432/notes
+export SECRET_ENCRYPTION_KEYS="k1:$(openssl rand -base64 32)"
+```
+
+설정을 확인하세요. 첫 줄이 `설정 정상`이고 `DATABASE_URL`과 `SECRET_ENCRYPTION_KEYS`는 `****`로 가려집니다.
+
+```bash
+pnpm start config check
+```
+
+마이그레이션을 적용하세요.
+
+```bash
+pnpm start migrate
+```
+
+```text
+DB 모드: roles
+적용: @sillplate/db 0001_core_foundation.sql
+서비스 마이그레이션 실행: notes
+```
+
+`postgres` 슈퍼유저로 접속했으므로 DB 모드가 `roles`입니다. 역할을 만들 수 없는 사용자로 접속하면 `single`이 됩니다.
+
+서버를 띄우고 다른 터미널에서 상태를 확인하세요.
+
+```bash
+pnpm start
+```
+
+```bash
+curl http://localhost:3000/ready
+```
+
+```json
+{"status":"ready","checks":{"db":"ok","migrations":"ok"}}
+```
+
+`/health`는 `{"status":"ok"}`, `/api/config`는 `public`으로 선언한 값(`deploymentMode`, `publicUrl`, `greeting`)을 냅니다. 서버는 Ctrl+C(SIGINT)로 닫힙니다.
+
+끝나면 컨테이너를 지우세요.
+
+```bash
+docker rm -f notes-pg
+```
+
+## `.env.example` 생성
+
+`.env.example`과 설정 문서는 스키마에서 생성하고, CI에서 저장소의 파일과 다르면 실패시킵니다(ADR-0004 「문서와 예시 파일 자동 생성」). `scripts/gen-env.ts`를 만드세요.
+
+```ts
+import { writeFileSync } from 'node:fs'
+import { renderConfigDocs, renderEnvExample } from '@sillplate/config'
+import { schema, serviceConfig } from '../src/config.ts'
+
+writeFileSync(new URL('../.env.example', import.meta.url), renderEnvExample(schema))
+writeFileSync(new URL('../docs/configuration.md', import.meta.url), renderConfigDocs(serviceConfig, 'notes 설정'))
+```
+
+`docs/` 디렉터리를 만든 뒤 생성하세요.
+
+```bash
+mkdir -p docs && pnpm gen
+```
+
+서비스 설정 문서에는 서비스 고유 변수만 싣고, core 공통 변수는 [core 공통 설정](configuration.md)을 링크하세요(ADR-0004 「문서와 예시 파일 자동 생성」). CI에서는 `pnpm gen` 뒤 `git diff --exit-code`로 차이를 검사합니다.
+
+## 테스트
+
+`@sillplate/testing`의 `startPostgres`가 Testcontainers로 PostgreSQL 16 컨테이너를 띄웁니다. 테스트 파일마다 한 번 띄우고, 테스트끼리 DB를 나눠야 하면 `createTestDatabase`로 임의 이름 DB를 만듭니다. Testcontainers 접속 사용자는 슈퍼유저라 DB 모드는 `roles`입니다.
+
+`test/server.test.ts`를 만드세요. core 라우트와 함께, 다른 조직의 행이 보이지 않는지(ADR-0002 「테스트」) 확인합니다.
+
+```ts
+import { randomBytes, randomUUID } from 'node:crypto'
+import { coreDbSource, createDb, getDbMode, runMigrations, withTenant } from '@sillplate/db'
+import type { DbHandle } from '@sillplate/db'
+import { createLogger } from '@sillplate/telemetry'
+import { createTestDatabase, startPostgres } from '@sillplate/testing'
+import type { FastifyInstance } from 'fastify'
+import { sql } from 'kysely'
+import { afterAll, beforeAll, expect, it } from 'vitest'
+import { readConfig } from '../src/config.ts'
+import { serviceMigrator } from '../src/migrations.ts'
+import { buildServer } from '../src/server.ts'
+
+let server: Awaited<ReturnType<typeof startPostgres>>
+let handle: DbHandle
+let app: FastifyInstance
+
+beforeAll(async () => {
+  server = await startPostgres()
+  const config = readConfig({
+    PUBLIC_URL: 'https://notes.example.test',
+    DATABASE_URL: await createTestDatabase(server.url),
+    SECRET_ENCRYPTION_KEYS: `k1:${randomBytes(32).toString('base64')}`,
+    LOG_LEVEL: 'warn',
+  })
+  handle = createDb(config)
+  await runMigrations({ pool: handle.pool, sources: [coreDbSource], service: serviceMigrator(handle.db) })
+  const logger = createLogger({ level: config.LOG_LEVEL, format: 'json', name: 'notes' })
+  app = await buildServer({ config, pool: handle.pool, logger })
+  await app.ready()
+}, 180_000)
+
+afterAll(async () => {
+  await app?.close()
+  await handle?.close()
+  await server?.stop()
+})
+
+it('GET /ready is 200 after migrations', async () => {
+  const res = await app.inject({ method: 'GET', url: '/ready' })
+  expect(res.statusCode).toBe(200)
+  expect(res.json()).toEqual({ status: 'ready', checks: { db: 'ok', migrations: 'ok' } })
+})
+
+it('GET /api/config exposes only public values', async () => {
+  const res = await app.inject({ method: 'GET', url: '/api/config' })
+  expect(res.json()).toEqual({ deploymentMode: 'selfhost', publicUrl: 'https://notes.example.test', greeting: 'hello' })
+})
+
+it('withTenant hides rows of another organization', async () => {
+  const mode = await getDbMode(handle.pool)
+  if (mode === null) throw new Error('마이그레이션이 DB 모드를 정하지 않았습니다.')
+  const [orgA, orgB] = [randomUUID(), randomUUID()]
+  const insert = sql`INSERT INTO note (id, org_id, body) VALUES (${randomUUID()}, ${orgA}, 'a')`
+  await withTenant(handle.db, orgA, (trx) => insert.execute(trx), mode)
+  const count = async (orgId: string) => {
+    const res = await withTenant(handle.db, orgId, (trx) => sql<{ n: number }>`SELECT count(*)::int AS n FROM note`.execute(trx), mode)
+    return res.rows[0]?.n
+  }
+  expect(await count(orgA)).toBe(1)
+  expect(await count(orgB)).toBe(0)
+})
+```
+
+테스트를 돌리세요. 출력에서 실행된 파일과 테스트 개수를 확인하세요. 0개 실행은 통과가 아닙니다.
+
+```bash
+pnpm test
+```
+
+> [!WARNING]
+> colima처럼 `/var/run/docker.sock`이 없는 Docker 환경에서는 Testcontainers가 Docker를 찾지 못합니다. `DOCKER_HOST`를 그 환경의 소켓으로 주고 `TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/var/run/docker.sock`을 함께 주세요. colima 예:
+>
+> ```bash
+> DOCKER_HOST=unix://$HOME/.colima/default/docker.sock TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/var/run/docker.sock pnpm test
+> ```
+
+## 컨테이너 이미지
+
+배포 템플릿은 이미지가 `templates/README.md` 「이미지가 지켜야 할 약속」을 지킨다고 가정합니다. 위 CLI는 그 명령을 내고, 아래 `Dockerfile`은 진입점·포트·실행 사용자를 맞춥니다. pnpm 판은 로컬 `pnpm --version`과 같게 두세요.
+
+```dockerfile
+FROM node:24-slim AS build
+RUN npm install -g pnpm@10.33.0
+WORKDIR /app
+COPY package.json pnpm-lock.yaml ./
+RUN pnpm install --frozen-lockfile
+COPY tsconfig.json ./
+COPY src ./src
+RUN pnpm build
+RUN pnpm prune --prod
+
+FROM node:24-slim
+ENV NODE_ENV=production
+WORKDIR /app
+# 파일은 root 소유로 두고 node 사용자로 실행해 앱이 자기 코드를 고칠 수 없게 한다.
+COPY --from=build /app/package.json ./
+COPY --from=build /app/node_modules ./node_modules
+COPY --from=build /app/dist ./dist
+USER node
+EXPOSE 3000
+# 모든 명령(serve, migrate, config check)이 텔레메트리 훅을 먼저 건다.
+ENTRYPOINT ["node", "--import", "./dist/instrument.js", "./dist/cli.js"]
+CMD ["serve"]
+```
+
+`.dockerignore`에 `node_modules`와 `dist`를 넣어 로컬 설치본이 빌드 컨텍스트에 섞이지 않게 하세요.
+
+```text
+node_modules
+dist
+```
+
+이미지를 빌드하세요.
+
+```bash
+docker build -t notes:local .
+```
+
+## 배포 템플릿
+
+sillplate 저장소의 `templates/service/`를 서비스 저장소에 복사합니다. 각 템플릿의 쓰임과 둘 자리는 `templates/README.md`에 있습니다.
+
+| 템플릿 | 복사할 때 | 고칠 것 |
+| --- | --- | --- |
+| `service/compose/compose.yaml` → `deploy/compose/` | 셀프호스트 사용자에게 Compose를 줄 때 | 대개 그대로 씁니다. 이미지는 `SERVICE_IMAGE`, 호스트 포트는 `SERVICE_HOST_PORT`로 받습니다 |
+| `service/helm/` → `deploy/helm/` | Kubernetes로 배포할 때 | `values.yaml`의 `image.repository`, `env`, `secrets.existingSecret`. `Chart.yaml`의 이름과 `appVersion` |
+| `service/ci/ci.yml` → `.github/workflows/ci.yml` | 저장소를 만들 때 | `image` 잡의 `file`(Dockerfile 위치). 템플릿은 `pnpm lint`·`pnpm fmt:check`·`pnpm typecheck`·`pnpm test` 스크립트와 `mise.toml`을 가정합니다 |
+
+Compose 템플릿은 같은 폴더의 `.env`를 앱에 넣습니다. `.env.example`을 복사해 `PUBLIC_URL`과 `SECRET_ENCRYPTION_KEYS`를 채우세요. `DATABASE_URL`은 템플릿이 `postgres` 서비스 주소로 덮어씁니다.
+
+```bash
+cp .env.example deploy/compose/.env
+```
+
+```bash
+cd deploy/compose
+SERVICE_IMAGE=notes:local POSTGRES_PASSWORD=<비밀번호> docker compose up -d --wait
+```
+
+`migrate`가 한 번 돌고 끝난 뒤 `app`이 뜹니다. `curl http://localhost:3000/ready`로 확인하세요. 끝나면 같은 디렉터리에서 볼륨까지 지우세요.
+
+```bash
+SERVICE_IMAGE=notes:local POSTGRES_PASSWORD=<비밀번호> docker compose down -v
+```
+
+> [!WARNING]
+> Compose 템플릿은 `migrate`와 `app`이 모두 postgres 슈퍼유저로 접속합니다. 슈퍼유저 로그인은 `withTenant` 밖에서 RLS를 우회합니다. 운영 전에 `templates/README.md` 「DB 로그인 주의」를 읽으세요.
+
+## 서비스가 지켜야 할 설계 규칙
+
+아래는 ADR이 서비스에 요구하는 것의 요약입니다. 요약과 ADR이 다르면 ADR이 우선합니다. 「0.1.0 제공」은 지금 배포된 패키지에 있는 것입니다.
+
+| ADR | 서비스가 할 일 | 0.1.0 제공 |
+| --- | --- | --- |
+| [ADR-0002 테넌트·권한](../adr/0002-tenant-and-permission-model.md) | 테넌트는 조직이고 앱 DB 안에서는 `org_id`로 식별합니다. 테넌트 테이블은 `org_id uuid NOT NULL`을 갖고 인덱스·고유 제약을 `org_id`로 시작합니다. 테넌트 데이터는 `withTenant`로만 접근합니다. 서비스 권한은 `resource:action` 이름으로 서비스가 정의합니다 | `withTenant`, `withSystem`, `core.enable_tenant_rls()` |
+| [ADR-0003 이벤트·감사 로그](../adr/0003-events-and-audit-log.md) | 이벤트 이름은 `<resource>.<과거형 동사>`입니다. 감사 로그는 상태 변경과 같은 트랜잭션에서 남깁니다. 로그에 비밀번호·토큰·고객 데이터 본문을 남기지 않습니다 | `createLogger`의 인증 헤더·쿠키·`password`·`secret` 마스킹 |
+| [ADR-0004 설정](../adr/0004-configuration.md) | 서비스 변수는 `<서비스>_` 접두어를 씁니다. 앱 코드는 `process.env`를 읽지 않습니다. 시크릿은 `secret: true`로 선언합니다. `.env.example`을 스키마에서 생성합니다. 프론트엔드는 빌드 시점 값 대신 `GET /api/config`를 씁니다 | `loadConfig`, `checkConfig`, `formatConfigCheck`, `_FILE`, `aliases`, 생성 함수, `createSecretBox` |
+| [ADR-0005 마이그레이션](../adr/0005-db-migrations.md) | core 마이그레이션 뒤에 서비스 마이그레이션을 돌립니다. 서비스 도구는 `public`만 관리하고 `core`를 고치지 않습니다. 앞으로만 진행하고, 릴리스 N의 스키마는 N-1 코드와 호환되게 두 단계로 바꿉니다 | `runMigrations`(서비스 훅), `getMigrationStatus`, `assertMigrationsApplied` |
+| [ADR-0006 API·오류](../adr/0006-api-and-errors.md) | 공개 API는 `/api/v1/...`, `camelCase` 필드, RFC 9457 오류와 고정 `code`를 씁니다. 다른 조직의 리소스는 404로 답합니다. 예약 경로와 겹치는 라우트를 만들지 않습니다 | `registerCore`, `HttpProblem`, `problems`, 요청 ID 처리 |
+| [ADR-0007 인증](../adr/0007-authentication-methods.md) | 서비스가 환경 변수 관리자 토큰 같은 자체 로그인을 만들지 않습니다. 인증은 core `auth`를 씁니다 | 없음(아래 「아직 core가 제공하지 않는 것」) |
+
+`config check`·`migrate`·`migrate status`를 CLI로 내는 것은 ADR-0004 「검증」과 ADR-0005 「실행 방식」의 요구이고, 위 CLI가 그 구현입니다.
+
+## 버전 업그레이드
+
+`@sillplate/*`는 아직 0.x입니다(ADR-0001 「결정」의 릴리스 행). SemVer에서 0.x는 공개 API가 안정되지 않은 단계라, minor가 오를 때 깨지는 변경이 들어갈 수 있습니다. `pnpm add`가 남기는 `^0.1.0`은 `0.1.x` 안에서만 올라가므로 minor 업그레이드는 직접 고릅니다.
+
+업그레이드할 때는 다음 순서를 따르세요.
+
+1. 패키지마다 `CHANGELOG.md`를 읽으세요. GitHub 저장소의 `packages/<패키지>/CHANGELOG.md`에 있습니다.
+2. `@sillplate/*`를 모두 같은 버전으로 올리세요.
+
+   ```bash
+   pnpm up "@sillplate/*@<버전>"
+   ```
+
+3. 타입 검사와 테스트를 돌리세요.
+4. `<서비스> migrate status`로 새 core 마이그레이션이 있는지 보세요. 있으면 배포 때 `migrate` 단계가 먼저 돌아야 앱이 시작합니다.
+
+## 아직 core가 제공하지 않는 것
+
+ADR에는 정해져 있지만 0.1.0 패키지에는 아직 없는 것입니다. 이것들을 서비스가 먼저 만들면 나중에 core와 갈라집니다.
+
+- 인증(`auth`): Better Auth 연결, 사용자명·비밀번호·TOTP·패스키, 최초 관리자 생성, `admin` CLI(ADR-0007).
+- 조직·멤버 테이블: `core.organization` 등이 아직 없습니다. 그래서 서비스 테이블이 `REFERENCES core.organization(id)`로 외래 키를 걸 수 없습니다.
+- 권한 확인 `authorize()`와 entitlements `allows()`(ADR-0002).
+- 감사 로그 `record()`, 도메인 이벤트·아웃박스, 고객 웹훅(ADR-0003).
+- 작업 큐(pg-boss), 오브젝트 스토리지 도우미, `registerTenantData`(ADR-0002 「DB 밖의 데이터와 core 공통 요구 사항」).
+- 커서 페이지네이션, 멱등 키, ETag, 요청 한도 미들웨어, OpenAPI 생성(ADR-0006).
+- 비밀값 재암호화 명령. `needsRotation` 판별까지만 있습니다(ADR-0008 「DB 비밀값 암호문 형식」).
+- `process.env` 직접 읽기와 `app.system` 설정을 막는 린트 규칙.
+- 서비스의 조직 리소스 경로: `/api/v1/orgs` 아래는 core 예약 경로라 `registerCore`가 서비스 라우트를 거부합니다.
+- 앱 전용 DB 로그인 분리: 템플릿은 슈퍼유저 로그인을 씁니다(`templates/README.md` 「DB 로그인 주의」).
+
+## 다음에 읽을 문서
+
+- [core 공통 설정](configuration.md)
+- [전체 가이드](saas-guidelines.md)
+- [ADR 목록](../adr/)
