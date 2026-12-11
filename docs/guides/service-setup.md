@@ -2,7 +2,7 @@
 
 npm에 배포된 `@sillplate/*` 패키지로 새 SaaS 서비스 저장소를 처음부터 세우는 순서를 설명합니다. 빈 디렉터리에서 시작해 설정 검증, 텔레메트리, DB 마이그레이션, HTTP 서버, 테스트, 컨테이너 이미지까지 이어 붙입니다.
 
-대상 독자는 sillplate를 처음 도입하는 서비스 개발자입니다. 코드 조각은 기준 앱(`examples/reference-app/`)을 줄인 것이고, 예시 서비스 이름은 `notes`입니다.
+대상 독자는 sillplate를 처음 도입하는 서비스 개발자입니다. 코드 조각은 기준 앱(`examples/reference-app/`)을 줄이고, 기준 앱에 없는 서비스 마이그레이션 훅을 더한 것입니다. 예시 서비스 이름은 `notes`입니다.
 
 > [!NOTE]
 > 이 문서의 설계 규칙 요약과 `docs/adr/`의 ADR이 다르면 ADR이 우선합니다.
@@ -234,10 +234,10 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
 }
 ```
 
-- `registerCore`는 서비스 라우트보다 먼저 부릅니다. 그 뒤에 등록하는 라우트가 예약 경로와 겹치면 등록할 때 오류가 납니다.
+- (Fastify) `registerCore`는 서비스 라우트보다 먼저 부릅니다. 그 뒤에 등록하는 라우트가 예약 경로와 겹치면 등록할 때 오류가 납니다.
 - 오류 응답은 RFC 9457 형식(`application/problem+json`)으로 바뀝니다. 서비스 라우트에서는 `@sillplate/http`의 `problems.notFound()` 같은 도우미나 `HttpProblem`을 던지세요. Zod 검증 오류는 `400 validation_failed`가 됩니다.
 - `dbReadiness`는 DB 연결과 **core** 마이그레이션 적용 여부만 봅니다. 서비스 마이그레이션까지 `/ready`에 넣으려면 `{ name, check }` 모양의 검사를 `readiness` 배열에 더하세요.
-- Hono를 쓰면 `@sillplate/http/hono`의 어댑터를 씁니다.
+- Hono는 `@sillplate/http/hono`의 `mountCore(app, …)`로 core 라우트를 붙입니다. Hono는 등록할 때 검사하지 않으므로, 서비스 라우트를 모두 붙인 뒤 `checkRoutes(app)`를 불러 예약 경로 충돌을 검사하세요.
 
 ## 서비스 마이그레이션
 
@@ -246,7 +246,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
 | | core | 서비스 |
 | --- | --- | --- |
 | 파일 | `@sillplate/db` 패키지 안의 SQL(`migrations/`) | 서비스 저장소. 서비스가 고른 도구 |
-| 기록 | `core.schema_migrations` | 서비스 도구의 기록 테이블(Kysely는 `public.kysely_migration`) |
+| 기록 | `core.schema_migrations` | 서비스 도구의 기록 테이블(Kysely는 `public.kysely_migration`과 `public.kysely_migration_lock`) |
 | 실행 순서 | 먼저 | core 다음 |
 | 스키마 | `core` | `public`만 |
 
@@ -273,7 +273,7 @@ const migrations: Record<string, Migration> = {
 }
 
 export function serviceMigrator(db: Kysely<unknown>): ServiceMigrator {
-  const migrator = new Migrator({ db, provider: { getMigrations: async () => migrations } })
+  const migrator = new Migrator({ db, provider: { getMigrations: async () => migrations }, migrationTableSchema: 'public' })
   return {
     name: 'notes',
     async migrate() {
@@ -287,6 +287,7 @@ export function serviceMigrator(db: Kysely<unknown>): ServiceMigrator {
 }
 ```
 
+- `migrationTableSchema`는 처음 정한 값을 바꾸지 마세요(ADR-0005 「Postgres 스키마 분리」). 빼면 Kysely는 기록 테이블을 접속 사용자의 `search_path` 첫 스키마에 만듭니다.
 - 조직 데이터를 담는 테이블은 `org_id uuid NOT NULL`을 갖고, 만든 직후 `core.enable_tenant_rls('public.<테이블>')`을 부릅니다. RLS와 정책 `tenant_isolation`을 켜고, `roles` 모드면 `app_user`·`app_system`에 권한을 줍니다.
 - 서비스 마이그레이션은 `core` 스키마를 고치지 않습니다. drizzle-kit 같은 비교형 도구는 `public`만 관리하도록 설정하세요(ADR-0005 「Postgres 스키마 분리」).
 - 서비스 훅은 잠금 연결과 다른 풀 연결을 하나 더 씁니다. `DATABASE_POOL_MAX`가 2 이상이어야 합니다(기본 `10`).
@@ -298,7 +299,7 @@ export function serviceMigrator(db: Kysely<unknown>): ServiceMigrator {
 
 ## CLI와 종료 처리
 
-`src/cli.ts`는 이미지의 진입점입니다. 배포 템플릿이 가정하는 명령 `serve`(기본), `migrate`, `migrate status`, `config check`를 냅니다(`templates/README.md` 「이미지가 지켜야 할 약속」).
+`src/cli.ts`는 이미지의 진입점입니다. 배포 템플릿이 가정하는 명령 `serve`(기본), `migrate`, `migrate status`, `config check`를 냅니다([templates/README.md](../../templates/README.md) 「이미지가 지켜야 할 약속」).
 
 ```ts
 import { checkConfig, ConfigError, formatConfigCheck } from '@sillplate/config'
@@ -346,6 +347,7 @@ async function run(command: string): Promise<number> {
     if (command === 'migrate status') {
       const status = await getMigrationStatus({ pool: handle.pool, sources: SOURCES, service })
       console.log(`DB 모드: ${(await getDbMode(handle.pool)) ?? '정해지지 않음(마이그레이션 전)'}`)
+      console.log(`core 적용: ${status.applied.length}건`)
       console.log(`core 남은 파일: ${status.pending.length}건, 서비스 남은 마이그레이션: ${status.servicePending}건`)
       return 0
     }
@@ -364,6 +366,9 @@ async function serve(config: AppConfig, handle: DbHandle, service: ServiceMigrat
   } else {
     await assertMigrationsApplied({ pool: handle.pool, sources: SOURCES, service, command: `${NAME} migrate` })
   }
+  // 어느 DB 모드인지 시작 로그에 남긴다(ADR-0005 「RLS와 DB 역할」).
+  const mode = await getDbMode(handle.pool)
+  logger.info({ dbMode: mode }, `DB 모드: ${mode}`)
   const app = await buildServer({ config, pool: handle.pool, logger })
   try {
     await app.listen({ host: config.HOST, port: config.PORT })
@@ -614,13 +619,21 @@ docker build -t notes:local .
 
 ## 배포 템플릿
 
-sillplate 저장소의 `templates/service/`를 서비스 저장소에 복사합니다. 각 템플릿의 쓰임과 둘 자리는 `templates/README.md`에 있습니다.
+sillplate 저장소의 `templates/service/`를 서비스 저장소에 복사합니다. 각 템플릿의 쓰임과 둘 자리는 [templates/README.md](../../templates/README.md)에 있습니다.
 
 | 템플릿 | 복사할 때 | 고칠 것 |
 | --- | --- | --- |
 | `service/compose/compose.yaml` → `deploy/compose/` | 셀프호스트 사용자에게 Compose를 줄 때 | 대개 그대로 씁니다. 이미지는 `SERVICE_IMAGE`, 호스트 포트는 `SERVICE_HOST_PORT`로 받습니다 |
 | `service/helm/` → `deploy/helm/` | Kubernetes로 배포할 때 | `values.yaml`의 `image.repository`, `env`, `secrets.existingSecret`. `Chart.yaml`의 이름과 `appVersion` |
 | `service/ci/ci.yml` → `.github/workflows/ci.yml` | 저장소를 만들 때 | `image` 잡의 `file`(Dockerfile 위치). 템플릿은 `pnpm lint`·`pnpm fmt:check`·`pnpm typecheck`·`pnpm test` 스크립트와 `mise.toml`을 가정합니다 |
+
+이 가이드의 `package.json`에는 `lint`·`fmt:check` 스크립트가 없습니다. 린터·포매터를 더하거나 CI의 `lint` 잡을 지우세요. CI의 `jdx/mise-action`이 Node.js와 pnpm을 설치하도록 저장소 루트에 `mise.toml`을 만들어 Node.js 24와 `Dockerfile`의 pnpm 판을 고정하세요.
+
+```toml
+[tools]
+node = "24"
+"npm:pnpm" = "10.33.0"
+```
 
 Compose 템플릿은 같은 폴더의 `.env`를 앱에 넣습니다. `.env.example`을 복사해 `PUBLIC_URL`과 `SECRET_ENCRYPTION_KEYS`를 채우세요. `DATABASE_URL`은 템플릿이 `postgres` 서비스 주소로 덮어씁니다.
 
@@ -640,7 +653,7 @@ SERVICE_IMAGE=notes:local POSTGRES_PASSWORD=<비밀번호> docker compose down -
 ```
 
 > [!WARNING]
-> Compose 템플릿은 `migrate`와 `app`이 모두 postgres 슈퍼유저로 접속합니다. 슈퍼유저 로그인은 `withTenant` 밖에서 RLS를 우회합니다. 운영 전에 `templates/README.md` 「DB 로그인 주의」를 읽으세요.
+> Compose 템플릿의 DB 로그인을 운영에 그대로 쓰면 앱이 RLS를 우회합니다. 운영 전에 [templates/README.md](../../templates/README.md) 「DB 로그인 주의」를 읽으세요.
 
 ## 서비스가 지켜야 할 설계 규칙
 
@@ -655,7 +668,7 @@ SERVICE_IMAGE=notes:local POSTGRES_PASSWORD=<비밀번호> docker compose down -
 | [ADR-0006 API·오류](../adr/0006-api-and-errors.md) | 공개 API는 `/api/v1/...`, `camelCase` 필드, RFC 9457 오류와 고정 `code`를 씁니다. 다른 조직의 리소스는 404로 답합니다. 예약 경로와 겹치는 라우트를 만들지 않습니다 | `registerCore`, `HttpProblem`, `problems`, 요청 ID 처리 |
 | [ADR-0007 인증](../adr/0007-authentication-methods.md) | 서비스가 환경 변수 관리자 토큰 같은 자체 로그인을 만들지 않습니다. 인증은 core `auth`를 씁니다 | 없음(아래 「아직 core가 제공하지 않는 것」) |
 
-`config check`·`migrate`·`migrate status`를 CLI로 내는 것은 ADR-0004 「검증」과 ADR-0005 「실행 방식」의 요구이고, 위 CLI가 그 구현입니다.
+`config check`·`migrate`·`migrate status`를 CLI로 내는 것은 ADR-0004 「검증」과 ADR-0005 「실행 방식」의 요구이고, 위 CLI는 그 명령을 냅니다. DB 모드는 `serve` 시작 로그와 `migrate status`에 나옵니다. ADR-0005 「RLS와 DB 역할」은 `config check`에도 모드를 표시하라고 합니다. 위 CLI의 `config check`는 DB에 접속하지 않으므로, 모드까지 보이려면 기준 앱 `examples/reference-app/src/cli.ts`의 `probeDbMode`처럼 짧은 연결로 `getDbMode`를 부르세요.
 
 ## 버전 업그레이드
 
