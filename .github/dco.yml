@@ -1,4 +1,4 @@
 # DCO 앱(https://github.com/dcoapp/app) 설정. 앱 설치는 저장소 관리자가 따로 한다.
 require:
-  # 저장소 멤버의 커밋도 Signed-off-by를 요구한다(기본값은 멤버 면제).
-  members: true
+  # 저장소 멤버의 커밋은 서명을 요구하지 않는다. 외부 기여자의 커밋만 Signed-off-by를 요구한다(ADR-0008 「결정 기록」 9).
+  members: false

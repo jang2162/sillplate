@@ -1,7 +1,7 @@
 # ADR-0008 0단계 구현 결정
 
-- 상태: **결정됨** (2026-12-08)
-- 날짜: 2026-12-08
+- 상태: **결정됨** (2026-12-08, 2026-12-11 DCO 검사 범위 개정)
+- 날짜: 2026-12-08 (개정 2026-12-11)
 - 관련: saas-guidelines 15.3(0단계), ADR-0001(기술 스택), ADR-0004(설정), ADR-0005(DB 마이그레이션), ADR-0006(API와 오류), ADR-0002(2.5 RLS)
 
 ## 1. 맥락
@@ -23,7 +23,7 @@
 
 - 어댑터를 별도 패키지로 나누지 않는다. Fastify와 Hono는 선택 peer 의존성으로 둔다.
 - 각 패키지 `exports`는 소스 조건 `@sillplate/source`(`./src/index.ts`)를 갖고, 배포용은 `default`(`./dist/index.js`)와 `types`로 둔다. `tsconfig.base.json`의 `customConditions`와 Vitest `resolve.conditions`가 같은 조건을 써서 빌드 없이 소스를 본다.
-- DCO는 DCO GitHub App이 PR의 모든 커밋을 검사한다(가이드 기준). 저장소에는 별도 DCO 워크플로를 두지 않는다.
+- DCO는 DCO GitHub App이 PR의 외부 기여자 커밋을 검사한다(가이드 기준). 저장소 멤버의 커밋은 검사하지 않는다(`.github/dco.yml`의 `members: false`). 1인 저장소라 멤버 서명이 보장하는 것이 없어서다. 외부 멤버가 생기면 다시 판단한다. 저장소에는 별도 DCO 워크플로를 두지 않는다.
 - DB 풀 종료(`createDb().close()`)는 소켓이 닫힐 때까지 최대 2초 기다리고, 넘으면 남은 소켓을 끊는다. reference-app의 compose `stop_grace_period`(10s) 안에서 서버 close와 텔레메트리 정리 몫을 남기기 위한 값이다.
 
 ### 2.2 설정 메타데이터 (ADR-0004 보강)
@@ -116,4 +116,4 @@
 | 6 | 동시 실행 | 어드바이저리 잠금 `7020251208` |
 | 7 | DB 모드 | `roles` / `single`, 마이그레이션 전 판정 후 고정, `app.system` 우회는 `single`에서만, 마이그레이션은 `SET ROLE app_owner` |
 | 8 | 요청 ID | 패턴 통과 시 그대로, 아니면 새 UUIDv7 |
-| 9 | DCO | DCO GitHub App이 검사 |
+| 9 | DCO | DCO GitHub App이 외부 기여자 커밋을 검사. 2026-12-11 개정: 저장소 멤버 커밋까지 검사하던 것에서 멤버를 면제하는 것으로 바꿨다 |

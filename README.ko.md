@@ -86,7 +86,7 @@ core 공통 환경 변수는 [core 공통 설정](docs/guides/configuration.md) 
 
 ## 기여하기
 
-이슈와 풀 리퀘스트를 환영합니다. 모든 커밋에 DCO 서명(`git commit -s`)이 필요합니다. 자세한 내용은 [CONTRIBUTING.md](CONTRIBUTING.md)를 보세요.
+이슈와 풀 리퀘스트를 환영합니다. 외부 기여의 모든 커밋에 DCO 서명(`git commit -s`)이 필요합니다. 자세한 내용은 [CONTRIBUTING.md](CONTRIBUTING.md)를 보세요.
 
 ## 라이선스
 

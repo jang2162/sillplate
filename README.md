@@ -85,7 +85,7 @@ The core environment variables are listed in a table in [Core configuration (Kor
 
 ## Contributing
 
-Issues and pull requests are welcome. Every commit needs a DCO sign-off (`git commit -s`). See [CONTRIBUTING.md](CONTRIBUTING.md) for details.
+Issues and pull requests are welcome. Every commit in an outside contribution needs a DCO sign-off (`git commit -s`). See [CONTRIBUTING.md](CONTRIBUTING.md) for details.
 
 ## License
 
