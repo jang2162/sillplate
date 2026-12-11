@@ -54,7 +54,7 @@
 - tarball은 `pnpm pack`이 만든다. `workspace:` 범위를 실제 버전으로 바꾸고, 패키지에 `LICENSE`가 없으면 워크스페이스 루트의 `LICENSE`를 넣는다. 그래서 패키지별 `LICENSE`를 두지 않는다.
 - 패키지마다 npm 화면에 보일 `README.md`를 둔다. 링크는 npm에서도 열리도록 GitHub 절대 주소로 쓴다.
 - 메타데이터: `description`, `keywords`, `homepage`, `bugs`, `repository`(`directory` 포함), `engines.node >=24`(ADR-0001 런타임).
-- 공개 `.d.ts`가 import하는 패키지가 자체 타입을 싣지 않으면, 그 `@types/*` 패키지를 `devDependencies`가 아니라 `dependencies`에 둔다(`@sillplate/db`의 `@types/pg`). devDependency면 소비자에게 설치되지 않아 `skipLibCheck: false`에서 TS7016이 난다. 다른 의존성이 같은 `@types/*`를 끌어와 npm이 최상위에 올려 주면 우연히 통과하므로, 확인은 그 패키지만 설치한 소비자로 한다.
+- 공개 `.d.ts`가 import하는 패키지가 자체 타입을 싣지 않으면, 그 `@types/*` 패키지를 `devDependencies`가 아니라 `dependencies`에 둔다(`@sillplate/db`·`@sillplate/testing`의 `@types/pg`). devDependency면 소비자에게 설치되지 않아 `skipLibCheck: false`에서 TS7016이 난다. 다른 의존성이 같은 `@types/*`를 끌어와 npm이 최상위에 올려 주면 우연히 통과하므로, 확인은 그 패키지만 설치한 소비자로 한다.
 - 소스 조건 `@sillplate/source`는 배포된 `exports`에 남는다. 그 대상 `./src/*.ts`는 tarball에 없다.
   - Node와 TypeScript는 소비자가 켠 조건만 본다. 소비자가 이 조건을 켜지 않으면 `types`와 `default`(`dist`)로 해석되어 문제가 없다.
   - 소비자가 `--conditions=@sillplate/source`나 `customConditions`에 이 이름을 넣으면 없는 파일로 해석되어 `ERR_MODULE_NOT_FOUND`가 난다. 이 조건은 이 저장소 안에서 빌드 없이 소스를 보려는 용도이므로 서비스 저장소에서 켜지 않는다.
