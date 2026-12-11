@@ -11,17 +11,17 @@ export type DbHandle = {
 
 export type DbOptions = {
   /**
-   * 풀에서 쉬고 있던 연결이 서버 쪽에서 끊겼을 때(DB 재시작, `pg_terminate_backend`, 네트워크 끊김) 그 오류를 받는다.
-   * 풀은 이 오류를 알리기 전에 끊긴 연결을 이미 버렸고 다음 쿼리는 새로 연결하므로, 할 일은 기록뿐이다.
-   * 기본은 `console.error`에 오류 코드와 메시지를 한 줄로 쓴다.
+   * 풀의 연결이 서버 쪽에서 끊겼을 때(DB 재시작, `pg_terminate_backend`, 네트워크 끊김) 그 오류를 받는다. 쉬고 있던 연결과
+   * 빌려 간 연결(트랜잭션, `pool.connect()`) 모두 해당하고, 연결 하나에 한 번만 부른다. 끊긴 연결은 풀이 버리고(빌려 간 것은
+   * 돌려받을 때) 다음 쿼리는 새로 연결하므로, 할 일은 기록뿐이다. 실행 중이던 쿼리의 실패는 이것과 별개로 호출자에게 간다.
+   * pg-pool이 붙이는 `client` 속성은 떼고 넘긴다. 기본은 `console.error`에 오류 코드와 메시지를 한 줄로 쓴다.
    */
   onError?: (err: Error) => void
 }
 
 export function createDb(cfg: { DATABASE_URL: string; DATABASE_POOL_MAX: number }, opts: DbOptions = {}): DbHandle {
   const pool = new pg.Pool({ connectionString: cfg.DATABASE_URL, max: cfg.DATABASE_POOL_MAX })
-  // 풀은 유휴 연결의 오류를 자기 'error' 이벤트로 다시 낸다. 리스너가 없으면 EventEmitter가 던져 프로세스가 죽는다.
-  pool.on('error', opts.onError ?? reportIdleError)
+  forwardConnectionErrors(pool, opts.onError ?? reportConnectionError)
   const db = new Kysely<unknown>({ dialect: new PostgresDialect({ pool }) })
   const closeConnections = trackConnections(pool)
   return {
@@ -37,9 +37,40 @@ export function createDb(cfg: { DATABASE_URL: string; DATABASE_POOL_MAX: number 
   }
 }
 
-/** pg-pool이 오류에 붙이는 `client`(연결 설정 전체)는 로그를 부풀리기만 하므로 코드와 메시지만 쓴다. */
-function reportIdleError(err: Error & { code?: string }): void {
-  console.error(`db pool: idle connection lost (${err.code ?? 'no code'}): ${err.message}`)
+function reportConnectionError(err: Error & { code?: string }): void {
+  console.error(`db pool: connection lost (${err.code ?? 'no code'}): ${err.message}`)
+}
+
+/**
+ * 연결이 끊긴 오류를 쉬는 동안과 빌려 간 동안 모두 받아 `report`로 넘긴다. 리스너가 없으면 EventEmitter가 던져 프로세스가 죽는다.
+ *
+ * pg-pool은 쉬는 클라이언트의 'error'만 풀의 'error'로 다시 내고, 빌려 줄 때 그 리스너를 뗀다(`pool.query()`만 자기 리스너를 단다).
+ * Kysely 트랜잭션처럼 `pool.connect()`로 빌려 간 동안의 'error'는 받을 곳이 없으므로 'acquire'~'release' 동안 직접 단다.
+ * 끊긴 클라이언트는 쿼리 오류 뒤 'end'에서 한 번 더 'error'를 내고, 그것이 돌려받은 뒤라 풀의 'error'로 올 수도 있어서
+ * 클라이언트마다 한 번만 넘긴다. 돌려받을 때 `_queryable`이 거짓이면 pg-pool이 그 클라이언트를 버린다.
+ * 오류에 pg-pool이 붙이는 `client`는 뗀다. 비밀번호는 비열거 속성이지만 소유 속성을 모두 도는 직렬화기는 그것까지 쓴다.
+ */
+function forwardConnectionErrors(pool: pg.Pool, report: (err: Error) => void): void {
+  const reported = new WeakSet<pg.PoolClient>()
+  const forward = (err: Error, client: pg.PoolClient) => {
+    if (reported.has(client)) return
+    reported.add(client)
+    delete (err as { client?: unknown }).client
+    report(err)
+  }
+  pool.on('error', forward)
+  const checkedOut = new WeakMap<pg.PoolClient, (err: Error) => void>()
+  pool.on('acquire', (client) => {
+    const listener = (err: Error) => forward(err, client)
+    checkedOut.set(client, listener)
+    client.on('error', listener)
+  })
+  pool.on('release', (_err, client) => {
+    const listener = checkedOut.get(client)
+    if (!listener) return
+    client.off('error', listener)
+    checkedOut.delete(client)
+  })
 }
 
 /**
