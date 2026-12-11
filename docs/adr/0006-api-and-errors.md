@@ -38,7 +38,8 @@
 - 위 경로는 **core 예약 경로**다. 서비스 라우트는 여기와 겹치면 안 된다. core가 시작할 때 충돌을 검사한다.
 - **서비스의 조직 리소스는 `/api/v1/orgs/{orgSlug}/{서비스 리소스}/...`에 둔다.** 예: `/api/v1/orgs/acme/notes`. `{orgSlug}` 아래에서 core가 예약하는 것은 core 리소스 이름뿐이고 나머지 이름은 서비스가 쓴다.
 - core 리소스 이름 목록의 정본은 `@sillplate/http`의 `RESERVED_ORG_RESOURCES`(`packages/http/src/reserved.ts`)다. 이름마다 근거 ADR·절이 그 자리에 있다. 목록에 이름을 더하면 그 이름을 쓰던 서비스 라우트가 시작할 때 거부되므로, 계획만 있는 core 기능의 이름까지 미리 넣는다. core의 하위 기능은 새 이름을 만들지 않고 기존 이름 아래에 둔다(청구서는 `billing/` 아래, SCIM 그룹은 `scim/` 아래).
-- 충돌 검사는 라우트 패턴의 `{orgSlug}` 자리에 무엇이 오든(파라미터 이름, 고정 slug) 리소스 이름 자리를 본다. 이름 자리가 파라미터나 와일드카드여서 core 이름과도 맞을 수 있는 패턴(`/api/v1/orgs/:orgSlug/:resource`, `/api/v1/orgs/:orgSlug/*`)과 `{orgSlug}` 자리의 와일드카드는 예약으로 본다. 서비스 리소스 이름 뒤의 와일드카드(`/api/v1/orgs/:orgSlug/notes/*`)는 서비스 것이다.
+- 충돌 검사는 라우트 패턴의 `{orgSlug}` 자리에 무엇이 오든(파라미터 이름, 고정 slug) 리소스 이름 자리를 본다. 대소문자와 연속한 `/`는 무시하고 비교한다(프레임워크가 그렇게 라우팅하도록 설정될 수 있다). 이름 자리가 파라미터나 와일드카드여서 core 이름과도 맞을 수 있는 패턴(`/api/v1/orgs/:orgSlug/:resource`, `/api/v1/orgs/:orgSlug/*`)과, `{orgSlug}` 자리의 와일드카드·정규식 제약(여러 세그먼트와 맞을 수 있다)은 예약으로 본다. 서비스 리소스 이름 뒤의 와일드카드(`/api/v1/orgs/:orgSlug/notes/*`)는 서비스 것이다.
+- 이 규칙의 대가: Hono 어댑터는 미들웨어 경로와 라우트를 구별하지 못해 조직 단위 미들웨어(`/api/v1/orgs/:orgSlug/*`)도 거부한다. 서비스는 조직 확인 미들웨어를 리소스마다 걸어야 하고, 빠뜨린 리소스는 조직 확인 없이 열린다. Fastify는 플러그인 prefix 안의 훅으로 조직 단위에 걸 수 있다.
 - 조직은 ID 대신 slug로 지정할 수 있다(ADR-0002 2.6). API 토큰은 토큰에 묶인 조직과 경로의 조직이 다르면 거부한다.
 - 경로의 리소스 이름은 복수형, 소문자, `-` 구분(`audit-events`, `api-keys`).
 - saas-guidelines 12.8의 결제 API 경로를 `/api/v1/orgs/{orgSlug}/billing/*`로 바꿨다.

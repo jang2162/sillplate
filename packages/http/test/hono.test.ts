@@ -119,6 +119,8 @@ describe('hono adapter', () => {
     '/api/v1/orgs/:orgSlug/webhooks',
     '/api/v1/orgs/:orgSlug/:resource',
     '/api/v1/orgs/:orgSlug/*',
+    // Hono 정규식은 /와도 맞아 /api/v1/orgs/acme/data/export 요청을 받는다.
+    '/api/v1/orgs/:s{.+}/export',
   ])('checkRoutes rejects a service route on core org path %s', (path) => {
     const other = new Hono()
     mountCore(other, coreOptions)

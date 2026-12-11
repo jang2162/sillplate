@@ -118,6 +118,15 @@ describe('reserved paths', () => {
     '/api/v1/orgs/:orgSlug/api-:kind',
     '/api/v1/orgs/*/notes',
     '/api/v1/orgs/:slug{[a-z/]+}/notes',
+    '/api/v1/orgs/:orgSlug{[a-z0-9-]+}/notes',
+    '/api/v1/orgs/:orgSlug(^[a-z]+$)/notes',
+    '/api/v1/orgs/:s{.+}/notes',
+    '/api/v1/orgs/:s{.+}/export',
+    '/api/v1/orgs/:orgSlug/Members',
+    '/API/v1/orgs/:orgSlug/members',
+    '/api/v1//orgs/:orgSlug/members',
+    '/api/v1/orgs/:orgSlug//members',
+    '/Health/x',
   ])('reserves %s', (path) => {
     expect(isReservedPath(path)).toBe(true)
   })
@@ -126,11 +135,10 @@ describe('reserved paths', () => {
     '/api/v1/orgs/:orgSlug/notes',
     '/api/v1/orgs/:slug/notes/:noteId',
     '/api/v1/orgs/acme/notes',
-    '/api/v1/orgs/:orgSlug{[a-z0-9-]+}/notes',
     '/api/v1/orgs/:orgSlug/notes/*',
     '/api/v1/orgs/:orgSlug/notes-:id',
     '/api/v1/orgs/:orgSlug/membership-cards',
-    '/api/v1/orgs/:orgSlug/Members',
+    '/api/v1/orgs/:orgSlug/Notes',
     '/api/v1/orgsx',
     '/api/v1/*',
     '/api/*',

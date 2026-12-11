@@ -82,6 +82,16 @@ describe('fastify adapter', () => {
     await other.close()
   })
 
+  it('rejects core org resources spelled to slip past caseSensitive: false and ignoreDuplicateSlashes: true', async () => {
+    const loose = Fastify({ ...fastifyRequestIdOptions, routerOptions: { caseSensitive: false, ignoreDuplicateSlashes: true } })
+    await registerCore(loose, coreOptions)
+    // 이 옵션에서는 아래 패턴이 /api/v1/orgs/acme/members 요청을 받으므로 등록 때 막아야 한다.
+    for (const url of ['/api/v1/orgs/:s/Members', '/API/v1/orgs/:s/members', '/api/v1//orgs/:s/members', '/api/v1/orgs/:s//members']) {
+      expect(() => loose.get(url, async () => 'x'), url).toThrow(`예약 경로와 겹칩니다: ${url}`)
+    }
+    await loose.close()
+  })
+
   it('accepts service org resources and routes them', async () => {
     const other = Fastify({ ...fastifyRequestIdOptions })
     await registerCore(other, coreOptions)

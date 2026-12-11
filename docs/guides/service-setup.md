@@ -240,8 +240,12 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
 - Hono는 `@sillplate/http/hono`의 `mountCore(app, …)`로 core 라우트를 붙입니다. Hono는 등록할 때 검사하지 않으므로, 서비스 라우트를 모두 붙인 뒤 `checkRoutes(app)`를 불러 예약 경로 충돌을 검사하세요.
 - 조직 리소스 라우트는 `/api/v1/orgs/:orgSlug/<서비스 리소스>`에 둡니다(예: `/api/v1/orgs/:orgSlug/notes`). `@sillplate/http` 0.2.0부터 허용됩니다. 0.1.0은 `/api/v1/orgs` 아래 전체를 거부합니다.
   - core 리소스 이름(`members`, `billing`, `settings` 등)은 쓸 수 없습니다. 전체 목록은 `@sillplate/http`가 내보내는 `RESERVED_ORG_RESOURCES`입니다. 이름은 [ADR-0006](../adr/0006-api-and-errors.md) 「경로」 규칙대로 복수형·소문자·`-` 구분으로 짓습니다.
-  - `{orgSlug}` 자리의 파라미터 이름은 무엇이든 되고, 고정 slug(`/api/v1/orgs/acme/members`)도 똑같이 검사합니다.
+  - `{orgSlug}` 자리의 파라미터 이름은 무엇이든 되고, 고정 slug(`/api/v1/orgs/acme/members`)도 똑같이 검사합니다. 대소문자와 연속한 `/`는 무시하고 비교하므로 `/api/v1/orgs/:orgSlug/Members`도 거부됩니다.
+  - `{orgSlug}` 자리에 정규식 제약(Hono `:orgSlug{…}`, Fastify `:orgSlug(…)`)을 걸면 거부됩니다. Hono의 정규식은 `/`와도 맞아 core 리소스 경로를 가로챌 수 있기 때문입니다. slug 형식은 핸들러에서 검증하세요.
   - 리소스 이름 자리를 파라미터나 와일드카드로 두는 라우트(`/api/v1/orgs/:orgSlug/:resource`, `/api/v1/orgs/:orgSlug/*`)는 core 이름과도 맞으므로 거부됩니다. Hono에서 조직 리소스용 미들웨어는 `/api/v1/orgs/:orgSlug/notes/*`처럼 서비스 리소스 이름 아래에 겁니다. `checkRoutes`는 미들웨어 경로도 검사합니다.
+  - (Hono) 조직 단위 서브앱(`app.route('/api/v1/orgs/:orgSlug', org)`)에 `org.use(…)`나 `org.use('*', …)`를 걸면 `/api/v1/orgs/:orgSlug/*`로 합쳐져 거부됩니다. `basePath('/api/v1/orgs/:orgSlug')`에 건 미들웨어도 같습니다. 리소스마다 서브앱을 만들고 그 안에서 미들웨어를 겁니다(`notes.use(requireOrg)`, `org.route('/notes', notes)`).
+  - (Hono) 그래서 조직 확인 미들웨어를 리소스마다 걸어야 하고, **하나를 빠뜨리면 그 리소스는 조직 확인 없이 열립니다.** 새 리소스를 더할 때마다 미들웨어가 붙었는지 테스트로 확인하세요.
+  - (Fastify) 이 제약이 없습니다. 플러그인 prefix `/api/v1/orgs/:orgSlug` 안에서 `addHook('preHandler', …)`로 조직 확인을 걸면 그 플러그인의 모든 리소스에 한 번에 적용됩니다. 훅은 라우트가 아니라 검사 대상이 아닙니다.
 
 ## 서비스 마이그레이션
 

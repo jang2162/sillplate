@@ -69,25 +69,26 @@ function mayMatchOrgResource(segment: string): boolean {
   return RESERVED_ORG_RESOURCES.some((r) => r.startsWith(literal))
 }
 
-const count = (s: string, c: string) => s.split(c).length - 1
-
 /**
- * {orgSlug} 자리가 여러 세그먼트를 삼켜 core 이름 아래까지 닿을 수 있는가. 이 자리의 와일드카드(Hono는 경로 중간에 `*`를 허용한다)와
- * `/`가 든 정규식 제약(`:slug{[a-z/]+}`, `/`에서 잘려 괄호가 짝이 맞지 않는다)이 그렇다.
+ * {orgSlug} 자리가 여러 세그먼트를 삼켜 core 이름 아래까지 닿을 수 있는가. 와일드카드(Hono는 경로 중간에 `*`를 허용한다)와
+ * 정규식 제약이 그렇다. Hono의 정규식은 `/`와도 맞는다 — `:s{.+}/export`는 `/`를 쓰지 않고도 `/api/v1/orgs/acme/data/export`를 받는다.
+ * 어떤 정규식이 `/`와 맞는지는 글자로 가려낼 수 없으므로 정규식 제약은 모양과 상관없이 예약으로 본다. 서비스는 slug 형식을 핸들러에서 검증한다.
  */
 function mayMatchSeveralSegments(slug: string): boolean {
-  return slug.includes('*') || count(slug, '{') !== count(slug, '}') || count(slug, '(') !== count(slug, ')')
+  return /[*{}()]/.test(slug)
 }
 
 /**
- * 호출자는 정규화된 라우트 패턴(쿼리 문자열 없음)을 넘긴다. 대소문자를 구분한다.
+ * 호출자는 라우트 패턴(쿼리 문자열 없음)을 넘긴다. 비교 전에 소문자로 바꾸고 연속한 `/`를 하나로 합친다 — Fastify의 `caseSensitive: false`와
+ * `ignoreDuplicateSlashes: true`에서는 `/api/v1/orgs/:s/Members`, `/api/v1//orgs/:s/members`가 `/api/v1/orgs/acme/members` 요청을 받는다.
  *
- * 조직 경로의 `{orgSlug}` 자리는 고정 slug든 파라미터든 가리지 않는다(와일드카드면 예약으로 본다). 리소스 이름 자리가 파라미터·와일드카드라
+ * 조직 경로의 `{orgSlug}` 자리는 고정 slug든 파라미터든 가리지 않는다(와일드카드·정규식 제약이면 예약으로 본다). 리소스 이름 자리가 파라미터·와일드카드라
  * core 이름과도 맞을 수 있으면 예약으로 본다(`/api/v1/orgs/:orgSlug/*`, `/api/v1/orgs/:orgSlug/:resource`도 거부된다).
  * 서비스 이름 뒤의 와일드카드(`/api/v1/orgs/:orgSlug/notes/*`)는 허용한다. 와일드카드가 `/api/v1/orgs`보다 위에 있는 패턴(`/api/*`, `*`)은
  * 예약으로 보지 않는다 — Hono의 앱 전체 미들웨어가 그런 모양이다.
  */
-export function isReservedPath(path: string): boolean {
+export function isReservedPath(pattern: string): boolean {
+  const path = pattern.toLowerCase().replace(/\/{2,}/g, '/')
   if (RESERVED_PATHS.some((r) => path === r || path.startsWith(`${r}/`))) return true
   if (path === ORG_RESOURCES_PREFIX) return true
   if (!path.startsWith(`${ORG_RESOURCES_PREFIX}/`)) return false
