@@ -1,5 +1,5 @@
-import type pg from 'pg'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import pg from 'pg'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createTestDatabase, createTestPool, startPostgres, startStallingProxy } from '../src/index.ts'
 
 let server: Awaited<ReturnType<typeof startPostgres>>
@@ -68,6 +68,32 @@ describe('createTestPool', () => {
   it('end() resolves on a pool that never connected', async () => {
     const pool = createTestPool({ connectionString: server.url })
     await expect(pool.end()).resolves.toBeUndefined()
+  })
+
+  // 연결이 서버 쪽에서 끊겨도 처리되지 않은 'error'로 테스트 프로세스가 죽지 않고, console.error에 연결마다 한 줄만 남아야 한다.
+  it.each(['idle', 'checked out'] as const)('logs a lost %s connection instead of crashing', async (state) => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const url = await createTestDatabase(server.url)
+    const pool = createTestPool({ connectionString: url, max: 2 })
+    try {
+      const client = await pool.connect()
+      const pid = (await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]!.pid
+      if (state === 'idle') client.release()
+      const admin = new pg.Client({ connectionString: url })
+      await admin.connect()
+      await admin.query('SELECT pg_terminate_backend($1)', [pid])
+      await admin.end()
+      await vi.waitFor(() => expect(consoleError).toHaveBeenCalled())
+      if (state === 'checked out') client.release()
+
+      await vi.waitFor(() => expect(pool.totalCount).toBe(0))
+      await expect(pool.query('SELECT 1')).resolves.toBeDefined()
+      expect(consoleError).toHaveBeenCalledOnce()
+      expect(consoleError.mock.calls[0]![0]).toContain('connection lost')
+    } finally {
+      consoleError.mockRestore()
+      await pool.end()
+    }
   })
 })
 

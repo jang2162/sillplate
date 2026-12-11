@@ -1,6 +1,6 @@
 export { dbConfig } from './config.ts'
 export { createDb } from './client.ts'
-export type { DbHandle } from './client.ts'
+export type { DbHandle, DbOptions } from './client.ts'
 export { MigrationError, MigrationPendingError } from './errors.ts'
 export type { MigrationSource } from './migrations/files.ts'
 export { runMigrations } from './migrations/runner.ts'

@@ -20,6 +20,12 @@ pnpm add @sillplate/db
 
 The reference app runs migrations and checks the mode in [`examples/reference-app/src/cli.ts`](https://github.com/jang2162/sillplate/blob/main/examples/reference-app/src/cli.ts).
 
+`createDb` handles errors from pooled connections that the server closes, such as during a database restart or after a network failure, so they do not crash the process. This covers idle connections and connections in use by a transaction or `pool.connect()`. A query that was running on the lost connection still fails and its caller gets the error. The pool discards the broken connection, after it is released if it was in use, and opens a new one on the next query. Pass `onError` to send these errors to your logger. `onError` is called once per lost connection, and the error does not carry the `client` property that `pg-pool` attaches. Without `onError`, `createDb` writes the error code and message to `console.error`.
+
+```ts
+const handle = createDb(config, { onError: (err) => logger.warn(`database connection lost: ${err.message}`) })
+```
+
 ## Documentation
 
 - [sillplate README](https://github.com/jang2162/sillplate/blob/main/README.md)
