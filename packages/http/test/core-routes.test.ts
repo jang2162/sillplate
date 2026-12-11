@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { assertNoReservedConflict, createCoreHandlers, isReservedPath } from '../src/index.ts'
+import {
+  assertNoReservedConflict,
+  createCoreHandlers,
+  isReservedPath,
+  ORG_RESOURCES_PREFIX,
+  RESERVED_ORG_RESOURCES,
+  RESERVED_PATHS,
+} from '../src/index.ts'
 
 const never = () => new Promise<void>(() => {})
 
@@ -89,5 +96,55 @@ describe('reserved paths', () => {
     expect(isReservedPath('/health')).toBe(true)
     expect(isReservedPath('/healthz')).toBe(false)
     expect(isReservedPath('/api/v1/orgs/1')).toBe(true)
+  })
+
+  // 조직 경로: 목록·조직 하나·core 이름은 예약, 그 밖의 이름은 서비스 것.
+  it.each([
+    '/api/v1/orgs',
+    '/api/v1/orgs/:orgSlug',
+    '/api/v1/orgs/acme',
+    '/api/v1/orgs/acme/',
+    '/api/v1/orgs/:orgSlug?',
+    '/api/v1/orgs/*',
+    '/api/v1/orgs/:orgSlug/members',
+    '/api/v1/orgs/:slug/members/:memberId',
+    '/api/v1/orgs/acme/members',
+    '/api/v1/orgs/:orgSlug{[a-z0-9-]+}/billing/summary',
+    '/api/v1/orgs/:orgSlug(^[a-z]+$)/audit-events',
+    '/api/v1/orgs/:orgSlug/*',
+    '/api/v1/orgs/:orgSlug/:resource',
+    '/api/v1/orgs/:orgSlug/:resource/:id',
+    '/api/v1/orgs/:orgSlug/mem*',
+    '/api/v1/orgs/:orgSlug/api-:kind',
+    '/api/v1/orgs/*/notes',
+    '/api/v1/orgs/:slug{[a-z/]+}/notes',
+  ])('reserves %s', (path) => {
+    expect(isReservedPath(path)).toBe(true)
+  })
+
+  it.each([
+    '/api/v1/orgs/:orgSlug/notes',
+    '/api/v1/orgs/:slug/notes/:noteId',
+    '/api/v1/orgs/acme/notes',
+    '/api/v1/orgs/:orgSlug{[a-z0-9-]+}/notes',
+    '/api/v1/orgs/:orgSlug/notes/*',
+    '/api/v1/orgs/:orgSlug/notes-:id',
+    '/api/v1/orgs/:orgSlug/membership-cards',
+    '/api/v1/orgs/:orgSlug/Members',
+    '/api/v1/orgsx',
+    '/api/v1/*',
+    '/api/*',
+    '/*',
+    '*',
+  ])('leaves %s to the service', (path) => {
+    expect(isReservedPath(path)).toBe(false)
+  })
+
+  it('reserves every listed org resource name and nothing at the org root is a service name', () => {
+    expect(RESERVED_PATHS).not.toContain(ORG_RESOURCES_PREFIX)
+    for (const name of RESERVED_ORG_RESOURCES) {
+      expect(isReservedPath(`${ORG_RESOURCES_PREFIX}/:orgSlug/${name}`)).toBe(true)
+      expect(isReservedPath(`${ORG_RESOURCES_PREFIX}/:orgSlug/${name}/:id`)).toBe(true)
+    }
   })
 })

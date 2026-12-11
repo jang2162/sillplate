@@ -26,7 +26,7 @@ npm에 배포된 `@sillplate/*` 패키지로 새 SaaS 서비스 저장소를 처
 | PostgreSQL 스키마 `core`, 기록 테이블 `core.schema_migrations`, 함수 `core.enable_tenant_rls()` | 서비스 이름과 CLI 이름(이 문서는 `notes`) |
 | DB 역할 `app_owner`, `app_user`, `app_system`과 DB 모드 `roles`·`single` | 서비스 고유 환경 변수(`<서비스>_` 접두어, 예: `NOTES_GREETING`) |
 | core 공통 환경 변수 이름(`PUBLIC_URL`, `DATABASE_URL`, `PORT` 등) | 웹 프레임워크(Fastify 또는 Hono), DB 접근 도구 |
-| 예약 경로 `/health`, `/ready`, `/api/config`, `/api/v1/orgs`, `/api/v1/me`, `/api/v1/admin`, `/api/auth`, `/scim/v2`, `/.well-known` | 서비스 테이블(`public` 스키마)과 서비스 라우트 |
+| 예약 경로 `/health`, `/ready`, `/api/config`, `/api/v1/me`, `/api/v1/admin`, `/api/auth`, `/scim/v2`, `/.well-known`과 조직 경로 중 core 몫(`/api/v1/orgs`, `/api/v1/orgs/{orgSlug}`, 그 아래 core 리소스 이름) | 서비스 테이블(`public` 스키마)과 서비스 라우트. 조직 리소스는 `/api/v1/orgs/{orgSlug}/<서비스 리소스>`에 둡니다(아래 「HTTP 서버」) |
 | 마이그레이션 잠금 키, 요청 ID 규칙 | 포트 값(`PORT`, 기본 `3000`). 배포 템플릿은 컨테이너 포트 `3000`을 가정합니다 |
 
 ## 프로젝트 만들기
@@ -238,6 +238,10 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
 - 오류 응답은 RFC 9457 형식(`application/problem+json`)으로 바뀝니다. 서비스 라우트에서는 `@sillplate/http`의 `problems.notFound()` 같은 도우미나 `HttpProblem`을 던지세요. Zod 검증 오류는 `400 validation_failed`가 됩니다.
 - `dbReadiness`는 DB 연결과 **core** 마이그레이션 적용 여부만 봅니다. 서비스 마이그레이션까지 `/ready`에 넣으려면 `{ name, check }` 모양의 검사를 `readiness` 배열에 더하세요.
 - Hono는 `@sillplate/http/hono`의 `mountCore(app, …)`로 core 라우트를 붙입니다. Hono는 등록할 때 검사하지 않으므로, 서비스 라우트를 모두 붙인 뒤 `checkRoutes(app)`를 불러 예약 경로 충돌을 검사하세요.
+- 조직 리소스 라우트는 `/api/v1/orgs/:orgSlug/<서비스 리소스>`에 둡니다(예: `/api/v1/orgs/:orgSlug/notes`). `@sillplate/http` 0.2.0부터 허용됩니다. 0.1.0은 `/api/v1/orgs` 아래 전체를 거부합니다.
+  - core 리소스 이름(`members`, `billing`, `settings` 등)은 쓸 수 없습니다. 전체 목록은 `@sillplate/http`가 내보내는 `RESERVED_ORG_RESOURCES`입니다. 이름은 [ADR-0006](../adr/0006-api-and-errors.md) 「경로」 규칙대로 복수형·소문자·`-` 구분으로 짓습니다.
+  - `{orgSlug}` 자리의 파라미터 이름은 무엇이든 되고, 고정 slug(`/api/v1/orgs/acme/members`)도 똑같이 검사합니다.
+  - 리소스 이름 자리를 파라미터나 와일드카드로 두는 라우트(`/api/v1/orgs/:orgSlug/:resource`, `/api/v1/orgs/:orgSlug/*`)는 core 이름과도 맞으므로 거부됩니다. Hono에서 조직 리소스용 미들웨어는 `/api/v1/orgs/:orgSlug/notes/*`처럼 서비스 리소스 이름 아래에 겁니다. `checkRoutes`는 미들웨어 경로도 검사합니다.
 
 ## 서비스 마이그레이션
 
@@ -698,7 +702,6 @@ ADR에는 정해져 있지만 0.1.0 패키지에는 아직 없는 것입니다. 
 - 커서 페이지네이션, 멱등 키, ETag, 요청 한도 미들웨어, OpenAPI 생성(ADR-0006).
 - 비밀값 재암호화 명령. `needsRotation` 판별까지만 있습니다(ADR-0008 「DB 비밀값 암호문 형식」).
 - `process.env` 직접 읽기와 `app.system` 설정을 막는 린트 규칙.
-- 서비스의 조직 리소스 경로: `/api/v1/orgs` 아래는 core 예약 경로라 `registerCore`가 서비스 라우트를 거부합니다.
 - 앱 전용 DB 로그인 분리: 템플릿은 슈퍼유저 로그인을 씁니다(`templates/README.md` 「DB 로그인 주의」).
 
 ## 다음에 읽을 문서

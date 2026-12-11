@@ -61,7 +61,57 @@ describe('fastify adapter', () => {
     const other = Fastify({ ...fastifyRequestIdOptions })
     await registerCore(other, coreOptions)
     expect(() => other.get('/health/x', async () => 'x')).toThrow('예약 경로와 겹칩니다: /health/x')
-    expect(() => other.post('/api/v1/orgs/:id/things', async () => 'x')).toThrow('예약 경로와 겹칩니다')
+    expect(() => other.post('/api/v1/orgs/:id/members', async () => 'x')).toThrow('예약 경로와 겹칩니다')
+    await other.close()
+  })
+
+  it('rejects service routes on core org resources whatever the slug segment is', async () => {
+    const other = Fastify({ ...fastifyRequestIdOptions })
+    await registerCore(other, coreOptions)
+    for (const url of [
+      '/api/v1/orgs',
+      '/api/v1/orgs/:orgSlug',
+      '/api/v1/orgs/:slug/members/:memberId',
+      '/api/v1/orgs/acme/members',
+      '/api/v1/orgs/:orgSlug/billing/summary',
+      '/api/v1/orgs/:orgSlug/:resource',
+      '/api/v1/orgs/:orgSlug/*',
+    ]) {
+      expect(() => other.get(url, async () => 'x'), url).toThrow(`예약 경로와 겹칩니다: ${url}`)
+    }
+    await other.close()
+  })
+
+  it('accepts service org resources and routes them', async () => {
+    const other = Fastify({ ...fastifyRequestIdOptions })
+    await registerCore(other, coreOptions)
+    other.get('/api/v1/orgs/:orgSlug/notes', async (req) => ({ org: (req.params as { orgSlug: string }).orgSlug }))
+    other.get('/api/v1/orgs/:orgSlug/notes/:noteId', async () => 'x')
+    other.get('/api/v1/orgs/acme/notes-archive', async () => 'x')
+    other.get('/api/v1/orgs/:orgSlug/notes/files/*', async () => 'x')
+    const res = await other.inject({ method: 'GET', url: '/api/v1/orgs/acme/notes' })
+    expect(res.statusCode).toBe(200)
+    expect(res.json()).toEqual({ org: 'acme' })
+    await other.close()
+  })
+
+  it('checks the full url of routes registered under a plugin prefix', async () => {
+    const other = Fastify({ ...fastifyRequestIdOptions })
+    await registerCore(other, coreOptions)
+    await other.register(
+      async (scoped) => {
+        scoped.get('/notes', async () => 'x')
+      },
+      { prefix: '/api/v1/orgs/:orgSlug' },
+    )
+    await expect(
+      other.register(
+        async (scoped) => {
+          scoped.get('/members', async () => 'x')
+        },
+        { prefix: '/api/v1/orgs/:orgSlug' },
+      ),
+    ).rejects.toThrow('예약 경로와 겹칩니다: /api/v1/orgs/:orgSlug/members')
     await other.close()
   })
 

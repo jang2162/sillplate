@@ -1,7 +1,7 @@
 # ADR-0006 API·오류 규칙
 
-- 상태: **결정됨** (2026-12-07, 11장 확인 항목 모두 제안대로 확정. 2026-12-08 5.1에 `bad_request` 추가)
-- 날짜: 2026-12-07 (개정 2026-12-08)
+- 상태: **결정됨** (2026-12-07, 11장 확인 항목 모두 제안대로 확정. 2026-12-08 5.1에 `bad_request` 추가. 2026-12-11 3.1 조직 경로 예약 범위 개정)
+- 날짜: 2026-12-07 (개정 2026-12-08, 2026-12-11)
 - 관련: ADR-0001(Zod → OpenAPI), ADR-0002(조직 식별, 권한, API 토큰), ADR-0003(웹훅 형식), ADR-0004(`/api/config`), saas-guidelines 12.8(`saas` 서버 API)
 
 ## 1. 맥락
@@ -25,7 +25,8 @@
 
 | 경로 | 용도 |
 |---|---|
-| `/api/v1/orgs/{orgSlug}/...` | **조직 리소스.** 예: `/api/v1/orgs/acme/members`, `/api/v1/orgs/acme/audit-events`, `/api/v1/orgs/acme/billing/summary` |
+| `/api/v1/orgs`, `/api/v1/orgs/{orgSlug}` | 조직 목록·생성, 조직 하나의 조회·수정·삭제 |
+| `/api/v1/orgs/{orgSlug}/{core 리소스}/...` | **core의 조직 리소스.** 예: `/api/v1/orgs/acme/members`, `/api/v1/orgs/acme/audit-events`, `/api/v1/orgs/acme/billing/summary`. 이름 목록은 아래 |
 | `/api/v1/me/...` | 현재 사용자(내 조직 목록, 내 세션, 내 패스키) |
 | `/api/v1/admin/...` | 셀프호스트 인스턴스 관리자 |
 | `/api/auth/*` | Better Auth (경로 고정) |
@@ -35,6 +36,9 @@
 | `/.well-known/*` | 표준 메타데이터 |
 
 - 위 경로는 **core 예약 경로**다. 서비스 라우트는 여기와 겹치면 안 된다. core가 시작할 때 충돌을 검사한다.
+- **서비스의 조직 리소스는 `/api/v1/orgs/{orgSlug}/{서비스 리소스}/...`에 둔다.** 예: `/api/v1/orgs/acme/notes`. `{orgSlug}` 아래에서 core가 예약하는 것은 core 리소스 이름뿐이고 나머지 이름은 서비스가 쓴다.
+- core 리소스 이름 목록의 정본은 `@sillplate/http`의 `RESERVED_ORG_RESOURCES`(`packages/http/src/reserved.ts`)다. 이름마다 근거 ADR·절이 그 자리에 있다. 목록에 이름을 더하면 그 이름을 쓰던 서비스 라우트가 시작할 때 거부되므로, 계획만 있는 core 기능의 이름까지 미리 넣는다. core의 하위 기능은 새 이름을 만들지 않고 기존 이름 아래에 둔다(청구서는 `billing/` 아래, SCIM 그룹은 `scim/` 아래).
+- 충돌 검사는 라우트 패턴의 `{orgSlug}` 자리에 무엇이 오든(파라미터 이름, 고정 slug) 리소스 이름 자리를 본다. 이름 자리가 파라미터나 와일드카드여서 core 이름과도 맞을 수 있는 패턴(`/api/v1/orgs/:orgSlug/:resource`, `/api/v1/orgs/:orgSlug/*`)과 `{orgSlug}` 자리의 와일드카드는 예약으로 본다. 서비스 리소스 이름 뒤의 와일드카드(`/api/v1/orgs/:orgSlug/notes/*`)는 서비스 것이다.
 - 조직은 ID 대신 slug로 지정할 수 있다(ADR-0002 2.6). API 토큰은 토큰에 묶인 조직과 경로의 조직이 다르면 거부한다.
 - 경로의 리소스 이름은 복수형, 소문자, `-` 구분(`audit-events`, `api-keys`).
 - saas-guidelines 12.8의 결제 API 경로를 `/api/v1/orgs/{orgSlug}/billing/*`로 바꿨다.
@@ -160,7 +164,7 @@
 | # | 항목 | 결정 |
 |---|---|---|
 | 1 | 적용 범위 | core API와 서비스 외부 공개 API는 필수, 화면 전용 내부 API(tRPC 등)는 자유(오류 `code`만 맞춤) |
-| 2 | 경로·버전 | `/api/v1/...`, 조직 리소스는 `/api/v1/orgs/{orgSlug}/...`, core 예약 경로 목록. v1 안에서는 추가만, 깨지는 변경은 v2 + 12개월 병행 |
+| 2 | 경로·버전 | `/api/v1/...`, 조직 리소스는 `/api/v1/orgs/{orgSlug}/...`, core 예약 경로 목록. `{orgSlug}` 아래는 core 리소스 이름(`RESERVED_ORG_RESOURCES`)만 예약하고 나머지는 서비스 것. v1 안에서는 추가만, 깨지는 변경은 v2 + 12개월 병행. 2026-12-11 개정: `/api/v1/orgs` 아래 전체를 core 예약으로 두던 것에서 core 리소스 이름만 예약하는 것으로 바꿨다 |
 | 3 | 오류 형식 | RFC 9457 Problem Details + 고정 `code`, 화면 문구는 `code`로 |
 | 4 | 결제·한도 거부 | 402 + `code`(`entitlement_required`, `limit_exceeded`, `billing_read_only`)로 권한 거부 403과 구분 |
 | 5 | 페이지네이션 | 커서 방식, `{ data, nextCursor }`, 기본 50·최대 200, 전체 개수 기본 미제공 |

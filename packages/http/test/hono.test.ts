@@ -111,6 +111,46 @@ describe('hono adapter', () => {
     expect(() => checkRoutes(other)).toThrow('예약 경로와 겹칩니다: /api/config/x')
   })
 
+  it.each([
+    '/api/v1/orgs',
+    '/api/v1/orgs/:orgSlug',
+    '/api/v1/orgs/:slug/members/:memberId',
+    '/api/v1/orgs/acme/members',
+    '/api/v1/orgs/:orgSlug/webhooks',
+    '/api/v1/orgs/:orgSlug/:resource',
+    '/api/v1/orgs/:orgSlug/*',
+  ])('checkRoutes rejects a service route on core org path %s', (path) => {
+    const other = new Hono()
+    mountCore(other, coreOptions)
+    other.get(path, (c) => c.text('x'))
+    expect(() => checkRoutes(other)).toThrow(`예약 경로와 겹칩니다: ${path}`)
+  })
+
+  it('checkRoutes rejects a core org resource mounted through a sub-app', () => {
+    const other = new Hono()
+    mountCore(other, coreOptions)
+    const org = new Hono()
+    org.get('/notes', (c) => c.text('x'))
+    org.get('/members', (c) => c.text('x'))
+    other.route('/api/v1/orgs/:orgSlug', org)
+    expect(() => checkRoutes(other)).toThrow('예약 경로와 겹칩니다: /api/v1/orgs/:orgSlug/members')
+  })
+
+  it('checkRoutes accepts service org resources, and they route', async () => {
+    const other = new Hono()
+    mountCore(other, coreOptions)
+    const org = new Hono()
+    org.get('/notes', (c) => c.json({ org: c.req.param('orgSlug') }))
+    org.get('/notes/:noteId', (c) => c.text('x'))
+    other.route('/api/v1/orgs/:orgSlug', org)
+    other.use('/api/v1/orgs/:orgSlug/notes/*', async (_c, next) => next())
+    other.get('/api/v1/orgs/acme/notes-archive', (c) => c.text('x'))
+    expect(() => checkRoutes(other)).not.toThrow()
+    const res = await other.request('/api/v1/orgs/acme/notes')
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ org: 'acme' })
+  })
+
   it('checkRoutes accepts the core routes and ordinary service routes', () => {
     const other = new Hono()
     mountCore(other, coreOptions)
