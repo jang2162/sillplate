@@ -1,6 +1,6 @@
 {
   "name": "@sillplate/http",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Health, readiness, and config routes with RFC 9457 errors for Fastify and Hono",
   "keywords": [
     "fastify",
