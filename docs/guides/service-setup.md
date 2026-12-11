@@ -108,7 +108,7 @@ pnpm add -D @sillplate/testing typescript @types/node@24 vitest
 | `zod` | `dependencies` | 서비스 설정 조각을 Zod 4로 씀. `@sillplate/config`의 범위(`^4.6.7`) 안이어야 합니다 |
 | `kysely` | `dependencies` | 서비스 마이그레이션 예시가 씀. `@sillplate/db`의 범위(`^0.29.9`) 안이어야 합니다 |
 | `@sillplate/testing` | `devDependencies` | Testcontainers PostgreSQL 도우미 |
-| `pg`, `@types/pg` | 직접 넣지 않아도 됨 | `@sillplate/db`가 둘 다 `dependencies`로 가져옴 |
+| `pg`, `@types/pg` | 직접 넣지 않아도 됨 | `@sillplate/db`와 `@sillplate/testing`(0.1.1부터)이 둘 다 `dependencies`로 가져옴 |
 
 pnpm 10은 설치할 때 `Ignored build scripts`(`protobufjs`, `ssh2`, `cpu-features`) 경고를 냅니다. 이 문서의 단계는 이 스크립트를 승인하지 않아도 동작합니다.
 
@@ -321,7 +321,6 @@ import {
   MigrationPendingError,
   runMigrations,
 } from '@sillplate/db'
-import type { DbHandle, ServiceMigrator } from '@sillplate/db'
 import { createLogger } from '@sillplate/telemetry'
 import { coreFragments, readConfig, schema, serviceConfig } from './config.ts'
 import type { AppConfig } from './config.ts'
@@ -345,6 +344,8 @@ async function run(command: string): Promise<number> {
     return exitCode
   }
   const config = readConfig(process.env, (message) => console.warn(`경고: ${message}`))
+  // serve는 끊긴 연결을 앱 로거로 남기려고 풀을 따로 만든다.
+  if (command === 'serve') return await serve(config)
   const handle = createDb(config)
   const service = serviceMigrator(handle.db)
   try {
@@ -352,39 +353,42 @@ async function run(command: string): Promise<number> {
       await runMigrations({ pool: handle.pool, sources: SOURCES, service, log: console.log })
       return 0
     }
-    if (command === 'migrate status') {
-      const status = await getMigrationStatus({ pool: handle.pool, sources: SOURCES, service })
-      console.log(`DB 모드: ${(await getDbMode(handle.pool)) ?? '정해지지 않음(마이그레이션 전)'}`)
-      console.log(`core 적용: ${status.applied.length}건`)
-      console.log(`core 남은 파일: ${status.pending.length}건, 서비스 남은 마이그레이션: ${status.servicePending}건`)
-      return 0
-    }
-    return await serve(config, handle, service)
+    const status = await getMigrationStatus({ pool: handle.pool, sources: SOURCES, service })
+    console.log(`DB 모드: ${(await getDbMode(handle.pool)) ?? '정해지지 않음(마이그레이션 전)'}`)
+    console.log(`core 적용: ${status.applied.length}건`)
+    console.log(`core 남은 파일: ${status.pending.length}건, 서비스 남은 마이그레이션: ${status.servicePending}건`)
+    return 0
   } finally {
     await handle.close()
   }
 }
 
-async function serve(config: AppConfig, handle: DbHandle, service: ServiceMigrator): Promise<number> {
+async function serve(config: AppConfig): Promise<number> {
   const logger = createLogger({ level: config.LOG_LEVEL, format: config.LOG_FORMAT, name: NAME })
-  // 시작(마이그레이션 포함) 중에 온 종료 신호도 받아 둔다.
-  const stopped = waitForSignal()
-  if (config.MIGRATE_ON_START) {
-    await runMigrations({ pool: handle.pool, sources: SOURCES, service, log: (line) => logger.info(line) })
-  } else {
-    await assertMigrationsApplied({ pool: handle.pool, sources: SOURCES, service, command: `${NAME} migrate` })
-  }
-  // 어느 DB 모드인지 시작 로그에 남긴다(ADR-0005 「RLS와 DB 역할」).
-  const mode = await getDbMode(handle.pool)
-  logger.info({ dbMode: mode }, `DB 모드: ${mode}`)
-  const app = await buildServer({ config, pool: handle.pool, logger })
+  const handle = createDb(config, { onError: (err) => logger.warn(`database connection lost: ${err.message}`) })
   try {
-    await app.listen({ host: config.HOST, port: config.PORT })
-    logger.info({ signal: await stopped }, '종료 신호를 받아 서버를 닫습니다')
+    const service = serviceMigrator(handle.db)
+    // 시작(마이그레이션 포함) 중에 온 종료 신호도 받아 둔다.
+    const stopped = waitForSignal()
+    if (config.MIGRATE_ON_START) {
+      await runMigrations({ pool: handle.pool, sources: SOURCES, service, log: (line) => logger.info(line) })
+    } else {
+      await assertMigrationsApplied({ pool: handle.pool, sources: SOURCES, service, command: `${NAME} migrate` })
+    }
+    // 어느 DB 모드인지 시작 로그에 남긴다(ADR-0005 「RLS와 DB 역할」).
+    const mode = await getDbMode(handle.pool)
+    logger.info({ dbMode: mode }, `DB 모드: ${mode}`)
+    const app = await buildServer({ config, pool: handle.pool, logger })
+    try {
+      await app.listen({ host: config.HOST, port: config.PORT })
+      logger.info({ signal: await stopped }, '종료 신호를 받아 서버를 닫습니다')
+    } finally {
+      await app.close()
+    }
+    return 0
   } finally {
-    await app.close()
+    await handle.close()
   }
-  return 0
 }
 
 /** 첫 SIGTERM·SIGINT에서 둘 다 떼어, 두 번째 신호는 기본 동작(즉시 종료)으로 가게 한다. */
@@ -414,6 +418,8 @@ process.exitCode = code
 ```
 
 종료 코드는 성공 `0`, 설정·마이그레이션 오류 `1`, 알 수 없는 명령 `2`입니다. 종료 순서는 HTTP 서버 → DB 풀 → 텔레메트리입니다. `createDb().close()`는 모든 연결의 소켓이 닫힐 때까지 최대 2초 기다립니다. 컨테이너의 종료 유예 시간(Compose `stop_grace_period` 등)은 이보다 넉넉하게 두세요(ADR-0008 「패키지 구성」).
+
+`createDb()`는 DB 연결이 서버 쪽에서 끊겨도(DB 재시작, 네트워크 끊김) 프로세스를 죽이지 않습니다. 쉬고 있던 연결과 트랜잭션·`pool.connect()`로 빌려 간 연결 모두 해당하며, 실행 중이던 쿼리만 실패합니다. 끊긴 연결은 버리고 다음 쿼리에서 새로 연결합니다. 오류는 연결마다 많아야 한 번 `onError`로 넘기고(`pool.query()` 실행 중에 끊기면 호출자에게만 갑니다), 넘기지 않으면 `console.error`에 한 줄을 씁니다(ADR-0008 「패키지 구성」). 이 동작과 `onError`는 `@sillplate/db` 0.1.1부터입니다. 0.1.0에는 둘째 인자가 없고, 연결이 끊기면 프로세스가 죽을 수 있습니다.
 
 ## 빌드하고 실행하기
 

@@ -139,7 +139,7 @@ async function migrateStatus(config: AppConfig, io: CliIo): Promise<number> {
 /** SIGTERM·SIGINT(또는 hooks.stop)를 받으면 서버 → DB 풀 순서로 닫고 0을 돌려준다. 텔레메트리는 진입점이 마지막에 닫는다. */
 async function serve(config: AppConfig, hooks: ServeHooks): Promise<number> {
   const logger = createLogger({ level: config.LOG_LEVEL, format: config.LOG_FORMAT, name: COMMAND })
-  const handle = createDb(config)
+  const handle = createDb(config, { onError: (err) => logger.warn(`database connection lost: ${err.message}`) })
   // 시작(마이그레이션 포함) 중에 온 종료 신호도 받아 두었다가 시작이 끝나면 정리하고 나간다. 핸들러가 없으면 기본 동작으로 즉시 죽는다.
   // 마이그레이션 잠금을 기다리는 중의 SIGTERM도 시작이 끝날 때까지 보류되고, 두 번째 신호는 즉시 종료한다.
   const stopped = waitForStop(hooks.stop)
