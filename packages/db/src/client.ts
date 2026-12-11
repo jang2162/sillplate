@@ -9,8 +9,19 @@ export type DbHandle = {
   close(): Promise<void>
 }
 
-export function createDb(cfg: { DATABASE_URL: string; DATABASE_POOL_MAX: number }): DbHandle {
+export type DbOptions = {
+  /**
+   * 풀에서 쉬고 있던 연결이 서버 쪽에서 끊겼을 때(DB 재시작, `pg_terminate_backend`, 네트워크 끊김) 그 오류를 받는다.
+   * 풀은 이 오류를 알리기 전에 끊긴 연결을 이미 버렸고 다음 쿼리는 새로 연결하므로, 할 일은 기록뿐이다.
+   * 기본은 `console.error`에 오류 코드와 메시지를 한 줄로 쓴다.
+   */
+  onError?: (err: Error) => void
+}
+
+export function createDb(cfg: { DATABASE_URL: string; DATABASE_POOL_MAX: number }, opts: DbOptions = {}): DbHandle {
   const pool = new pg.Pool({ connectionString: cfg.DATABASE_URL, max: cfg.DATABASE_POOL_MAX })
+  // 풀은 유휴 연결의 오류를 자기 'error' 이벤트로 다시 낸다. 리스너가 없으면 EventEmitter가 던져 프로세스가 죽는다.
+  pool.on('error', opts.onError ?? reportIdleError)
   const db = new Kysely<unknown>({ dialect: new PostgresDialect({ pool }) })
   const closeConnections = trackConnections(pool)
   return {
@@ -24,6 +35,11 @@ export function createDb(cfg: { DATABASE_URL: string; DATABASE_POOL_MAX: number 
       await closeConnections()
     },
   }
+}
+
+/** pg-pool이 오류에 붙이는 `client`(연결 설정 전체)는 로그를 부풀리기만 하므로 코드와 메시지만 쓴다. */
+function reportIdleError(err: Error & { code?: string }): void {
+  console.error(`db pool: idle connection lost (${err.code ?? 'no code'}): ${err.message}`)
 }
 
 /**

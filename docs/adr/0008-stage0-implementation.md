@@ -1,6 +1,6 @@
 # ADR-0008 0단계 구현 결정
 
-- 상태: **결정됨** (2026-12-08, 2026-12-11 DCO 검사 범위 개정)
+- 상태: **결정됨** (2026-12-08, 2026-12-11 DCO 검사 범위 개정·DB 풀 유휴 연결 오류 처리 추가)
 - 날짜: 2026-12-08 (개정 2026-12-11)
 - 관련: saas-guidelines 15.3(0단계), ADR-0001(기술 스택), ADR-0004(설정), ADR-0005(DB 마이그레이션), ADR-0006(API와 오류), ADR-0002(2.5 RLS)
 
@@ -25,6 +25,7 @@
 - 각 패키지 `exports`는 소스 조건 `@sillplate/source`(`./src/index.ts`)를 갖고, 배포용은 `default`(`./dist/index.js`)와 `types`로 둔다. `tsconfig.base.json`의 `customConditions`와 Vitest `resolve.conditions`가 같은 조건을 써서 빌드 없이 소스를 본다.
 - DCO는 DCO GitHub App이 PR의 외부 기여자 커밋을 검사한다(가이드 기준). 저장소 멤버의 커밋은 검사하지 않는다(`.github/dco.yml`의 `members: false`). 1인 저장소라 멤버 서명이 보장하는 것이 없어서다. 외부 멤버가 생기면 다시 판단한다. 저장소에는 별도 DCO 워크플로를 두지 않는다.
 - DB 풀 종료(`createDb().close()`)는 소켓이 닫힐 때까지 최대 2초 기다리고, 넘으면 남은 소켓을 끊는다. reference-app의 compose `stop_grace_period`(10s) 안에서 서버 close와 텔레메트리 정리 몫을 남기기 위한 값이다.
+- `createDb()`는 풀에 `'error'` 리스너를 항상 붙인다. 쉬고 있던 연결이 서버 쪽에서 끊기면(DB 재시작, `pg_terminate_backend`, 네트워크 끊김) pg-pool이 풀에 `'error'`를 내는데, 리스너가 없으면 처리되지 않은 오류로 프로세스가 죽기 때문이다. 오류는 `createDb(cfg, { onError })`의 콜백으로 넘기고, 없으면 `console.error`에 오류 코드와 메시지만 한 줄로 쓴다(`@sillplate/telemetry`의 `onError`와 같은 모양). 끊긴 연결은 풀이 이미 버렸고 다음 쿼리가 새로 연결하므로 복구 동작은 두지 않는다.
 
 ### 2.2 설정 메타데이터 (ADR-0004 보강)
 
@@ -117,3 +118,4 @@
 | 7 | DB 모드 | `roles` / `single`, 마이그레이션 전 판정 후 고정, `app.system` 우회는 `single`에서만, 마이그레이션은 `SET ROLE app_owner` |
 | 8 | 요청 ID | 패턴 통과 시 그대로, 아니면 새 UUIDv7 |
 | 9 | DCO | DCO GitHub App이 외부 기여자 커밋을 검사. 2026-12-11 개정: 저장소 멤버 커밋까지 검사하던 것에서 멤버를 면제하는 것으로 바꿨다 |
+| 10 | DB 풀 유휴 연결 오류 | `createDb()`가 풀 `'error'`를 항상 받아 `onError`(기본 `console.error`)로 넘긴다. 프로세스를 죽이지 않는다(2026-12-11 추가) |

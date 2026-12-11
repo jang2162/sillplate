@@ -20,6 +20,12 @@ pnpm add @sillplate/db
 
 The reference app runs migrations and checks the mode in [`examples/reference-app/src/cli.ts`](https://github.com/jang2162/sillplate/blob/main/examples/reference-app/src/cli.ts).
 
+`createDb` handles errors from idle pooled connections, so a database restart or a dropped connection does not crash the process. The pool discards the broken connection and opens a new one on the next query. Pass `onError` to send these errors to your logger. Without it, `createDb` writes the error code and message to `console.error`.
+
+```ts
+const handle = createDb(config, { onError: (err) => logger.warn(`idle database connection lost: ${err.message}`) })
+```
+
 ## Documentation
 
 - [sillplate README](https://github.com/jang2162/sillplate/blob/main/README.md)

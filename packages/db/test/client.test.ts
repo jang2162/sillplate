@@ -1,6 +1,6 @@
 import { startPostgres, startStallingProxy } from '@sillplate/testing'
-import type pg from 'pg'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import pg from 'pg'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createDb } from '../src/index.ts'
 
 let server: Awaited<ReturnType<typeof startPostgres>>
@@ -67,4 +67,56 @@ describe('createDb close', () => {
       await proxy.close()
     }
   }, 15_000)
+})
+
+// 유휴 연결이 서버 쪽에서 끊기면 pg-pool이 풀에 'error'를 낸다. 리스너가 없으면 처리되지 않은 오류로 프로세스가 죽는다.
+describe('createDb idle client errors', () => {
+  async function terminate(pid: number) {
+    const admin = new pg.Client({ connectionString: server.url })
+    await admin.connect()
+    try {
+      await admin.query('SELECT pg_terminate_backend($1)', [pid])
+    } finally {
+      await admin.end()
+    }
+  }
+
+  async function idlePid(handle: ReturnType<typeof createDb>): Promise<number> {
+    const { rows } = await handle.pool.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')
+    expect(handle.pool.idleCount).toBe(1)
+    return rows[0]!.pid
+  }
+
+  it('reports the error to onError and reconnects on the next query', async () => {
+    const onError = vi.fn()
+    const handle = createDb({ DATABASE_URL: server.url, DATABASE_POOL_MAX: 2 }, { onError })
+    try {
+      const pid = await idlePid(handle)
+      await terminate(pid)
+      await vi.waitFor(() => expect(onError).toHaveBeenCalledOnce())
+      expect(onError.mock.calls[0]![0]).toMatchObject({ code: '57P01' })
+      expect(handle.pool.totalCount).toBe(0)
+
+      const next = await idlePid(handle)
+      expect(next).not.toBe(pid)
+    } finally {
+      await handle.close()
+    }
+  })
+
+  it('logs to console.error by default instead of crashing', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const handle = createDb({ DATABASE_URL: server.url, DATABASE_POOL_MAX: 2 })
+    try {
+      const pid = await idlePid(handle)
+      await terminate(pid)
+      await vi.waitFor(() => expect(consoleError).toHaveBeenCalledOnce())
+      expect(consoleError.mock.calls[0]![0]).toContain('57P01')
+
+      expect(await idlePid(handle)).not.toBe(pid)
+    } finally {
+      consoleError.mockRestore()
+      await handle.close()
+    }
+  })
 })
