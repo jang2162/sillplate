@@ -30,6 +30,7 @@ dist/
 /.ruler/oxc/01-formatting.md
 /.ruler/oxc/99-reference.md
 /.ruler/public-docs/99-reference.md
+/.ruler/public-docs/override.md
 /.ruler/ruler.toml
 /.ruler/ruler/00-sources.md
 /.ruler/ruler/99-reference.md
