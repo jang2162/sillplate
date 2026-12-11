@@ -114,6 +114,20 @@ describe('createDb connection errors', () => {
     expect(Object.hasOwn(onError.mock.calls[0]![0] as object, 'client')).toBe(false)
   }
 
+  // 빌려 간 동안의 오류 객체는 쿼리 호출자와 같을 수 있다. pg-pool이 붙인 것이 아닌 `client` 속성은 남겨야 한다.
+  it('keeps a client property that pg-pool did not attach', async () => {
+    const onError = vi.fn()
+    const handle = createDb({ DATABASE_URL: server.url, DATABASE_POOL_MAX: 2 }, { onError })
+    try {
+      const client = await handle.pool.connect()
+      client.emit('error', Object.assign(new Error('boom'), { client: 'caller data' }))
+      client.release()
+      expect(onError.mock.calls[0]![0]).toMatchObject({ client: 'caller data' })
+    } finally {
+      await handle.close()
+    }
+  })
+
   it('reports an idle connection error to onError and reconnects on the next query', async () => {
     const onError = vi.fn()
     const handle = createDb({ DATABASE_URL: server.url, DATABASE_POOL_MAX: 2 }, { onError })
