@@ -40,7 +40,7 @@ const CLOSE_TIMEOUT_MS = 2_000
  * `new pg.Pool`을 그대로 쓰면 그 사이에 열린 연결이 서버의 `57P01`(terminating connection due to administrator command)을
  * 받아 처리되지 않은 오류가 되고, 테스트가 모두 통과해도 Vitest가 실패한다. 오류를 삼키지 않고 경합 자체를 없앤다.
  * 경합과 상한의 이유는 `@sillplate/db`의 `createDb`(`trackConnections`) 주석에 있다(이 패키지는 db에 의존하지 않아 같은 처리를 따로 둔다).
- * 연결이 서버 쪽에서 끊긴 오류(쉬는 중이든 빌려 간 중이든)는 프로세스를 죽이지 않고 연결마다 `console.error`에 한 줄 쓴다.
+ * 연결이 서버 쪽에서 끊긴 오류(쉬는 중이든 빌려 간 중이든)는 프로세스를 죽이지 않고 연결마다 많아야 한 줄을 `console.error`에 쓴다.
  */
 export function createTestPool(config: pg.PoolConfig): pg.Pool {
   const pool = new pg.Pool(config)
@@ -77,8 +77,8 @@ export function createTestPool(config: pg.PoolConfig): pg.Pool {
 }
 
 /**
- * 연결이 끊긴 오류를 쉬는 동안과 빌려 간 동안 모두 받아 연결마다 한 번 `console.error`에 쓴다.
- * 왜 'acquire'~'release'에 직접 리스너를 달고 연결마다 한 번만 쓰는지는 `@sillplate/db`의 `forwardConnectionErrors` 주석에 있다
+ * 연결이 끊긴 오류를 쉬는 동안과 빌려 간 동안 모두 받아 연결마다 많아야 한 번 `console.error`에 쓴다.
+ * 왜 'acquire'~'release'에 직접 리스너를 달고 연결마다 많아야 한 번 쓰는지는 `@sillplate/db`의 `forwardConnectionErrors` 주석에 있다
  * (이 패키지는 db에 의존하지 않아 같은 처리를 따로 둔다).
  */
 function logConnectionErrors(pool: pg.Pool): void {
