@@ -105,6 +105,7 @@ trusted publisher 설정은 패키지마다 따로 있고, 새 설정은 **만�
    - **Allowed actions**: `npm publish`를 허용합니다(`npm stage publish`는 늘 허용되고, `npm publish`는 따로 골라야 합니다).
 3. GitHub 저장소 **Settings → Secrets and variables → Actions → Variables**에 저장소 변수 `NPM_TRUSTED_PUBLISHING`을 값 `true`로 만듭니다. 한 번 켜면 계속 켜 둡니다.
 4. Version PR을 병합하고 `pack`·`publish` 잡이 성공하는지 봅니다. npmjs.com 패키지 화면에 **Provenance**가 보여야 합니다.
+   - 잡이 성공한 직후에는 `npm view <패키지>@<버전>`이 404로 답할 수 있습니다. 레지스트리에 반영되기까지 패키지마다 몇 분 걸리므로, 실패로 판단하기 전에 잠시 뒤 다시 확인합니다. `publish` 잡 로그의 `Successfully published` 목록과 새 git 태그가 배포 성공의 근거입니다.
    - 인증 오류로 실패했으면 일부 패키지는 이미 올라가 있을 수 있습니다. 등록 값을 고친 뒤 실패한 잡을 다시 실행하면 이미 올라간 패키지는 건너뛰고 나머지만 올립니다.
    - 등록한 지 2일이 지났으면 설정이 만료됐습니다. 지우고 다시 등록한 뒤 다시 실행합니다.
 5. 이후 Version PR마다 병합하기 전에 **이 PR이 버전을 올리는 패키지 중 trusted publisher가 없는 것이 있는지** 확인합니다(npmjs.com 패키지 **Settings**, 또는 `npm trust list <패키지>`). 있으면 2단계처럼 그 패키지만 등록한 뒤 병합합니다. 다섯 패키지가 모두 한 번씩 워크플로로 배포되면 이 확인은 끝납니다.
