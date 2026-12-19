@@ -73,7 +73,7 @@ npm 조직 확보, 저장소 설정, 첫 배포, trusted publisher 등록 순서
 ## 4. 영향
 
 - GitHub 저장소 설정 「Allow GitHub Actions to create and approve pull requests」를 켜야 Version PR이 열린다.
-- `GITHUB_TOKEN`으로 연 Version PR에서는 CI(`ci.yml`)가 저절로 돌지 않는다. 사람이 PR을 닫았다 다시 열면 돈다.
+- `GITHUB_TOKEN`으로 열거나 갱신한 Version PR에서는 CI(`ci.yml`) 실행이 승인 대기로 만들어지고 잡은 돌지 않는다. 쓰기 권한이 있는 사람이 PR 병합 상자에서 「Approve workflows to run」을 눌러야 돈다(GitHub 문서 「GITHUB_TOKEN」의 「When GITHUB_TOKEN triggers workflow runs」).
 - Version PR 커밋은 github-actions[bot] 이름의 `Signed-off-by`를 커밋 메시지에 담는다. DCO GitHub App은 작성자가 Bot인 커밋을 검사하지 않으므로(dcoapp/app `lib/dco.js`) 통과에 필요하지는 않고, 사람 커밋 기준과 맞추려 둔다.
 - 변수 `NPM_TRUSTED_PUBLISHING`이 꺼져 있으면 Version PR을 병합해도 아무것도 올라가지 않는다. 실행은 성공으로 끝나고 `plan`의 notice로만 보인다.
 - 변수를 켰는데 Version PR이 올리는 패키지 중 trusted publisher가 없거나 만료된 것이 있으면 `publish` 잡이 그 패키지에서 인증 오류로 실패한다. 다른 패키지는 이미 올라가 있을 수 있다(changesets는 의존 순서 묶음 단위로 올리고 실패한 묶음에서 멈추며, 액션은 성공한 패키지의 태그와 GitHub Release를 만든다). 등록한 뒤 실패한 잡을 다시 실행하면 이미 올라간 버전은 건너뛰고 나머지만 올린다(`pack` 산출물은 30일 보존).
