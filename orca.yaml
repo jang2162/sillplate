@@ -13,3 +13,20 @@ scripts:
     fi
     pnpm install --frozen-lockfile
     npx -y @colbymchenry/codegraph init || echo "codegraph init 실패: 인덱스 없이 진행"
+  # 이 워크트리에서 띄운 기준 앱(examples/reference-app)만 내린다. Compose 가 컨테이너에 남기는 경로 라벨로 찾는다.
+  # 이름을 나누지 않은 프로젝트(reference-app)는 볼륨을 다른 워크트리와 함께 쓰므로 볼륨을 남긴다.
+  archive: |
+    if ! docker info >/dev/null 2>&1; then
+      echo 'Docker 에 닿지 않아 기준 앱 컨테이너를 정리하지 못했다'
+      exit 0
+    fi
+    dir="$ORCA_WORKTREE_PATH/examples/reference-app"
+    docker ps -a --filter "label=com.docker.compose.project.working_dir=$dir" \
+      --format '{{.Label "com.docker.compose.project"}}' | sort -u | while read -r project; do
+      if [ "$project" = reference-app ]; then
+        docker compose -p "$project" down </dev/null
+        echo '볼륨 reference-app_pgdata 는 남겼다. 쓰는 곳이 없으면 docker volume rm reference-app_pgdata 로 지운다'
+      else
+        docker compose -p "$project" down -v </dev/null
+      fi
+    done
