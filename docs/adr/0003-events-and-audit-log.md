@@ -1,8 +1,8 @@
 # ADR-0003 이벤트·감사 로그 형식
 
-- 상태: **결정됨** (2026-12-03, 8장 확인 항목 모두 제안대로 확정)
+- 상태: **결정됨** (2026-12-03, 「결정 기록」의 항목 모두 제안대로 확정)
 - 날짜: 2026-12-03
-- 관련: saas-guidelines 5장(감사 로그·SIEM), 12.2(`audit-log`, `webhooks`, `telemetry`), 12.4, ADR-0001(pg-boss), ADR-0002(2.9 platform 이벤트, 3.9 감사 대상)
+- 관련: saas-guidelines 「인증·조직 관리 기본 기능」(감사 로그·SIEM), 「공통 기능 배치」의 「공개」(`audit-log`, `webhooks`, `telemetry`), 「경계 영역」, ADR-0001(pg-boss), ADR-0002(「seat 집계와 platform 연동」, 「감사 로그 대상」)
 
 ## 1. 맥락
 
@@ -15,9 +15,9 @@ ADR-0002에서 platform으로 보낼 이벤트(`member.added` 등)와 감사 로
 | **감사 로그** | 고객(조직 관리자) | "누가 언제 무엇을 했나" 증명 | 성공·실패·거부 모두 | 서비스 DB, 변경 불가 |
 | **도메인 이벤트** | 시스템(내부 처리, platform, 고객 웹훅) | 상태 변화 통지 | 성공한 변경만 | 아웃박스 → 전달 후 정리 |
 | 운영 로그 | 우리(운영자) | 디버깅·장애 대응 | 요청·오류 | 로그 시스템(pino → OTel) |
-| 텔레메트리 | 우리 | 셀프호스트 버전 분포 등 | 익명 최소 항목 | 7.1 |
+| 텔레메트리 | 우리 | 셀프호스트 버전 분포 등 | 익명 최소 항목 | saas-guidelines 「텔레메트리 (결정)」 |
 
-이 문서는 앞의 두 가지(감사 로그, 도메인 이벤트)를 다룬다. 운영 로그는 4.6의 공통 규칙만 정한다.
+이 문서는 앞의 두 가지(감사 로그, 도메인 이벤트)를 다룬다. 운영 로그는 「운영 로그 공통 규칙」만 정한다.
 
 ## 2. 이벤트 이름 규칙
 
@@ -36,7 +36,7 @@ type AuditEvent = {
   id: string            // UUIDv7
   orgId: string | null  // 조직 밖 이벤트(인스턴스 관리 등)는 null
   occurredAt: string    // ISO 8601, UTC
-  action: string        // 이벤트 이름 (2장)
+  action: string        // 이벤트 이름 (「이벤트 이름 규칙」)
   outcome: 'success' | 'failure' | 'denied'
   actor: {
     type: 'user' | 'api_key' | 'service_account' | 'scim' | 'system' | 'operator'
@@ -45,7 +45,7 @@ type AuditEvent = {
     ip?: string         // 셀프호스트는 설정으로 수집 끄기 가능
     userAgent?: string
   }
-  impersonator?: { id: string; label: string }  // 운영자 대리 접속 시 (ADR-0002 3.8)
+  impersonator?: { id: string; label: string }  // 운영자 대리 접속 시 (ADR-0002 「조직 밖의 권한」)
   target?: { type: string; id: string; label: string }
   changes?: Record<string, { before: unknown; after: unknown }>  // 민감 필드는 마스킹
   context: { requestId: string; traceId?: string }
@@ -55,7 +55,7 @@ type AuditEvent = {
 
 ### 3.2 기록 대상
 
-ADR-0002 3.9에 더해 아래를 기록한다.
+ADR-0002 「감사 로그 대상」에 더해 아래를 기록한다.
 
 | 분류 | 이벤트 예 |
 |---|---|
@@ -92,7 +92,7 @@ await record(tx, ctx, {
 ### 3.5 변경 불가(append-only)
 
 - 앱 DB 역할 `app_user`는 감사 로그 테이블에 `INSERT`, `SELECT`만 가진다. `UPDATE`, `DELETE` 권한이 없다.
-- 조직 단위 RLS를 적용한다(ADR-0002 2.5).
+- 조직 단위 RLS를 적용한다(ADR-0002 「행 수준 보안(RLS)」).
 - 삭제는 보존 기간이 지난 파티션을 지우는 작업(`app_system`)만 한다.
 - 위변조 탐지용 해시 체인(레코드마다 이전 레코드 해시를 포함)은 **첫 버전에서 넣지 않고**, 스키마에 `hash` 컬럼 자리만 남긴다.
 
@@ -106,7 +106,7 @@ await record(tx, ctx, {
 | 셀프호스트 | 365일 (설정으로 변경·무제한 가능) |
 | 클라우드 | 모든 플랜 365일 동일 |
 
-- 조직이 영구 삭제되면(ADR-0002 2.8) 그 조직의 감사 로그도 함께 삭제한다.
+- 조직이 영구 삭제되면(ADR-0002 「라이프사이클」) 그 조직의 감사 로그도 함께 삭제한다.
 
 ### 3.7 조회·내보내기·전송
 
@@ -114,7 +114,7 @@ await record(tx, ctx, {
 |---|---|---|
 | 조회 | 화면 + API, 기간·행위자·동작·결과로 필터 | `audit-log:read` |
 | 내보내기 | CSV, JSON Lines. 내보내기 자체도 감사 로그에 기록 | `audit-log:export` |
-| SIEM 전송 | 웹훅(6장 형식) 또는 syslog(RFC 5424, TLS) 실시간 전송 | `audit-log:export` |
+| SIEM 전송 | 웹훅(「고객 웹훅」 형식) 또는 syslog(RFC 5424, TLS) 실시간 전송 | `audit-log:export` |
 
 ## 4. 도메인 이벤트
 
@@ -157,8 +157,8 @@ await record(tx, ctx, {
         ▼
 pg-boss 디스패처
  ├─ 내부 구독자 (예: 알림 이메일 발송)
- ├─ platform 전송 (cloud 모드만, ADR-0002 2.9 이벤트)
- ├─ 고객 웹훅 (6장)
+ ├─ platform 전송 (cloud 모드만, ADR-0002 「seat 집계와 platform 연동」의 이벤트)
+ ├─ 고객 웹훅 (아래 「고객 웹훅」 절)
  └─ SIEM 전송 (감사 로그 스트림을 선택한 조직)
 ```
 
@@ -213,7 +213,7 @@ CREATE INDEX ON audit_event (org_id, action, occurred_at DESC);
 ## 6. 고객 웹훅
 
 - 고객이 조직 설정에서 엔드포인트를 등록하고, 받을 이벤트 종류를 고른다.
-- 본문은 4.1의 CloudEvents 형식 그대로다.
+- 본문은 「형식: CloudEvents 1.0」 절의 형식 그대로다.
 - **서명:** Standard Webhooks 규격(`webhook-id`, `webhook-timestamp`, `webhook-signature` 헤더, HMAC-SHA256). 엔드포인트마다 서명 비밀값을 따로 두고 교체할 수 있다.
 - **재시도:** 지수 백오프로 최대 3일. 계속 실패하면 엔드포인트를 비활성화하고 관리자에게 알린다.
 - **보안:** 사설·예약 IP 대역으로의 전송을 막는다(SSRF 방지). 셀프호스트에서는 설정으로 허용할 수 있다.
@@ -222,10 +222,10 @@ CREATE INDEX ON audit_event (org_id, action, occurred_at DESC);
 
 ## 7. 영향
 
-- `core`에 `events`(스키마·이름 규칙), `audit-log`, `webhooks` 패키지를 둔다. 15장 1단계에서 `audit-log`와 `record()`를 먼저 만들고, 웹훅은 3단계에서 만든다.
-- ADR-0002 3.2·3.3 권한 목록에 `webhook:manage`를 추가했다.
+- `core`에 `events`(스키마·이름 규칙), `audit-log`, `webhooks` 패키지를 둔다. saas-guidelines 「구현 로드맵」의 1단계에서 `audit-log`와 `record()`를 먼저 만들고, 웹훅은 3단계에서 만든다.
+- ADR-0002 「권한 이름 규칙」과 「기본 역할」의 권한 목록에 `webhook:manage`를 추가했다.
 - 개인정보 처리 방침에 감사 로그의 IP·브라우저 정보 수집과 보존 기간(365일)을 적는다.
-- saas-guidelines 5장, 6장, 15.2를 이 문서에 맞게 고쳤다.
+- saas-guidelines 「인증·조직 관리 기본 기능」, 「보안·컴플라이언스·법무」, 「공통 설계 기준」을 이 문서에 맞게 고쳤다.
 
 ## 8. 결정 기록
 
@@ -236,4 +236,4 @@ CREATE INDEX ON audit_event (org_id, action, occurred_at DESC);
 | 3 | 감사 로그의 IP·브라우저 정보 | 저장한다. 셀프호스트는 설정으로 끌 수 있음. 개인정보 처리 방침에 명시 |
 | 4 | 감사 로그 보존 기간 | 셀프호스트 기본 365일(변경·무제한 가능), 클라우드 모든 플랜 365일 동일 |
 | 5 | 위변조 탐지 | 첫 버전은 DB 권한으로 변경 불가만 보장. 해시 체인은 `hash` 컬럼 자리만 예약 |
-| 6 | 고객 웹훅 | 첫 버전에 포함(15장 3단계). Standard Webhooks 서명 |
+| 6 | 고객 웹훅 | 첫 버전에 포함(saas-guidelines 「구현 로드맵」의 3단계). Standard Webhooks 서명 |

@@ -2,7 +2,7 @@
 
 - 상태: **결정됨** (2026-12-08, 2026-12-11 DCO 검사 범위 개정·DB 풀 연결 끊김 오류 처리 추가)
 - 날짜: 2026-12-08 (개정 2026-12-11)
-- 관련: saas-guidelines 15.3(0단계), ADR-0001(기술 스택), ADR-0004(설정), ADR-0005(DB 마이그레이션), ADR-0006(API와 오류), ADR-0002(2.5 RLS)
+- 관련: saas-guidelines 「구현 로드맵」의 0단계, ADR-0001(기술 스택), ADR-0004(설정), ADR-0005(DB 마이그레이션), ADR-0006(API와 오류), ADR-0002(「행 수준 보안(RLS)」)
 
 ## 1. 맥락
 
@@ -64,7 +64,9 @@
 - 동시 실행 방지: 전용 연결에서 세션 어드바이저리 잠금 `pg_advisory_lock(7020251208)`을 잡고 `finally`에서 푼다. 이 상수는 바꾸지 않는다. 같은 DB에 컨테이너가 동시에 시작하면 한쪽만 적용하고 다른 쪽은 기다렸다가 "적용할 것 없음"으로 끝난다.
 - 실행 순서는 core 소스 배열 순서이고, 그 뒤에 서비스 마이그레이터(`service.migrate()`)가 돈다.
 
-### 2.5 DB 모드 (ADR-0005 7장, ADR-0002 2.5 보강)
+### 2.5 DB 모드 (ADR-0005·ADR-0002 보강)
+
+ADR-0005 「RLS와 DB 역할」과 ADR-0002 「행 수준 보안(RLS)」을 보강한다.
 
 - 모드는 둘이다.
   - `roles`: 역할을 만들 수 있는 연결(슈퍼유저 등)일 때. NOLOGIN 역할 `app_owner`, `app_user`, `app_system`(`BYPASSRLS`)을 만든다.
@@ -74,10 +76,10 @@
 - `roles` 모드에서 마이그레이션 실행 중에는 `SET ROLE app_owner`로 객체를 만들어 소유자를 `app_owner`로 통일한다.
   - `SET ROLE app_owner`는 잠금 연결에서 core 파일을 실행할 때만 쓴다. 서비스 훅(`service.migrate`)은 풀의 다른 연결에서 로그인 사용자로 돌므로 서비스 객체의 소유자는 로그인 사용자다. 그래도 `FORCE ROW LEVEL SECURITY` 때문에 RLS를 따르고, `core.enable_tenant_rls`의 GRANT는 테이블 소유자 권한으로 실행된다.
   - 스키마 `core`와 `core.schema_migrations`·`core.db_mode`는 모드를 정하기 전에 로그인 사용자가 만들므로 로그인 사용자 소유다. `ensureDbMode`가 기록 테이블까지 먼저 만들고(호출 순서와 무관), `roles` 모드를 정할 때 `app_owner`에 `core` 스키마 `CREATE`와 `USAGE`(USAGE에만 GRANT OPTION — 0001이 `app_user`·`app_system`에 USAGE를 주기 위해), `core.schema_migrations`에 `SELECT, INSERT`, `core.db_mode`에 `SELECT`를 준다. 기록 행은 core 파일과 같은 트랜잭션에서 `app_owner`로 넣는다.
-  - `app_owner`는 `public`에 객체를 만들 권한이 없다. core 객체는 `core` 스키마에 둔다(ADR-0005 4장).
+  - `app_owner`는 `public`에 객체를 만들 권한이 없다. core 객체는 `core` 스키마에 둔다(ADR-0005 「Postgres 스키마 분리」).
 - 역할 판정은 보수적으로 한다. 현재 사용자가 슈퍼유저면 없는 역할을 만들고 세 역할을 `WITH INHERIT TRUE, SET TRUE`로 받는다. 슈퍼유저가 아니면 세 역할이 이미 있고 모두 `SET ROLE`할 수 있을 때만 `roles`다(PG16부터 CREATEROLE 사용자는 BYPASSRLS 역할을 만들 수 없다). `roles` 모드에서는 실행할 때마다 `app_user`에 SUPERUSER·BYPASSRLS가 없고 `app_system`에 BYPASSRLS가 있는지 확인한다.
 - `core.enable_tenant_rls(regclass)`는 `ENABLE`·`FORCE ROW LEVEL SECURITY`와 정책 `tenant_isolation`을 만들고 두 번 불러도 오류가 없다(정책은 `DROP POLICY IF EXISTS` 후 생성). 조직이 설정되지 않으면 아무 행도 보이지 않는다(fail closed).
-- 정책 식은 `org_id = NULLIF(current_setting('app.org_id', true), '')::uuid`다. `set_config(..., true)`로 설정한 값은 트랜잭션이 끝나면 미설정(NULL)이 아니라 빈 문자열로 남아, 같은 연결의 다음 트랜잭션에서 `::uuid` 변환이 오류를 낸다. 빈 문자열을 NULL로 바꿔 아무 행도 보이지 않게 한다(ADR-0002 2.5의 식을 이렇게 보강한다).
+- 정책 식은 `org_id = NULLIF(current_setting('app.org_id', true), '')::uuid`다. `set_config(..., true)`로 설정한 값은 트랜잭션이 끝나면 미설정(NULL)이 아니라 빈 문자열로 남아, 같은 연결의 다음 트랜잭션에서 `::uuid` 변환이 오류를 낸다. 빈 문자열을 NULL로 바꿔 아무 행도 보이지 않게 한다(ADR-0002 「행 수준 보안(RLS)」의 식을 이렇게 보강한다).
 - `roles` 모드의 `core.enable_tenant_rls`는 테이블 권한과 함께 테이블 열에 묶인 시퀀스(serial·identity)의 `USAGE`도 `app_user`·`app_system`에 준다.
 - `roles` 모드에서 `core.enable_tenant_rls`를 거치지 않은 테이블은 `app_user`·`app_system`이 읽을 수 없다. 조직과 무관한 조회용 테이블 등은 1단계에서 권한을 명시적으로 준다.
 - `withTenant`·`withSystem`은 바뀐 역할(roles) 또는 로그인 사용자(single)가 SUPERUSER·BYPASSRLS이면 트랜잭션을 롤백하고 거부한다. 슈퍼유저 로그인으로 roles DB에 `single`을 넘기는 실수가 모든 조직을 여는 일을 막는다. single 모드의 시스템 작업도 우회 속성이 아니라 정책의 `app.system` 조건으로만 우회한다. roles 모드의 `withSystem`은 `app_system`(BYPASSRLS)이 설계이므로 확인하지 않는다.

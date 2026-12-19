@@ -20,7 +20,22 @@ Every SaaS service rebuilds the same foundation: config validation, database mig
 
 ## Installation
 
-To use the packages in a service, install them from npm. See the [Service setup guide (Korean)](docs/guides/service-setup.md) for the full setup.
+Requirements: Node.js 24 or later, pnpm, PostgreSQL 16 or later
+
+Install the packages in your service.
+
+```bash
+pnpm add @sillplate/config @sillplate/db @sillplate/http @sillplate/telemetry
+pnpm add -D @sillplate/testing
+```
+
+Verify the installation. The command prints `ok`.
+
+```bash
+node -e "import('@sillplate/config').then(() => console.log('ok'))"
+```
+
+`@sillplate/http` also needs Fastify 5 or Hono 4 in your service. See the [Service setup guide (Korean)](docs/guides/service-setup.md) for the full setup.
 
 ### Working in this repository
 

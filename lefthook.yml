@@ -5,13 +5,13 @@ pre-commit:
   piped: true
   jobs:
     - name: fmt
-      glob: '*.{js,mjs,cjs,ts,tsx,mts,cts,json}'
+      glob: '*.{js,mjs,cjs,ts,tsx,mts,cts,json,yml,yaml,toml}'
       # 두 판 — oxfmt 는 사슬 호출을 첫 판 뒤 한 번 더 감싸는 일이 있다(한 판이면 pre-push 의 `--check` 가 빨강).
       run: pnpm exec oxfmt --no-error-on-unmatched-pattern {staged_files} && pnpm exec oxfmt --no-error-on-unmatched-pattern {staged_files}
       stage_fixed: true
     - name: lint
       glob: '*.{js,mjs,cjs,ts,tsx,mts,cts}'
-      run: pnpm exec oxlint {staged_files}
+      run: pnpm exec oxlint --no-error-on-unmatched-pattern {staged_files}
 
 # pre-commit 은 커밋이 건드린 파일만 본다 — 병합 · rebase 로 들어온 것과 설정이 바뀐 뒤의 드리프트는 여기서 잡는다.
 pre-push:
