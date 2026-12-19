@@ -30,7 +30,7 @@ PR을 열면 DCO 봇이 외부 기여자 커밋의 서명을 검사합니다. �
 - changeset 파일이 있으면 "chore: version packages" PR을 열거나 갱신합니다.
 - 그 PR이 병합되어 npm에 없는 버전이 생기면 빌드하고 npm에 배포합니다. 태그와 GitHub Release도 만듭니다. 이 배포는 저장소 변수 `NPM_TRUSTED_PUBLISHING`이 `true`일 때만 돕니다. 꺼져 있으면 배포 잡을 건너뛰고, 실행 요약에 "npm publish skipped" notice가 남습니다.
 
-Version PR은 `GITHUB_TOKEN`이 열기 때문에 CI가 저절로 돌지 않습니다. PR을 닫았다 다시 열어 CI를 돌린 뒤 병합합니다.
+Version PR은 `GITHUB_TOKEN`이 열고 갱신하기 때문에 CI가 승인 대기로 멈춰 있습니다. PR 병합 상자의 **Approve workflows to run**을 눌러 CI를 돌리고, 통과한 것을 본 뒤 병합합니다. 봇이 PR을 갱신하면 다시 승인합니다. 병합을 막는 설정이 없으므로, 승인하지 않고 병합하면 잡이 하나도 돌지 않은 채 들어갑니다.
 
 npm 토큰은 쓰지 않습니다. 시크릿 `NPM_TOKEN`을 만들지 않습니다.
 

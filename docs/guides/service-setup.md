@@ -113,7 +113,7 @@ pnpm add -D @sillplate/testing typescript @types/node@24 vitest
 pnpm 10은 설치할 때 `Ignored build scripts`(`protobufjs`, `ssh2`, `cpu-features`) 경고를 냅니다. 이 문서의 단계는 이 스크립트를 승인하지 않아도 동작합니다.
 
 > [!WARNING]
-> `@sillplate/*` 패키지는 모두 같은 버전으로 맞추세요. `@sillplate/db`와 `@sillplate/telemetry`는 `@sillplate/config`에 의존합니다. 버전이 갈려 `@sillplate/config`가 두 벌 설치되면 설정 메타데이터 레지스트리도 두 벌이 됩니다. 그러면 core 조각의 시크릿 가림과 공개 설정이 조용히 빠질 수 있습니다. `pnpm why @sillplate/config`로 한 벌인지 확인하세요.
+> `@sillplate/*` 패키지는 하나만 올리지 말고 모두 함께 최신으로 올리세요. 버전 번호는 패키지마다 따로 오르므로 서로 달라도 됩니다. `@sillplate/db`와 `@sillplate/telemetry`는 `@sillplate/config`에 의존합니다. 하나만 올려 `@sillplate/config`가 두 벌 설치되면 설정 메타데이터 레지스트리도 두 벌이 됩니다. 그러면 core 조각의 시크릿 가림과 공개 설정이 조용히 빠질 수 있습니다. `pnpm why @sillplate/config`로 한 벌인지 확인하세요.
 
 ## 설정
 
@@ -671,9 +671,9 @@ SERVICE_IMAGE=notes:local POSTGRES_PASSWORD=<비밀번호> docker compose down -
 
 ## 서비스가 지켜야 할 설계 규칙
 
-아래는 ADR이 서비스에 요구하는 것의 요약입니다. 요약과 ADR이 다르면 ADR이 우선합니다. 「0.1.0 제공」은 지금 배포된 패키지에 있는 것입니다.
+아래는 ADR이 서비스에 요구하는 것의 요약입니다. 요약과 ADR이 다르면 ADR이 우선합니다. 「core 제공」은 지금 배포된 패키지에 있는 것입니다.
 
-| ADR | 서비스가 할 일 | 0.1.0 제공 |
+| ADR | 서비스가 할 일 | core 제공 |
 | --- | --- | --- |
 | [ADR-0002 테넌트·권한](../adr/0002-tenant-and-permission-model.md) | 테넌트는 조직이고 앱 DB 안에서는 `org_id`로 식별합니다. 테넌트 테이블은 `org_id uuid NOT NULL`을 갖고 인덱스·고유 제약을 `org_id`로 시작합니다. 테넌트 데이터는 `withTenant`로만 접근합니다. 서비스 권한은 `resource:action` 이름으로 서비스가 정의합니다 | `withTenant`, `withSystem`, `core.enable_tenant_rls()` |
 | [ADR-0003 이벤트·감사 로그](../adr/0003-events-and-audit-log.md) | 이벤트 이름은 `<resource>.<과거형 동사>`입니다. 감사 로그는 상태 변경과 같은 트랜잭션에서 남깁니다. 로그에 비밀번호·토큰·고객 데이터 본문을 남기지 않습니다 | `createLogger`의 인증 헤더·쿠키·`password`·`secret` 마스킹 |
@@ -691,10 +691,11 @@ SERVICE_IMAGE=notes:local POSTGRES_PASSWORD=<비밀번호> docker compose down -
 업그레이드할 때는 다음 순서를 따르세요.
 
 1. 패키지마다 `CHANGELOG.md`를 읽으세요. GitHub 저장소의 `packages/<패키지>/CHANGELOG.md`에 있습니다.
-2. `@sillplate/*`를 모두 같은 버전으로 올리세요.
+2. `@sillplate/*`를 모두 함께 최신으로 올리세요. 버전 번호는 패키지마다 다르므로 한 번호로 맞추지 않습니다. `--latest`는 `package.json`의 범위를 넘어 minor도 올립니다.
 
    ```bash
-   pnpm up "@sillplate/*@<버전>"
+   pnpm up --latest "@sillplate/*"
+   pnpm why @sillplate/config   # 한 벌인지 확인
    ```
 
 3. 타입 검사와 테스트를 돌리세요.
@@ -702,7 +703,7 @@ SERVICE_IMAGE=notes:local POSTGRES_PASSWORD=<비밀번호> docker compose down -
 
 ## 아직 core가 제공하지 않는 것
 
-ADR에는 정해져 있지만 0.1.0 패키지에는 아직 없는 것입니다. 이것들을 서비스가 먼저 만들면 나중에 core와 갈라집니다.
+ADR에는 정해져 있지만 지금 배포된 패키지에는 아직 없는 것입니다. 이것들을 서비스가 먼저 만들면 나중에 core와 갈라집니다.
 
 - 인증(`auth`): Better Auth 연결, 사용자명·비밀번호·TOTP·패스키, 최초 관리자 생성, `admin` CLI(ADR-0007).
 - 조직·멤버 테이블: `core.organization` 등이 아직 없습니다. 그래서 서비스 테이블이 `REFERENCES core.organization(id)`로 외래 키를 걸 수 없습니다.
