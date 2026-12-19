@@ -16,6 +16,7 @@ SaaS 서비스들이 함께 쓰는 공통 라이브러리 모노레포입니다.
    - 0009 npm 배포
 2. `docs/guides/saas-guidelines.md` — 전체 가이드. 가이드는 장 번호가 아니라 절 제목으로 가리킵니다.
 3. `docs/guides/service-setup.md` — 서비스 저장소를 세우는 순서. 패키지의 공개 export·CLI 명령·`templates/`를 바꿀 때 이 가이드의 코드 조각과 설명도 함께 고칩니다.
+4. `docs/guides/configuration.md` — core 공통 환경 변수를 더하거나 바꿀 때. `pnpm gen`이 만드는 생성물이라 직접 고치지 않고 설정 스키마를 고칩니다.
 
 ## 작업 규칙
 
