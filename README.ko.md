@@ -1,4 +1,4 @@
-<!-- source: README.md @ v0.1.0 -->
+<!-- source: README.md @ blob 12a5b4a503fb (git hash-object README.md) -->
 [English](README.md) | **한국어**
 
 # sillplate
@@ -21,7 +21,22 @@ SaaS 서비스를 만드는 개발자를 위한 공통 TypeScript 라이브러�
 
 ## 설치
 
-서비스에서 쓰려면 npm에서 설치하세요. 처음부터 세우는 순서는 [서비스 시작 가이드](docs/guides/service-setup.md)에 있습니다.
+요구 사항: Node.js 24 이상, pnpm, PostgreSQL 16 이상
+
+서비스에 패키지를 설치하세요.
+
+```bash
+pnpm add @sillplate/config @sillplate/db @sillplate/http @sillplate/telemetry
+pnpm add -D @sillplate/testing
+```
+
+설치를 확인하세요. `ok`가 출력됩니다.
+
+```bash
+node -e "import('@sillplate/config').then(() => console.log('ok'))"
+```
+
+`@sillplate/http`를 쓰려면 서비스에 Fastify 5나 Hono 4도 있어야 합니다. 처음부터 세우는 순서는 [서비스 시작 가이드](docs/guides/service-setup.md)에 있습니다.
 
 ### 저장소에서 작업하기
 
