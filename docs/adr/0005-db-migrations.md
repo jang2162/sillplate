@@ -1,13 +1,13 @@
 # ADR-0005 DB 마이그레이션
 
-- 상태: **결정됨** (2026-12-07, 10장 확인 항목 모두 제안대로 확정; 개정 2026-12-08, 0단계 검증 결과)
+- 상태: **결정됨** (2026-12-07, 「결정 기록」의 항목 모두 제안대로 확정; 개정 2026-12-08, 0단계 검증 결과)
 - 날짜: 2026-12-07
-- 관련: saas-guidelines 7장(업그레이드 정책), 12.2(`db`), ADR-0001(PostgreSQL, pg-boss), ADR-0002(2.5 RLS, 2.10.1 core는 Postgres 필수), ADR-0003(감사 로그 파티션), ADR-0004(설정)
+- 관련: saas-guidelines 「셀프호스트 배포·릴리스 정책」, 「공통 기능 배치」의 「공개」(`db`), ADR-0001(PostgreSQL, pg-boss), ADR-0002(「행 수준 보안(RLS)」, 「core 패키지의 DB 요구 사항」), ADR-0003(감사 로그 파티션), ADR-0004(설정)
 
 ## 1. 맥락
 
 - core 패키지(인증·조직, 감사 로그, 아웃박스, 웹훅, API 토큰 등)가 자기 테이블을 갖고, 서비스는 그 위에 자기 테이블을 만든다.
-- 서비스마다 DB 도구가 다르다: ERDD·dodok.chat은 Drizzle, wirebound는 Kysely. 이 선택은 서비스에 맡긴다(ADR-0001 3장).
+- 서비스마다 DB 도구가 다르다: ERDD·dodok.chat은 Drizzle, wirebound는 Kysely. 이 선택은 서비스에 맡긴다(ADR-0001 「서비스가 고르는 것」).
 - 셀프호스트 사용자는 버전을 건너뛰어 업그레이드하기도 한다.
 - 클라우드는 무중단 배포(롤링)를 한다. 잠깐 동안 이전 버전과 새 버전 코드가 같은 DB를 쓴다.
 
@@ -50,7 +50,7 @@ Postgres DB (서비스 하나)
 
 - 이름 충돌을 막는다. 예: ERDD는 지금 자체 `org` 관련 테이블이 있다.
 - 서비스 ORM 도구가 core 테이블을 "모르는 테이블"로 보고 지우려 하는 사고를 막는다. **서비스 도구는 `public` 스키마만 관리하도록 설정한다**(예: drizzle-kit의 스키마 필터. Drizzle 1.0부터 기본값이 "모든 스키마"이므로 반드시 지정).
-- Better Auth 테이블을 `core` 스키마에서 쓰는 구성은 15장 0단계에서 실제로 검증한다. 문제가 있으면 `public` 스키마 + `core_` 테이블 접두어로 대신한다.
+- Better Auth 테이블을 `core` 스키마에서 쓰는 구성은 saas-guidelines 「구현 로드맵」의 0단계에서 실제로 검증한다. 문제가 있으면 `public` 스키마 + `core_` 테이블 접두어로 대신한다.
 - 0단계 검증(2026-12-08): Better Auth(1.7.30) Kysely 어댑터가 `database: { dialect, type: 'postgres', schemaName: 'core' }` 설정으로 core 스키마에서 동작함(`kysely.withSchema()`를 직접 넘기지 않고 `schemaName` 옵션 사용, `public`에는 Better Auth 테이블이 생기지 않음). drizzle-kit(1.0.0-rc.6)은 `schemaFilter: ['public']`로 core가 보존되고, 필터를 빼면 `core` 스키마와 `core.schema_migrations`·`core.db_mode` 삭제를 시도함 — tests/compat
 - Kysely `Migrator`는 스키마를 비교하지 않고 서비스가 작성한 마이그레이션 파일의 `up(db)`만 실행하므로 core 스키마를 지우지 않는다. 기록 테이블의 스키마는 `migrationTableSchema`로 정하고, 한 번 정한 값은 바꾸지 않는다(kysely 0.29.9 `dist/migration/migrator.js`의 `getMigrations`와 `up(db)` 호출, `migrator.d.ts`의 `migrationTableSchema` 주석에서 확인).
 
@@ -62,7 +62,7 @@ Postgres DB (서비스 하나)
 | 시작 시 자동 실행 | 컨테이너 하나로 띄우는 단순 셀프호스트 | `MIGRATE_ON_START=true`. advisory lock으로 동시 실행 방지 |
 
 - `<서비스> migrate`는 core 마이그레이션 → 서비스 마이그레이션 순서로 한 번에 실행한다. 서비스가 자기 도구를 연결하는 지점(훅)을 core `db` 패키지가 제공한다.
-- **앱은 시작할 때 미적용 마이그레이션이 있으면 시작을 거부**하고, 실행할 명령을 알려 준다(ADR-0004 7장과 같은 방식의 오류 메시지).
+- **앱은 시작할 때 미적용 마이그레이션이 있으면 시작을 거부**하고, 실행할 명령을 알려 준다(ADR-0004 「검증」과 같은 방식의 오류 메시지).
 - `<서비스> migrate status`로 적용된 것과 남은 것을 보여 준다.
 
 ## 6. 변경 규칙
@@ -70,7 +70,7 @@ Postgres DB (서비스 하나)
 ### 6.1 앞으로만 진행
 
 - 되돌리는(down) 마이그레이션은 만들지 않는다.
-- 문제가 생기면 **고치는 마이그레이션을 새로 낸다.** 데이터 손상은 백업·시점 복구로 대응한다(14장 19번).
+- 문제가 생기면 **고치는 마이그레이션을 새로 낸다.** 데이터 손상은 백업·시점 복구로 대응한다(saas-guidelines 「백업 위치」).
 
 ### 6.2 무중단을 위한 두 단계 변경
 
@@ -90,7 +90,7 @@ Postgres DB (서비스 하나)
 - 같은 메이저 안에서는 **어느 버전에서든 최신으로 바로 올라갈 수 있다.** 모든 마이그레이션을 유지하기 때문이다.
 - 메이저 버전을 올릴 때 이전 마이그레이션을 **기준 스키마 하나로 합친다**(squash).
 - 그래서 메이저를 건너뛸 수는 없다. 예: 1.x → 3.x로 가려면 1.x 마지막 → 2.x 마지막 → 3.x 순서로 올린다. 실행기가 이를 검사해서 안내한다.
-- 이 규칙을 saas-guidelines 7장에 반영했다.
+- 이 규칙을 saas-guidelines 「셀프호스트 배포·릴리스 정책」에 반영했다.
 
 ## 7. RLS와 DB 역할
 
@@ -104,13 +104,13 @@ CREATE TABLE document ( id uuid PRIMARY KEY, org_id uuid NOT NULL REFERENCES cor
 SELECT core.enable_tenant_rls('public.document');   -- RLS 켜기 + FORCE + tenant_isolation 정책 + app_user 권한
 ```
 
-- ADR-0002 4장의 "RLS 미적용 테이블 탐지 테스트"가 `org_id` 컬럼이 있는데 정책이 없는 테이블을 찾아낸다.
+- ADR-0002 「테스트」의 "RLS 미적용 테이블 탐지 테스트"가 `org_id` 컬럼이 있는데 정책이 없는 테이블을 찾아낸다.
 
 ### 7.2 DB 역할
 
 | 모드 | 역할 | 사용처 |
 |---|---|---|
-| **역할 분리 (기본)** | `app_owner`(마이그레이션), `app_user`(앱), `app_system`(조직을 가로지르는 작업) — ADR-0002 2.5 | 클라우드, 역할을 만들 수 있는 셀프호스트 |
+| **역할 분리 (기본)** | `app_owner`(마이그레이션), `app_user`(앱), `app_system`(조직을 가로지르는 작업) — ADR-0002 「행 수준 보안(RLS)」 | 클라우드, 역할을 만들 수 있는 셀프호스트 |
 | 단일 계정 | DB 계정 하나. 테이블에 `FORCE ROW LEVEL SECURITY`를 걸어 소유자도 RLS를 따르게 하고, 시스템 작업은 트랜잭션 변수(`app.system = on`)로만 우회 | 역할을 만들 수 없는 관리형 DB를 쓰는 셀프호스트 |
 
 - `<서비스> migrate`는 역할 생성 권한이 있으면 역할을 만들고, 없으면 단일 계정 모드로 동작한다. 어느 모드인지 시작 로그와 `config check`에 표시한다.
@@ -120,7 +120,7 @@ SELECT core.enable_tenant_rls('public.document');   -- RLS 켜기 + FORCE + tena
 
 - **빈 DB에서 전체 적용:** core + 서비스 마이그레이션을 처음부터 실행.
 - **업그레이드 테스트:** 직전 릴리스의 스키마와 데이터 샘플을 복원한 뒤 새 마이그레이션 적용.
-- **N-1 호환 테스트:** 새 스키마에 직전 릴리스 코드의 주요 테스트를 실행(6.2 규칙 확인).
+- **N-1 호환 테스트:** 새 스키마에 직전 릴리스 코드의 주요 테스트를 실행(「무중단을 위한 두 단계 변경」의 규칙 확인).
 - **스키마 비교:** 적용 결과를 덤프해서 저장소의 기대 스키마와 비교.
 - **RLS 탐지 테스트:** 7.1.
 - 체크섬 변경 검사: 이미 릴리스된 마이그레이션 파일이 수정되면 실패.
@@ -129,7 +129,7 @@ SELECT core.enable_tenant_rls('public.document');   -- RLS 켜기 + FORCE + tena
 
 - core `db` 패키지: 실행기, 체크섬, advisory lock, `migrate`·`migrate status` 명령, 서비스 도구 연결 훅, 메이저 건너뛰기 검사, `enable_tenant_rls`, 역할 생성·단일 계정 모드.
 - 각 서비스: 마이그레이션 도구를 `public` 스키마로 제한, `<서비스> migrate` 명령에 연결, 기존 자체 인증·조직 테이블을 core 테이블로 옮기는 마이그레이션(서비스 준비 시).
-- saas-guidelines 7장, 12.2, 15.2를 이 문서에 맞게 고쳤다.
+- saas-guidelines 「셀프호스트 배포·릴리스 정책」, 「공통 기능 배치」의 「공개」, 「공통 설계 기준」을 이 문서에 맞게 고쳤다.
 
 ## 10. 결정 기록
 

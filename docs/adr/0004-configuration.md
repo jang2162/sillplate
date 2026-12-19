@@ -1,12 +1,12 @@
 # ADR-0004 설정 규칙
 
-- 상태: **결정됨** (2026-12-07, 11장 확인 항목 모두 제안대로 확정)
+- 상태: **결정됨** (2026-12-07, 「결정 기록」의 항목 모두 제안대로 확정)
 - 날짜: 2026-12-07
-- 관련: saas-guidelines 4.2(배포 모드), 11.3(이미지 하나), 12.2(`config`, `instance-admin`), 13.1(시크릿 주입), ADR-0002(2.10), ADR-0003(보존·IP 설정)
+- 관련: saas-guidelines 「배포 모드」, 「저장소·코드 분리 정책」의 「규칙」(이미지 하나), 「공통 기능 배치」의 「공개」(`config`, `instance-admin`), 「AWS 인프라」의 「원칙」(시크릿 주입), ADR-0002(「DB 밖의 데이터와 core 공통 요구 사항」), ADR-0003(보존·IP 설정)
 
 ## 1. 맥락
 
-- 클라우드와 셀프호스트가 **같은 이미지**를 쓰고, 차이는 설정으로만 만든다(11.3).
+- 클라우드와 셀프호스트가 **같은 이미지**를 쓰고, 차이는 설정으로만 만든다(saas-guidelines 「저장소·코드 분리 정책」의 「규칙」).
 - 셀프호스트 사용자가 직접 설정을 쓰므로, 잘못된 설정은 시작할 때 바로 알려 줘야 한다.
 - core 패키지 여러 개가 각자 설정을 갖고, 서비스가 그것을 합쳐 쓴다.
 - 현재 5개 서비스의 환경 변수 이름 규칙이 서로 다르다.
@@ -47,10 +47,10 @@
 | `PUBLIC_URL` | ✓ | | 외부에서 접속하는 주소. 링크·쿠키·OIDC 콜백·웹훅 `dataschema` 생성에 사용 |
 | `HOST`, `PORT` | | `0.0.0.0`, `3000` | |
 | `TRUST_PROXY` | | (없음) | 신뢰할 프록시 IP·대역. 실제 클라이언트 IP 판단(감사 로그, rate limit) |
-| `DATABASE_URL` | ✓ | | PostgreSQL (ADR-0002 2.10.1) |
+| `DATABASE_URL` | ✓ | | PostgreSQL (ADR-0002 「core 패키지의 DB 요구 사항」) |
 | `DATABASE_POOL_MAX` | | `10` | |
 | `AUTH_SECRET` | ✓ | | 세션·토큰 서명용. 32바이트 이상. Better Auth 비밀 키로 전달 |
-| `SECRET_ENCRYPTION_KEYS` | ✓ | | DB에 저장하는 비밀값 암호화 키 목록(6장) |
+| `SECRET_ENCRYPTION_KEYS` | ✓ | | DB에 저장하는 비밀값 암호화 키 목록(「DB에 저장하는 비밀값」) |
 | `SMTP_URL` 또는 `SMTP_HOST`·`SMTP_PORT`·`SMTP_USER`·`SMTP_PASSWORD` | | | 운영 설정으로도 가능 |
 | `MAIL_FROM` | | | 발신 주소 |
 | `STORAGE_DRIVER` | | `fs` | `fs` \| `s3` |
@@ -58,19 +58,19 @@
 | `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_FORCE_PATH_STYLE` | `s3`일 때 | | |
 | `LOG_LEVEL`, `LOG_FORMAT` | | `info`, `json` | |
 | `OTEL_*` | | | OpenTelemetry 표준 변수 그대로 |
-| `TELEMETRY_DISABLED` | | `false` | 7.1 |
+| `TELEMETRY_DISABLED` | | `false` | saas-guidelines 「텔레메트리 (결정)」 |
 | `AUDIT_RETENTION_DAYS` | | `365` | ADR-0003, 운영 설정 가능 |
 | `AUDIT_LOG_IP` | | `true` | ADR-0003, 운영 설정 가능 |
-| `WEBHOOK_ALLOW_PRIVATE_NETWORKS` | | `false` | ADR-0003 6장, 운영 설정 가능 |
+| `WEBHOOK_ALLOW_PRIVATE_NETWORKS` | | `false` | ADR-0003 「고객 웹훅」, 운영 설정 가능 |
 | `SIGNUP_MODE` | | `invite` (셀프호스트) / `open` (클라우드) | `open` \| `invite` \| `disabled`, 운영 설정 가능 |
-| `INITIAL_ADMIN_USERNAME`, `INITIAL_ADMIN_PASSWORD`, `INITIAL_ADMIN_EMAIL` | 관리자가 없을 때 (이메일은 선택) | | 셀프호스트 전용. 첫 실행 시 인스턴스 관리자 생성, 첫 로그인에 비밀번호 강제 변경. 생성 후에는 무시. `cloud`에서 설정하면 시작 실패 (ADR-0007 6장) |
-| `AUTH_MAGIC_LINK_ENABLED`, `AUTH_SOCIAL_<공급자>_CLIENT_ID`·`_CLIENT_SECRET` 등 | | | 확장 인증 수단. 필요한 외부 자원이 없으면 자동 비활성 (ADR-0007 8장) |
+| `INITIAL_ADMIN_USERNAME`, `INITIAL_ADMIN_PASSWORD`, `INITIAL_ADMIN_EMAIL` | 관리자가 없을 때 (이메일은 선택) | | 셀프호스트 전용. 첫 실행 시 인스턴스 관리자 생성, 첫 로그인에 비밀번호 강제 변경. 생성 후에는 무시. `cloud`에서 설정하면 시작 실패 (ADR-0007 「최초 관리자 생성」) |
+| `AUTH_MAGIC_LINK_ENABLED`, `AUTH_SOCIAL_<공급자>_CLIENT_ID`·`_CLIENT_SECRET` 등 | | | 확장 인증 수단. 필요한 외부 자원이 없으면 자동 비활성 (ADR-0007 「확장 구조」) |
 | `PLATFORM_URL`, `PLATFORM_SERVICE_ID`, `PLATFORM_CREDENTIAL` | `cloud`일 때 | | 없으면 시작 실패 |
 
 ## 5. 시크릿
 
 - 시크릿 변수는 모두 **`_FILE` 변형**을 지원한다. 예: `AUTH_SECRET_FILE=/run/secrets/auth_secret`. Docker secrets, Kubernetes Secret 볼륨과 맞춘다. 둘 다 있으면 시작 실패.
-- 클라우드에서는 Secrets Manager 값을 ECS 태스크 환경 변수로 넣는다(13.1). 앱은 출처를 구분하지 않는다.
+- 클라우드에서는 Secrets Manager 값을 ECS 태스크 환경 변수로 넣는다(saas-guidelines 「AWS 인프라」의 「원칙」). 앱은 출처를 구분하지 않는다.
 - 시크릿은 로그, 오류 메시지, 설정 확인 출력에서 항상 `****`로 가린다. 스키마에서 `secret: true`로 선언한다.
 
 ## 6. DB에 저장하는 비밀값
@@ -127,7 +127,7 @@ export const config = loadConfig({
 - core `crypto`(또는 `config` 안의 모듈): `SECRET_ENCRYPTION_KEYS` 기반 암호화·복호화, 재암호화 명령.
 - `instance-admin`: 운영 설정 화면, "환경 변수로 고정됨" 표시.
 - 각 서비스: core 도입 시 기존 변수를 별칭으로 등록하고, `VITE_*` 빌드 시점 값을 `/api/config`로 옮긴다.
-- saas-guidelines 12.2, 15.2를 이 문서에 맞게 고쳤다.
+- saas-guidelines 「공통 기능 배치」의 「공개」, 「공통 설계 기준」을 이 문서에 맞게 고쳤다.
 
 ## 11. 결정 기록
 

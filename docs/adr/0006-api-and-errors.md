@@ -1,14 +1,14 @@
 # ADR-0006 API·오류 규칙
 
-- 상태: **결정됨** (2026-12-07, 11장 확인 항목 모두 제안대로 확정. 2026-12-08 5.1에 `bad_request` 추가. 2026-12-11 3.1 조직 경로 예약 범위 개정)
+- 상태: **결정됨** (2026-12-07, 「결정 기록」의 항목 모두 제안대로 확정. 2026-12-08 「상태 코드와 공통 `code`」에 `bad_request` 추가. 2026-12-11 「경로」의 조직 경로 예약 범위 개정)
 - 날짜: 2026-12-07 (개정 2026-12-08, 2026-12-11)
-- 관련: ADR-0001(Zod → OpenAPI), ADR-0002(조직 식별, 권한, API 토큰), ADR-0003(웹훅 형식), ADR-0004(`/api/config`), saas-guidelines 12.8(`saas` 서버 API)
+- 관련: ADR-0001(Zod → OpenAPI), ADR-0002(조직 식별, 권한, API 토큰), ADR-0003(웹훅 형식), ADR-0004(`/api/config`), saas-guidelines 「`saas` headless 라이브러리」(서버 API)
 
 ## 1. 맥락
 
 - core 패키지가 각 서비스 안에 HTTP API를 붙인다: 인증, 조직·멤버, 감사 로그, 웹훅, API 토큰, SSO·SCIM, 설정(`/api/config`), 결제(`saas`).
 - 서비스마다 API 방식이 다르다. ERDD는 tRPC, 나머지는 REST다.
-- 고객은 API 토큰으로 core API와 서비스 API를 직접 호출한다(ADR-0002 3.6).
+- 고객은 API 토큰으로 core API와 서비스 API를 직접 호출한다(ADR-0002 「API 토큰과 서비스 계정」).
 
 ## 2. 적용 범위
 
@@ -16,7 +16,7 @@
 |---|---|
 | core가 제공하는 API | **필수** |
 | 서비스의 외부 공개 API (API 토큰으로 호출, 문서로 공개) | **필수** |
-| 서비스 화면 전용 내부 API (tRPC 등) | 자유. 단 오류 코드(5장)와 권한 확인은 맞춘다 |
+| 서비스 화면 전용 내부 API (tRPC 등) | 자유. 단 오류 코드(「오류 형식」)와 권한 확인은 맞춘다 |
 | MCP 엔드포인트 | 프로토콜이 따로 있으므로 제외. 인증은 같은 API 토큰과 권한을 쓴다 |
 
 ## 3. 경로와 버전
@@ -40,9 +40,9 @@
 - core 리소스 이름 목록의 정본은 `@sillplate/http`의 `RESERVED_ORG_RESOURCES`(`packages/http/src/reserved.ts`)다. 이름마다 근거 ADR·절이 그 자리에 있다. 목록에 이름을 더하면 그 이름을 쓰던 서비스 라우트가 시작할 때 거부되므로, 계획만 있는 core 기능의 이름까지 미리 넣는다. core의 하위 기능은 새 이름을 만들지 않고 기존 이름 아래에 둔다(청구서는 `billing/` 아래, SCIM 그룹은 `scim/` 아래).
 - 충돌 검사는 라우트 패턴의 `{orgSlug}` 자리에 무엇이 오든(파라미터 이름, 고정 slug) 리소스 이름 자리를 본다. 대소문자와 연속한 `/`는 무시하고 비교한다(프레임워크가 그렇게 라우팅하도록 설정될 수 있다). 이름 자리가 파라미터나 와일드카드여서 core 이름과도 맞을 수 있는 패턴(`/api/v1/orgs/:orgSlug/:resource`, `/api/v1/orgs/:orgSlug/*`)과, `{orgSlug}` 자리의 와일드카드·정규식 제약(여러 세그먼트와 맞을 수 있다)은 예약으로 본다. 서비스 리소스 이름 뒤의 와일드카드(`/api/v1/orgs/:orgSlug/notes/*`)는 서비스 것이다.
 - 이 규칙의 대가: Hono 어댑터는 미들웨어 경로와 라우트를 구별하지 못해 조직 단위 미들웨어(`/api/v1/orgs/:orgSlug/*`)도 거부한다. 서비스는 조직 확인 미들웨어를 리소스마다 걸어야 하고, 빠뜨린 리소스는 조직 확인 없이 열린다. Fastify는 플러그인 prefix 안의 훅으로 조직 단위에 걸 수 있다.
-- 조직은 ID 대신 slug로 지정할 수 있다(ADR-0002 2.6). API 토큰은 토큰에 묶인 조직과 경로의 조직이 다르면 거부한다.
+- 조직은 ID 대신 slug로 지정할 수 있다(ADR-0002 「요청 컨텍스트」). API 토큰은 토큰에 묶인 조직과 경로의 조직이 다르면 거부한다.
 - 경로의 리소스 이름은 복수형, 소문자, `-` 구분(`audit-events`, `api-keys`).
-- saas-guidelines 12.8의 결제 API 경로를 `/api/v1/orgs/{orgSlug}/billing/*`로 바꿨다.
+- saas-guidelines 「`saas` headless 라이브러리」의 결제 API 경로를 `/api/v1/orgs/{orgSlug}/billing/*`로 바꿨다.
 
 ### 3.2 버전
 
@@ -62,7 +62,7 @@
 | 열거값 | 소문자 `snake_case` (`past_due`, `read_only`) |
 | 빈 값 | 필드를 빼지 않고 `null` |
 | 단일 리소스 응답 | 객체를 그대로 반환 (감싸지 않음) |
-| 목록 응답 | `{ "data": [...], "nextCursor": "..." \| null }` (6장) |
+| 목록 응답 | `{ "data": [...], "nextCursor": "..." \| null }` (「목록과 페이지네이션」) |
 
 ## 5. 오류 형식
 
@@ -85,7 +85,7 @@
 
 - **화면은 `code`로 문구를 정한다**(i18n 키). `title`·`detail`은 사람이 읽는 영어 설명이고, 화면 문구로 쓰지 않는다.
 - `code`는 한번 정하면 바꾸지 않는다. 문서에 목록을 공개한다.
-- 500 오류에는 내부 정보(스택, SQL)를 넣지 않는다. `requestId`로 운영 로그를 찾는다(ADR-0003 4.6).
+- 500 오류에는 내부 정보(스택, SQL)를 넣지 않는다. `requestId`로 운영 로그를 찾는다(ADR-0003 「운영 로그 공통 규칙」).
 
 ### 5.1 상태 코드와 공통 `code`
 
@@ -95,14 +95,14 @@
 | 401 | `unauthenticated` | 로그인·토큰 없음 또는 만료 |
 | 403 | `permission_denied` | 권한 없음 (`authorize()` 실패, ADR-0002) |
 | 403 | `token_org_mismatch` | API 토큰의 조직과 경로의 조직이 다름 |
-| 403 | `password_change_required` | 최초 관리자·임시 비밀번호로 로그인한 제한 세션. 비밀번호 변경 전까지 다른 요청 불가 (ADR-0007 6.3) |
+| 403 | `password_change_required` | 최초 관리자·임시 비밀번호로 로그인한 제한 세션. 비밀번호 변경 전까지 다른 요청 불가 (ADR-0007 「첫 로그인」) |
 | **402** | `entitlement_required` | 플랜에서 허용하지 않는 기능 (`feature` 포함) |
 | **402** | `limit_exceeded` | 한도 초과 (`resource`, `limit`, `usage` 포함) |
 | **402** | `billing_read_only` | 결제 실패·체험 종료로 읽기 전용 상태 (`status` 포함) |
 | 404 | `not_found` | 없음. **다른 조직의 리소스도 404**로 답한다(존재 여부를 드러내지 않음) |
 | 409 | `conflict` | 중복, 상태 충돌 |
-| 412 | `precondition_failed` | `If-Match` 불일치 (7.2) |
-| 422 | `idempotency_key_reused` | 같은 멱등 키에 다른 요청 본문 (7.1) |
+| 412 | `precondition_failed` | `If-Match` 불일치 (「동시 수정 방지」) |
+| 422 | `idempotency_key_reused` | 같은 멱등 키에 다른 요청 본문 (「멱등 키」) |
 | 429 | `rate_limited` | 요청 한도 초과 (`Retry-After` 헤더) |
 | 4xx (표에 없는 상태) | `bad_request` | 프레임워크가 거부한 요청(메서드·본문 크기·형식 등). 상태 코드는 그대로 둔다 |
 | 500 | `internal_error` | 서버 오류 |
@@ -151,14 +151,14 @@
 - core와 서비스 공개 API는 Zod 스키마에서 **OpenAPI 3.1**을 생성한다(ADR-0001). 생성 도구는 서비스의 백엔드 프레임워크에 맞춘다(Fastify·Hono 어댑터).
 - 각 서비스는 `/api/v1/openapi.json`을 제공하고, 문서 사이트(`docs.<서비스 도메인>`)에서 보여 준다.
 - 오류 `code` 목록과 `type` URL 문서 페이지를 함께 생성한다.
-- CI에서 직전 릴리스의 OpenAPI와 비교해 **깨지는 변경을 자동으로 찾아** 실패시킨다(3.2 규칙 강제).
+- CI에서 직전 릴리스의 OpenAPI와 비교해 **깨지는 변경을 자동으로 찾아** 실패시킨다(「버전」의 규칙 강제).
 
 ## 10. 영향
 
 - core: 경로 충돌 검사, Problem Details 오류 변환, 커서 페이지네이션 도우미, 멱등 키 미들웨어, ETag 도우미, 요청 ID·요청 한도 미들웨어, OpenAPI 생성·호환성 검사. Fastify·Hono 어댑터 양쪽에 제공.
 - `saas`: 서버 API 경로를 `/api/v1/orgs/{orgSlug}/billing/*`로 바꾸고, 결제·한도 거부를 402 + `code`로 반환.
 - 서비스: 외부 공개 API를 이 규칙에 맞춘다. 화면 전용 tRPC는 유지하되 오류 `code`를 맞춘다.
-- saas-guidelines 12.6, 12.8, 15.2를 이 문서에 맞게 고쳤다.
+- saas-guidelines 「UI 배치」, 「`saas` headless 라이브러리」, 「공통 설계 기준」을 이 문서에 맞게 고쳤다.
 
 ## 11. 결정 기록
 
