@@ -62,7 +62,7 @@
 
 ### 2.5 사람이 하는 일
 
-npm 조직 확보, 저장소 설정, 첫 배포, trusted publisher 등록 순서는 `CONTRIBUTING.md` 「릴리스」 절에 둔다.
+배포가 기대는 설정, 새 패키지의 첫 배포, trusted publisher 등록 순서는 `CONTRIBUTING.md` 「릴리스」 절에 둔다.
 
 ## 3. 근거
 
