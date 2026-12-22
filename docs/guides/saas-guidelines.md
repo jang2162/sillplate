@@ -119,7 +119,7 @@ Q2. 우리가 외부 비용(트래픽, API, 저장 공간, 발송)을 부담하�
 - 체험이 끝나면 **읽기 전용**으로 전환하고, 이후 일정은 「결제 실패 라이프사이클」의 일정(D+14 이후)과 같다.
 - 데이터 내보내기는 어느 단계에서든 항상 가능하다.
 - 오픈소스·비영리·교육 특별 프로그램은 두지 않는다.
-- 개인 모델(3B)은 상시 Free 플랜을 둔다. 팀 모델과 정책이 다르다.
+- 개인 모델(「개인 단위 모델」)은 상시 Free 플랜을 둔다. 팀 모델과 정책이 다르다.
 
 ### 3.3 인원 증감 정산
 
@@ -363,7 +363,7 @@ flowchart LR
 
 - 기본: 공유 Postgres + `org_id` 컬럼 + Row Level Security. 세부 규칙은 `adr/0002-tenant-and-permission-model.md`
 - 대형 고객: 전용 DB 또는 전용 스키마로 옮길 수 있는 경로를 유지
-- 모든 테이블·캐시 키·스토리지 경로에 tenant 접두어
+- 모든 테넌트 테이블은 `org_id` 컬럼으로, 캐시 키·스토리지 경로는 조직 ID가 든 접두어로 구분한다(ADR-0002 「저장소별 테넌트 격리 규칙」)
 - 데이터 리전 필드를 테넌트에 처음부터 둔다(초기값은 서울). 테넌트를 다른 리전으로 옮기는 기능을 `data-portability`로 구현한다(「리전과 개인정보」)
 
 ### 4.4 Entitlements
@@ -485,14 +485,14 @@ flowchart LR
 
 | 패키지 | 역할 | 셀프호스트 동작 |
 |---|---|---|
-| `@org/auth` | 인증·조직·SSO·SCIM·2FA·패스키 | 그대로 동작 |
-| `@org/entitlements` | `allows()` / `limit()` 인터페이스 | 항상 허용 |
-| `@org/billing-client` | 플랜 조회, 사용량 보고 | no-op |
-| `@org/audit-log` | 감사 이벤트 기록·내보내기 | 그대로 동작 |
-| `@org/telemetry` | OTel 설정, 텔레메트리 동의 처리 | 설정에 따름 |
-| `@org/mailer` | 이메일 템플릿, 발송 어댑터 | 운영자의 SMTP |
-| `@org/storage` | S3 호환 스토리지 어댑터 | 운영자의 스토리지 |
-| `@org/ui` | 공통 UI 컴포넌트 | 그대로 동작 |
+| `@sillplate/auth` | 인증·조직·SSO·SCIM·2FA·패스키 | 그대로 동작 |
+| `@sillplate/entitlements` | `allows()` / `limit()` 인터페이스 | 항상 허용 |
+| `@sillplate/billing-client` | 플랜 조회, 사용량 보고 | no-op |
+| `@sillplate/audit-log` | 감사 이벤트 기록·내보내기 | 그대로 동작 |
+| `@sillplate/telemetry` | OTel 설정, 텔레메트리 동의 처리 | 설정에 따름 |
+| `@sillplate/mailer` | 이메일 템플릿, 발송 어댑터 | 운영자의 SMTP |
+| `@sillplate/storage` | S3 호환 스토리지 어댑터 | 운영자의 스토리지 |
+| `@sillplate/ui` | 공통 UI 컴포넌트 | 그대로 동작 |
 
 ---
 
@@ -722,7 +722,7 @@ flowchart LR
 
 ```
 contract/   API 요청·응답 Zod 스키마
-server/     /api/billing/* 처리 로직(프레임워크 중립) + fastify.ts, hono.ts 어댑터
+server/     /api/v1/orgs/{orgSlug}/billing/* 처리 로직(프레임워크 중립) + fastify.ts, hono.ts 어댑터
 client/     의존성 없는 상태 저장소 (React 비의존, 데이터 패칭 라이브러리 강제 안 함)
 react/      Provider, 훅, headless 컴포넌트 (useSyncExternalStore로 연결)
 checkout/   MoR 결제창 열기 (cloud에서만 동적 로딩)
@@ -789,7 +789,7 @@ testing/    가짜 platform 응답, 구독 상태별 고정 데이터
    | OpenTelemetry | ADOT Collector → CloudWatch / Grafana | 운영자 선택 |
    | 환경 변수 / 파일 시크릿 | Secrets Manager → 태스크에 주입 | `.env`, Docker secrets |
 
-2. **잡 큐는 Postgres 기반을 기본으로 한다**(pg-boss, graphile-worker, River 등 스택에 맞게). SQS·EventBridge는 `platform` 내부에서만 쓴다. 이렇게 해야 셀프호스트에 메시지 브로커를 추가로 요구하지 않는다.
+2. **잡 큐는 Postgres 기반을 기본으로 한다**(pg-boss, ADR-0001). SQS·EventBridge는 `platform` 내부에서만 쓴다. 이렇게 해야 셀프호스트에 메시지 브로커를 추가로 요구하지 않는다.
 3. **관리형 서비스로 대체할 수 있는 운영 부담은 넘긴다.** DB, 백업, 인증서, DNS, WAF가 해당한다. 단, 대체해도 앱 인터페이스는 바뀌지 않아야 한다.
 4. **장기 액세스 키를 쓰지 않는다.** 사람은 IAM Identity Center로 접속하고, CI는 GitHub Actions OIDC → IAM 역할, 워크로드는 태스크 역할·Pod Identity를 쓴다.
 
@@ -817,7 +817,7 @@ Root (management)                  결제·Organizations만. 워크로드 금지
 - 기본 리전: **서울(ap-northeast-2)** (결정). 주요 고객 지역이 정해지지 않은 상태에서 운영 편의와 법적 단순성을 우선했다
   - EU 개인정보는 EU의 한국 적정성 결정(2021, 2026년 첫 재검토에서 유지)에 따라 별도 절차 없이 서울에 저장할 수 있다
 - 처음부터 할 일
-  - CDN(CloudFront)으로 정적 파일을 전 세계에 분산
+  - CDN(「엣지: CloudFront vs Cloudflare」에서 고른 것)으로 정적 파일을 전 세계에 분산
   - 가입·유료 고객 국가, 지역별 API 응답 시간(RUM) 수집
   - 테넌트 리전 이전 기능(「테넌트 격리」)
 - **두 번째 리전 추가 기준** (하나라도 해당하면 검토)

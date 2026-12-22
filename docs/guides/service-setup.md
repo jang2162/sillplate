@@ -504,7 +504,7 @@ writeFileSync(new URL('../docs/configuration.md', import.meta.url), renderConfig
 mkdir -p docs && pnpm gen
 ```
 
-서비스 설정 문서에는 서비스 고유 변수만 싣고, core 공통 변수는 [core 공통 설정](configuration.md)을 링크하세요(ADR-0004 「문서와 예시 파일 자동 생성」). CI에서는 `pnpm gen` 뒤 `git diff --exit-code`로 차이를 검사합니다.
+서비스 설정 문서에는 서비스 고유 변수만 싣고, core 공통 변수는 [core 공통 설정](configuration.md)을 링크하세요(ADR-0004 「문서와 예시 파일 자동 생성」). CI에서는 `pnpm gen` 뒤 `git status --porcelain`이 비어 있는지 검사합니다(`git diff`는 새로 생긴 생성물을 놓칩니다).
 
 ## 테스트
 
