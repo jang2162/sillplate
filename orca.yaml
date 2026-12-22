@@ -12,7 +12,7 @@ scripts:
       echo 'mise 가 없어 런타임 버전을 맞추지 못했다'
     fi
     pnpm install --frozen-lockfile
-    npx -y @colbymchenry/codegraph init || echo "codegraph init 실패: 인덱스 없이 진행"
+    pnpm dlx @colbymchenry/codegraph init || echo "codegraph init 실패: 인덱스 없이 진행"
   # 이 워크트리에서 띄운 기준 앱(examples/reference-app)만 내린다. Compose 가 컨테이너에 남기는 경로 라벨로 찾는다.
   # 이름을 나누지 않은 프로젝트(reference-app)는 볼륨을 다른 워크트리와 함께 쓰므로 볼륨을 남긴다.
   archive: |

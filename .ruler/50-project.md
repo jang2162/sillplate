@@ -23,9 +23,9 @@ SaaS 서비스들이 함께 쓰는 공통 라이브러리 모노레포입니다.
 | 린트 | `pnpm lint` |
 | 타입 검사(소스와 테스트) | `pnpm typecheck` |
 | 테스트 | `pnpm test` (실행된 파일·테스트 개수를 출력에서 확인) |
-| 생성물(`.env.example`, 설정 문서) 갱신 | `pnpm gen` 뒤 `git status --porcelain`이 비어 있어야 함 |
+| 생성물(`.env.example`, 설정 문서) 갱신 | `pnpm gen`. 바뀐 생성물은 설정 스키마와 함께 커밋한다(CI가 다시 돌려 커밋된 것과 다르면 실패시킨다) |
 | 빌드 | `pnpm build` |
 | 워크플로 린트 | `mise exec aqua:rhysd/actionlint@1.7.12 shellcheck@0.11.0 -- actionlint .github/workflows/*.yml` |
 | 기준 앱 실행 확인(Compose, 3개 경로가 200) | `REFAPP_HOST_PORT=<빈 포트> SMOKE_PROJECT=<고유 이름> scripts/smoke.sh` |
-| 변경 기록 추가 | `pnpm changeset` (대화형이라 에이전트는 `.changeset/<이름>.md`에 frontmatter `'<패키지>': patch`와 본문을 직접 쓴다) |
+| 변경 기록 추가 | `pnpm changeset` (대화형이라 에이전트는 `.changeset/<이름>.md`에 frontmatter `'<패키지>': patch`(깨지는 변경은 `minor`)와 본문을 직접 쓴다) |
 | 지침 생성물 갱신 | `pnpm exec guideline apply` |
