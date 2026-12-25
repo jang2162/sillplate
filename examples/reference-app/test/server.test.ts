@@ -1,5 +1,5 @@
 import { Writable } from 'node:stream'
-import { createDb, coreDbSource, runMigrations } from '@sillplate/db'
+import { createDb, createProbeDb, coreDbSource, runMigrations } from '@sillplate/db'
 import type { DbHandle } from '@sillplate/db'
 import { createLogger } from '@sillplate/telemetry'
 import { createTestDatabase, startPostgres } from '@sillplate/testing'
@@ -11,6 +11,7 @@ import { validEnv } from './helpers.ts'
 
 let server: Awaited<ReturnType<typeof startPostgres>>
 let db: DbHandle
+let probe: DbHandle
 let app: FastifyInstance
 const logs: Array<Record<string, unknown>> = []
 
@@ -26,17 +27,41 @@ beforeAll(async () => {
     },
   })
   const logger = createLogger({ level: config.LOG_LEVEL, format: 'json', name: 'reference-app' }, sink)
-  app = await buildServer({ config, pool: db.pool, logger })
+  probe = createProbeDb(config)
+  app = await buildServer({ config, probe: probe.pool, logger })
+  // 서비스의 라우트가 낼 법한 두 오류.
+  app.get('/api/v1/test/duplicate', async () => {
+    await db.pool.query(
+      "CREATE TEMP TABLE t (email text UNIQUE); INSERT INTO t VALUES ('a@secret.example'); INSERT INTO t VALUES ('a@secret.example')",
+    )
+  })
+  app.get('/api/v1/test/db-down', async () => {
+    const down = createDb({ DATABASE_URL: 'postgres://u:p@127.0.0.1:1/x', DATABASE_POOL_MAX: 1 })
+    await down.pool.query('SELECT 1').finally(() => down.close())
+  })
   await app.ready()
 }, 180_000)
 
 afterAll(async () => {
   await app?.close()
   await db?.close()
+  await probe?.close()
   await server?.stop()
 })
 
 describe('reference-app server', () => {
+  it('answers 500 without leaving row values in the Fastify log', async () => {
+    expect((await app.inject('/api/v1/test/duplicate')).statusCode).toBe(500)
+    const line = logs.find((l) => l.msg === 'unhandled error' && (l.err as { code?: string }).code === '23505')
+    expect(line).toMatchObject({ err: { constraint: 't_email_key' } })
+    expect(JSON.stringify(logs)).not.toContain('secret.example')
+  })
+
+  it('answers 503 when the database cannot be reached', async () => {
+    const res = await app.inject('/api/v1/test/db-down')
+    expect([res.statusCode, res.headers['retry-after'], res.json().reason]).toEqual([503, '5', 'database_unavailable'])
+  })
+
   it('GET /health is 200', async () => {
     const res = await app.inject({ method: 'GET', url: '/health' })
     expect(res.statusCode).toBe(200)

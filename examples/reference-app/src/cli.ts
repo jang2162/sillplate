@@ -1,11 +1,14 @@
 import { parseArgs } from 'node:util'
-import { checkConfig, ConfigError, formatConfigCheck } from '@sillplate/config'
+import { text } from 'node:stream/consumers'
+import { composeEnvironment, ConfigError, formatConfigCheck } from '@sillplate/config'
 import {
   assertMigrationsApplied,
   coreDbSource,
   createDb,
+  createProbeDb,
   getDbMode,
   getMigrationStatus,
+  grantAppLogin,
   MigrationError,
   MigrationPendingError,
   runMigrations,
@@ -13,11 +16,16 @@ import {
 import type { DbMode } from '@sillplate/db'
 import { createLogger } from '@sillplate/telemetry'
 import pg from 'pg'
-import { coreFragments, readConfig, schema, serviceConfig } from './config.ts'
+import { checkAppConfig, readConfig, schema } from './config.ts'
 import type { AppConfig } from './config.ts'
 import { buildServer } from './server.ts'
 
-export type CliIo = { out(line: string): void; err(line: string): void }
+export type CliIo = {
+  out(line: string): void
+  err(line: string): void
+  /** 표준 입력 전체. `config check --compose`만 읽는다. */
+  stdin?(): Promise<string>
+}
 
 /** 테스트가 serve를 띄우고 닫을 수 있게 한다. 진입점은 넘기지 않는다(종료는 SIGTERM·SIGINT). */
 export type ServeHooks = { stop?: AbortSignal; onListening?(url: string): void }
@@ -30,22 +38,37 @@ const USAGE = [
   '  migrate         마이그레이션을 적용한다',
   '  migrate status  DB 모드와 적용·남은 마이그레이션을 보여 준다',
   '  config check    설정을 검증하고 최종 값을 보여 준다(시크릿 가림)',
+  '  config check --compose <서비스>',
+  '                  표준 입력의 `docker compose config --format json`에서 그 서비스의 설정을 검증한다(배포 전 검사)',
+  '  grant-app-login <로그인>',
+  '                  서버 전용 DB 로그인에 권한을 준다. 주소에 비밀번호가 없고 PGPASSWORD가 있으면 로그인도 만든다',
 ]
 
 class UsageError extends Error {}
 
-type Command = 'serve' | 'migrate' | 'migrate status' | 'config check'
+type Command =
+  | { name: 'serve' | 'migrate' | 'migrate status' }
+  | { name: 'config check'; compose?: string }
+  | { name: 'grant-app-login'; login: string }
 
 function parseCommand(argv: string[]): Command {
   let positionals: string[]
+  let compose: string | undefined
   try {
-    ;({ positionals } = parseArgs({ args: argv, allowPositionals: true, strict: true, options: {} }))
+    const parsed = parseArgs({ args: argv, allowPositionals: true, strict: true, options: { compose: { type: 'string' } } })
+    positionals = parsed.positionals
+    compose = parsed.values.compose
   } catch (e) {
     throw new UsageError(e instanceof Error ? e.message : String(e))
   }
   const joined = positionals.join(' ')
-  if (joined === '') return 'serve'
-  if (joined === 'serve' || joined === 'migrate' || joined === 'migrate status' || joined === 'config check') return joined
+  if (joined === 'config check') return { name: joined, compose }
+  if (compose !== undefined) throw new UsageError('--compose는 config check에서만 씁니다.')
+  if (joined === '') return { name: 'serve' }
+  if (joined === 'serve' || joined === 'migrate' || joined === 'migrate status') return { name: joined }
+  if (positionals[0] === 'grant-app-login' && positionals[1] && positionals.length === 2) {
+    return { name: 'grant-app-login', login: positionals[1] }
+  }
   throw new UsageError(`알 수 없는 명령입니다: ${joined}`)
 }
 
@@ -62,10 +85,13 @@ export async function runCli(argv: string[], env: Record<string, string | undefi
   }
 
   try {
-    if (command === 'config check') return await configCheck(env, io)
+    if (command.name === 'config check') {
+      return command.compose === undefined ? await configCheck(env, io) : await composeCheck(command.compose, io)
+    }
     const config = readConfig(env, (m) => io.err(`경고: ${m}`))
-    if (command === 'migrate') return await migrate(config, io)
-    if (command === 'migrate status') return await migrateStatus(config, io)
+    if (command.name === 'migrate') return await migrate(config, io)
+    if (command.name === 'migrate status') return await migrateStatus(config, io)
+    if (command.name === 'grant-app-login') return await grantLogin(config, command.login, env, io)
     return await serve(config, hooks)
   } catch (e) {
     // 사람이 고칠 수 있는 오류는 메시지 그대로 보여 준다. ConfigError·MigrationError는 시크릿 원문을 담지 않는다.
@@ -84,10 +110,18 @@ function lines(text: string): string[] {
 
 const describeMode = (mode: DbMode | null) => mode ?? '정해지지 않음(마이그레이션 전)'
 
+/** 배포 전 검사. 합친 설정에는 시크릿이 있어 표준 입력으로만 받는다. DB에는 붙지 않는다. */
+async function composeCheck(service: string, io: CliIo): Promise<number> {
+  const { env, unread } = composeEnvironment((await io.stdin?.()) ?? '', service)
+  const { text: report, exitCode } = formatConfigCheck(checkAppConfig(env, unread), schema)
+  for (const line of lines(report)) (exitCode === 0 ? io.out : io.err)(line)
+  return exitCode
+}
+
 async function configCheck(env: Record<string, string | undefined>, io: CliIo): Promise<number> {
-  const result = checkConfig({ core: coreFragments, service: serviceConfig, env })
-  const { text, exitCode } = formatConfigCheck(result, schema)
-  for (const line of lines(text)) (exitCode === 0 ? io.out : io.err)(line)
+  const result = checkAppConfig(env)
+  const { text: report, exitCode } = formatConfigCheck(result, schema)
+  for (const line of lines(report)) (exitCode === 0 ? io.out : io.err)(line)
   if (result.ok) io.out(`DB 모드: ${await probeDbMode(String(result.values.DATABASE_URL))}`)
   return exitCode
 }
@@ -111,6 +145,23 @@ async function migrate(config: AppConfig, io: CliIo): Promise<number> {
   const handle = createDb(config)
   try {
     await runMigrations({ pool: handle.pool, sources: SOURCES, log: io.out })
+    return 0
+  } finally {
+    await handle.close()
+  }
+}
+
+/**
+ * 비밀번호는 주소에 없을 때만 `PGPASSWORD`에서 받는다. 로그인 둘이 비밀번호 하나를 쓰는 compose가 이렇게 준다.
+ * 주소에 비밀번호가 있는 설치는 로그인마다 따로 정한 것이므로 앱 로그인의 비밀번호를 건드리지 않는다.
+ */
+async function grantLogin(config: AppConfig, login: string, env: Record<string, string | undefined>, io: CliIo): Promise<number> {
+  const password = new URL(config.DATABASE_URL).password === '' ? env.PGPASSWORD : undefined
+  const handle = createDb(config)
+  try {
+    // 기준 앱에는 자기 테이블이 없다. 서비스는 마이그레이션 기록과 로그인 테이블을 grants에 적는다.
+    await grantAppLogin({ pool: handle.pool, login, password, grants: [] })
+    io.out(`DB 로그인 ${login}에 권한을 주었습니다${password ? '(비밀번호도 맞춤)' : ''}.`)
     return 0
   } finally {
     await handle.close()
@@ -144,7 +195,12 @@ async function migrateStatus(config: AppConfig, io: CliIo): Promise<number> {
 /** SIGTERM·SIGINT(또는 hooks.stop)를 받으면 서버 → DB 풀 순서로 닫고 0을 돌려준다. 텔레메트리는 진입점이 마지막에 닫는다. */
 async function serve(config: AppConfig, hooks: ServeHooks): Promise<number> {
   const logger = createLogger({ level: config.LOG_LEVEL, format: config.LOG_FORMAT, name: COMMAND })
-  const handle = createDb(config, { onError: (err) => logger.warn(`database connection lost: ${err.message}`) })
+  const handle = createDb(config, {
+    onError: (err) => logger.warn(`database connection lost: ${err.message}`),
+    connectionTimeoutMs: 15_000,
+  })
+  const probe = createProbeDb(config)
+  const closeDb = () => Promise.all([handle.close(), probe.close()])
   // 시작(마이그레이션 포함) 중에 온 종료 신호도 받아 두었다가 시작이 끝나면 정리하고 나간다. 핸들러가 없으면 기본 동작으로 즉시 죽는다.
   // 마이그레이션 잠금을 기다리는 중의 SIGTERM도 시작이 끝날 때까지 보류되고, 두 번째 신호는 즉시 종료한다.
   const stopped = waitForStop(hooks.stop)
@@ -158,14 +214,14 @@ async function serve(config: AppConfig, hooks: ServeHooks): Promise<number> {
     }
     const mode = await getDbMode(handle.pool)
     logger.info({ dbMode: mode }, `DB 모드: ${describeMode(mode)}`)
-    app = await buildServer({ config, pool: handle.pool, logger })
+    app = await buildServer({ config, probe: probe.pool, logger })
     url = await app.listen({ host: config.HOST, port: config.PORT })
   } catch (e) {
     stopped.dispose()
     try {
       await app?.close()
     } finally {
-      await handle.close()
+      await closeDb()
     }
     throw e
   }
@@ -176,7 +232,7 @@ async function serve(config: AppConfig, hooks: ServeHooks): Promise<number> {
   try {
     await app.close()
   } finally {
-    await handle.close()
+    await closeDb()
   }
   return 0
 }
@@ -213,6 +269,7 @@ if (import.meta.main) {
   const code = await runCli(process.argv.slice(2), process.env, {
     out: (line) => process.stdout.write(`${line}\n`),
     err: (line) => process.stderr.write(`${line}\n`),
+    stdin: () => text(process.stdin),
   })
   await telemetry.shutdown()
   process.exitCode = code

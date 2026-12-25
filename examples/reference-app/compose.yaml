@@ -6,22 +6,19 @@
 #   COMPOSE_PROJECT_NAME=refapp-mywork REFAPP_HOST_PORT=3713 docker compose -f examples/reference-app/compose.yaml up --build --wait
 # 주지 않으면 이름이 모두 폴더 이름 reference-app이 되어, 한쪽의 `down -v`가 다른 워크트리의 컨테이너와 DB 볼륨을 지운다.
 #
-# DB 로그인(0단계): migrate와 app 모두 postgres 이미지의 슈퍼유저 `postgres`로 접속한다.
-#   - 첫 migrate가 슈퍼유저로 역할 app_owner/app_user/app_system을 만들어 DB 모드는 `roles`가 된다(ADR-0008 「DB 모드」).
-#   - app도 슈퍼유저 로그인이라 withTenant(SET LOCAL ROLE app_user) 밖의 쿼리는 RLS를 우회한다.
-#     운영에서는 app을 슈퍼유저가 아닌 로그인으로 띄운다(templates/README.md 「앱 전용 DB 로그인」).
+# 뜨는 순서와 DB 로그인은 templates/service/compose/compose.yaml과 같다. 까닭은 그 파일의 주석에 있다.
 
+# 이미지는 migrate만 만든다. 서비스마다 build를 두면 같은 이름을 동시에 내보내다 실패한다.
 x-app: &app
-  build:
-    context: ../..
-    dockerfile: examples/reference-app/Dockerfile
   image: sillplate/reference-app:local
+  pull_policy: never
   env_file:
     - path: .env
       required: true
-  environment:
-    # Compose 안에서는 postgres 서비스로 붙는다. .env의 DATABASE_URL보다 우선한다.
-    DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD:-refapp-local}@postgres:5432/refapp
+
+x-owner-db: &owner-db # .env의 DATABASE_URL보다 우선한다.
+  DATABASE_URL: postgres://postgres@refapp-db:5432/refapp
+  PGPASSWORD: ${POSTGRES_PASSWORD:-refapp-local}
 
 services:
   postgres:
@@ -32,24 +29,44 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-refapp-local}
     volumes:
       - pgdata:/var/lib/postgresql/data
+    networks:
+      default:
+        aliases: [refapp-db]
     healthcheck:
-      test: ['CMD-SHELL', 'pg_isready -U postgres -d refapp']
+      test: ['CMD', 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres', '-d', 'refapp']
       interval: 2s
       timeout: 3s
       retries: 30
 
   migrate:
     <<: *app
+    build: &build
+      context: ../..
+      dockerfile: examples/reference-app/Dockerfile
+    pull_policy: build
     command: ['migrate']
+    environment: *owner-db
     depends_on:
       postgres:
         condition: service_healthy
 
+  grant:
+    <<: *app
+    command: ['grant-app-login', 'refapp_app']
+    environment: *owner-db
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
   app:
     <<: *app
     command: ['serve']
+    environment:
+      DATABASE_URL: postgres://refapp_app@refapp-db:5432/refapp
+      PGPASSWORD: ${POSTGRES_PASSWORD:-refapp-local}
+    networks: [default]
     depends_on:
-      migrate:
+      grant:
         condition: service_completed_successfully
     ports:
       - '${REFAPP_HOST_PORT:-3000}:3000'
@@ -59,6 +76,14 @@ services:
       timeout: 3s
       retries: 30
     stop_grace_period: 10s
+
+  # 배포 전 검사. scripts/smoke.sh가 쓴다.
+  check:
+    image: sillplate/reference-app:local
+    build: *build
+    pull_policy: build
+    profiles: [check]
+    command: ['config', 'check', '--compose', 'app']
 
 volumes:
   pgdata:

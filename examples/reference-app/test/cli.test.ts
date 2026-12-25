@@ -110,8 +110,57 @@ describe('reference-app cli', () => {
     expect(code, err.join('\n')).toBe(0)
   }, 30_000)
 
+  it('grant-app-login makes a login that can serve', async () => {
+    const url = await createTestDatabase(server.url)
+    const env = validEnv(url)
+    expect(await runCli(['migrate'], env, captureIo().io)).toBe(0)
+    // 주소에 비밀번호가 있으면 PGPASSWORD로 로그인을 만들지 않는다.
+    const refused = captureIo()
+    expect(await runCli(['grant-app-login', 'refapp_app'], { ...env, PGPASSWORD: 'p@ss/w:rd#' }, refused.io)).toBe(1)
+    expect(refused.err.join()).toContain('refapp_app')
+
+    const { grantAppLogin, createDb } = await import('@sillplate/db')
+    const owner = createDb({ DATABASE_URL: url, DATABASE_POOL_MAX: 1 })
+    await grantAppLogin({ pool: owner.pool, login: 'refapp_app', password: 'pw' })
+    await owner.close()
+    expect(await runCli(['grant-app-login', 'refapp_app'], env, captureIo().io)).toBe(0)
+    const app = new URL(url)
+    app.username = 'refapp_app'
+    app.password = 'pw'
+    const status = captureIo()
+    expect(await runCli(['migrate', 'status'], validEnv(app.toString()), status.io)).toBe(0)
+    expect(status.out).toContain('남은 파일: 없음')
+  })
+
+  it('config check --compose reads the merged configuration from stdin', async () => {
+    const environment = validEnv('postgres://refapp_app@refapp-db:5432/refapp')
+    const check = async (extra: Record<string, string>) => {
+      const captured = captureIo()
+      const stdin = async () => JSON.stringify({ services: { app: { environment: { ...environment, ...extra } } } })
+      const code = await runCli(['config', 'check', '--compose', 'app'], {}, { ...captured.io, stdin })
+      return { code, text: [...captured.out, ...captured.err].join('\n') }
+    }
+    const ok = await check({})
+    expect(ok.code).toBe(0)
+    expect(ok.text).not.toContain(environment.SECRET_ENCRYPTION_KEYS)
+    expect(await check({ REFAPP_HELLO: 'old' })).toMatchObject({
+      code: 1,
+      text: expect.stringContaining('REFAPP_HELLO: 이름이 REFAPP_GREETING'),
+    })
+    expect(await check({ REFAPP_HELLO: 'same', REFAPP_GREETING: 'same' })).toMatchObject({ code: 0 })
+    expect(await check({ DEPLOYMENT_MODE: 'cloud' })).toMatchObject({ code: 1 })
+    expect(await runCli(['config', 'check', '--compose', 'app'], {}, captureIo().io)).toBe(1)
+  })
+
   it('exits 2 on usage errors', async () => {
-    for (const argv of [['bogus'], ['migrate', 'nope'], ['config'], ['serve', '--nope']]) {
+    for (const argv of [
+      ['bogus'],
+      ['migrate', 'nope'],
+      ['config'],
+      ['serve', '--nope'],
+      ['serve', '--compose', 'app'],
+      ['grant-app-login'],
+    ]) {
       const { err, io } = captureIo()
       expect(await runCli(argv, {}, io)).toBe(2)
       expect(err.join('\n')).toContain('사용법')
