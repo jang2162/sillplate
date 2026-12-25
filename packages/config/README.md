@@ -20,6 +20,14 @@ pnpm add @sillplate/config
 
 The reference app builds its configuration in [`examples/reference-app/src/config.ts`](https://github.com/jang2162/sillplate/blob/main/examples/reference-app/src/config.ts). The core variables are listed in [Core configuration (Korean)](https://github.com/jang2162/sillplate/blob/main/docs/guides/configuration.md).
 
+Use `extendFragment` when a deployed service moves to the core variables. It adds old names as aliases and defaults that apply only when `DEPLOYMENT_MODE` is not `cloud`.
+
+```ts
+const base = extendFragment(coreBase, {
+  PUBLIC_URL: { aliases: ['NOTES_PUBLIC_URL'], selfhostDefault: 'http://localhost:3000' },
+})
+```
+
 ## Documentation
 
 - [sillplate README](https://github.com/jang2162/sillplate/blob/main/README.md)

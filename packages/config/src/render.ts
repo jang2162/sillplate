@@ -13,22 +13,28 @@ type FieldInfo = {
   /** 기본값이 있을 때만. 예시와 섞지 않는다. */
   defaultValue?: string
   example?: string
+  /** 셀프호스트에서만 기본값이 다를 때, `cloud`에서는 어떤지. */
+  cloudNote?: string
 }
 
 function fields(schema: ConfigFragment): FieldInfo[] {
   return Object.entries(schema.shape).map(([key, field]) => {
     const meta = getEnvMeta(field)
     const def = (field as { def: { type: string; defaultValue?: unknown } }).def
-    const hasDefault = def.type === 'default' && def.defaultValue !== undefined
+    const coreDefault = def.type === 'default' && def.defaultValue !== undefined ? String(def.defaultValue) : undefined
+    // undefined를 받아들이면(기본값·optional) 필수가 아니다.
+    const required = !field.safeParse(undefined).success
+    const selfhostDefault = meta?.selfhostDefault
     return {
       key,
       description: meta?.description ?? '',
-      // undefined를 받아들이면(기본값·optional) 필수가 아니다.
-      required: !field.safeParse(undefined).success,
+      required: required && selfhostDefault === undefined,
       secret: meta?.secret === true,
       publicKey: meta?.public,
-      defaultValue: hasDefault ? String(def.defaultValue) : undefined,
+      defaultValue: selfhostDefault ?? coreDefault,
       example: meta?.example,
+      cloudNote:
+        selfhostDefault === undefined ? undefined : required ? 'cloud: 필수' : `cloud: ${coreDefault === undefined ? '없음' : coreDefault}`,
     }
   })
 }
@@ -47,6 +53,7 @@ export function renderEnvExample(schema: ConfigFragment): string {
   for (const f of fields(schema)) {
     lines.push(`# ${f.description}`)
     if (f.required) lines.push('# (필수)')
+    if (f.cloudNote) lines.push(`# (${f.cloudNote})`)
     if (f.secret) lines.push(`# (시크릿, ${f.key}_FILE로도 줄 수 있음)`)
     if (f.defaultValue !== undefined) {
       lines.push(`${f.key}=${f.defaultValue}`)
@@ -67,7 +74,7 @@ const cell = (s: string) => s.replace(/\|/g, '\\|').replace(/\r?\n/g, ' ')
 export function renderConfigDocs(schema: ConfigFragment, title: string): string {
   const rows = fields(schema).map((f) => {
     // 예시는 기본값이 아니므로 기본값 칸에 쓰지 않는다.
-    const def = f.defaultValue === undefined ? '-' : `\`${cell(f.defaultValue)}\``
+    const def = (f.defaultValue === undefined ? '-' : `\`${cell(f.defaultValue)}\``) + (f.cloudNote ? ` (${cell(f.cloudNote)})` : '')
     return `| \`${f.key}\` | ${f.required ? '예' : '아니오'} | ${def} | ${f.secret ? '예' : '아니오'} | ${f.publicKey ? `\`${f.publicKey}\`` : '아니오'} | ${cell(f.description)} |`
   })
   return [`# ${title}`, '', '| 변수 | 필수 | 기본값 | 시크릿 | 공개 | 설명 |', '| --- | --- | --- | --- | --- | --- |', ...rows, ''].join(

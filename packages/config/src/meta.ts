@@ -9,6 +9,8 @@ export type EnvMeta = {
   example?: string
   /** 옛 이름. 다음 메이저 전까지 받는다. */
   aliases?: string[]
+  /** `cloud`가 아닐 때의 기본값(환경 변수에 적는 글자 그대로). 직접 쓰지 않고 `extendFragment`로 준다. */
+  selfhostDefault?: string
 }
 
 export const configRegistry = z.registry<EnvMeta>()

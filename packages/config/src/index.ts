@@ -1,5 +1,8 @@
 export { booleanEnv, coreBase, encryptionConfig } from './fragments.ts'
 export type { ConfigFragment } from './fragments.ts'
+export { DEFAULT_ORG_ID, DEFAULT_ORG_SLUG } from './default-org.ts'
+export { extendFragment } from './extend.ts'
+export type { FieldExtension } from './extend.ts'
 export { configRegistry, env, getEnvMeta } from './meta.ts'
 export type { EnvMeta } from './meta.ts'
 export { ConfigError } from './errors.ts'

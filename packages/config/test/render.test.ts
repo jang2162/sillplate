@@ -26,7 +26,7 @@ test('renderEnvExample documents required fields, defaults and secrets in schema
   expect(out).toContain('# 외부에서 접속하는 주소. 링크·쿠키·OIDC 콜백·웹훅 생성에 쓴다.\n# (필수)\nPUBLIC_URL=https://app.example.com\n')
   expect(out).toContain('# 서버가 듣는 포트(1~65535).\nPORT=3000\n')
   expect(out).toContain('TELEMETRY_DISABLED=false\n')
-  expect(out).toContain('# 신뢰할 프록시 IP·대역. 실제 클라이언트 IP 판단(감사 로그, rate limit)에 쓴다.\nTRUST_PROXY=\n')
+  expect(out).toContain('# 예) TRUST_PROXY=10.0.0.0/8,127.0.0.1\nTRUST_PROXY=\n')
   expect(out.indexOf('DEPLOYMENT_MODE=')).toBeLessThan(out.indexOf('PORT='))
   expect(out.endsWith('\n') && !out.endsWith('\n\n')).toBe(true)
   expect(renderEnvExample(encryptionConfig)).toContain(

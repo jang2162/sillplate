@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { parseKeyring, SecretBoxError } from './crypto.ts'
 import { env, SAFE_MESSAGE } from './meta.ts'
+import { normalizeTrustProxy, trustProxyProblems } from './trust-proxy.ts'
 
 export type ConfigFragment = z.ZodObject<Record<string, z.ZodType>>
 
@@ -28,9 +29,21 @@ export const coreBase: ConfigFragment = z.object({
   ),
   HOST: env(z.string().default('0.0.0.0'), { description: '서버가 바인딩할 주소.' }),
   PORT: env(z.coerce.number().int().min(1).max(65535).default(3000), { description: '서버가 듣는 포트(1~65535).' }),
-  TRUST_PROXY: env(z.string().optional(), {
-    description: '신뢰할 프록시 IP·대역. 실제 클라이언트 IP 판단(감사 로그, rate limit)에 쓴다.',
-  }),
+  TRUST_PROXY: env(
+    z
+      .string()
+      .superRefine((value, ctx) => {
+        const problems = trustProxyProblems(value)
+        if (problems.length > 0) ctx.addIssue({ code: 'custom', message: `${problems.join('. ')}.` })
+      })
+      .transform(normalizeTrustProxy)
+      .optional(),
+    {
+      description:
+        '신뢰할 프록시의 IP·대역(쉼표 구분, `loopback`·`linklocal`·`uniquelocal`도 된다). 실제 클라이언트 IP 판단(감사 로그, rate limit)에 쓴다. 모든 주소(`/0`)와 `true`, 홉 수는 받지 않는다.',
+      example: '10.0.0.0/8,127.0.0.1',
+    },
+  ),
   LOG_LEVEL: env(z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'), {
     description: '로그 수준(fatal, error, warn, info, debug, trace).',
   }),

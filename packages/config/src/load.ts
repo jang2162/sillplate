@@ -93,6 +93,14 @@ export function checkConfig<S extends ConfigFragment = ConfigFragment>(opts: Loa
     if (value !== undefined) input[key] = value
   }
 
+  // DEPLOYMENT_MODE가 틀린 값이면 어차피 실패하므로 cloud인지만 본다.
+  if (input.DEPLOYMENT_MODE !== 'cloud') {
+    for (const [key, field] of Object.entries(merged.shape)) {
+      const fallback = getEnvMeta(field)?.selfhostDefault
+      if (fallback !== undefined && !(key in input)) input[key] = fallback
+    }
+  }
+
   // 오타 경고: 첫 `_` 앞 조각이 같은 접두어로 시작하는데 아는 이름이 아닌 변수.
   const prefixes = new Set<string>()
   for (const key of Object.keys(merged.shape)) {
