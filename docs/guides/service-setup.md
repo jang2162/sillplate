@@ -163,9 +163,31 @@ export function readConfig(source: Record<string, string | undefined>, onWarning
 - `env(schema, meta)`는 `.default()`·`.optional()`을 모두 붙인 뒤 마지막에 감쌉니다. 먼저 감싸면 메타데이터가 사라집니다(ADR-0008 「설정 메타데이터」).
 - 시크릿은 `secret: true`로 선언합니다. 그러면 `<변수>_FILE`로도 받고 `config check` 출력에서 가려집니다.
 - `public`에 적은 키만 `GET /api/config`로 나갑니다.
+- `TRUST_PROXY`는 쉼표 목록이고, 시작할 때 항목마다 검사합니다. 모든 주소를 믿는 `/0`과 `true`, 홉 수는 거절합니다.
 - 앱 코드는 `process.env`를 직접 읽지 않고 `readConfig`가 돌려준 값만 씁니다(ADR-0004 「검증」).
 
 core 공통 변수의 목록과 기본값은 [core 공통 설정](configuration.md)에 있습니다.
+
+### 이미 쓰던 이름과 셀프호스트 기본값 지키기
+
+이미 배포한 서비스가 core 변수로 옮길 때는 `extendFragment`로 옛 이름과 셀프호스트 기본값을 더하세요(ADR-0004 「서비스가 core 변수를 넓히는 법」). 새 서비스는 쓰지 않습니다.
+
+```ts
+import { coreBase, encryptionConfig, extendFragment } from '@sillplate/config'
+
+export const LOCAL_PUBLIC_URL = 'http://localhost:3000'
+
+const base = extendFragment(coreBase, {
+  PUBLIC_URL: { aliases: ['NOTES_PUBLIC_URL'], selfhostDefault: LOCAL_PUBLIC_URL },
+  HOST: { aliases: ['NOTES_HOST'], selfhostDefault: '127.0.0.1' },
+})
+export const coreFragments: ConfigFragment[] = [base, encryptionConfig, dbConfig, telemetryConfig]
+```
+
+- 옛 이름으로 받으면 시작할 때 경고를 남깁니다. 둘 다 있으면 새 이름이 이깁니다.
+- `selfhostDefault`는 환경 변수에 적는 글자 그대로 줍니다(`'8787'`, `'true'`). `DEPLOYMENT_MODE=cloud`에서는 쓰이지 않으므로 `PUBLIC_URL`이 없으면 시작하지 않습니다.
+- 사용자가 직접 정했을 때만 켜는 기능(호스트 제한, `Secure` 쿠키)은 값이 `LOCAL_PUBLIC_URL`과 다른지로 판단하세요.
+- `HOST`의 기본값을 `127.0.0.1`로 바꿨으면 이미지에는 `ENV HOST=0.0.0.0`을 넣으세요. 넣지 않으면 컨테이너 밖에서 접속할 수 없습니다.
 
 ## 텔레메트리 진입점
 
@@ -236,6 +258,22 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
 
 - (Fastify) `registerCore`는 서비스 라우트보다 먼저 부릅니다. 그 뒤에 등록하는 라우트가 예약 경로와 겹치면 등록할 때 오류가 납니다.
 - 오류 응답은 RFC 9457 형식(`application/problem+json`)으로 바뀝니다. 서비스 라우트에서는 `@sillplate/http`의 `problems.notFound()` 같은 도우미나 `HttpProblem`을 던지세요. Zod 검증 오류는 `400 validation_failed`가 됩니다.
+- 화면이 같은 `code`를 더 나눠야 하면 `reason`과 `params`를, 문구표가 없는 CLI·MCP에 보일 현지어는 `userMessage`를 더하세요([ADR-0006](../adr/0006-api-and-errors.md) 「세부 코드와 사람에게 보일 문구」).
+
+  ```ts
+  throw problems.notFound({ reason: 'note_not_found', params: { path }, userMessage: `${path} 노트가 없습니다.` })
+  ```
+
+- 화면(SPA)을 같은 서버에서 내면 404 처리기를 직접 답니다. Fastify는 `registerCore(app, { …, notFoundHandler: false })`로 core의 처리기를 끄고, Hono는 `mountCore` 뒤에 `app.notFound(…)`를 부르면 나중 것이 이깁니다. API 경로에서는 처리기 안에서 `problems.notFound()`를 던지면 core의 오류 형식으로 나갑니다.
+
+  ```ts
+  app.setNotFoundHandler((req, reply) => {
+    if (req.url.startsWith('/api/')) throw problems.notFound()
+    return reply.type('text/html').send(indexHtml)
+  })
+  ```
+
+- 이미 있는 로그인이 `/api/auth/*`를 쓰면 `allowReserved`로 검사에서 빼세요. Fastify는 `registerCore(app, { …, allowReserved: ['/api/auth/*'] })`, Hono는 `checkRoutes(app, { allowReserved: ['/api/auth/*'] })`입니다. core의 `auth`를 들일 때 지웁니다. 새 라우트에는 쓰지 않습니다.
 - `dbReadiness`는 DB 연결과 **core** 마이그레이션 적용 여부만 봅니다. 서비스 마이그레이션까지 `/ready`에 넣으려면 `{ name, check }` 모양의 검사를 `readiness` 배열에 더하세요.
 - Hono는 `@sillplate/http/hono`의 `mountCore(app, …)`로 core 라우트를 붙입니다. Hono는 등록할 때 검사하지 않으므로, 서비스 라우트를 모두 붙인 뒤 `checkRoutes(app)`를 불러 예약 경로 충돌을 검사하세요.
 - 조직 리소스 라우트는 `/api/v1/orgs/:orgSlug/<서비스 리소스>`에 둡니다(예: `/api/v1/orgs/:orgSlug/notes`). `@sillplate/http` 0.2.0부터 허용됩니다. 0.1.0은 `/api/v1/orgs` 아래 전체를 거부합니다.
@@ -297,6 +335,7 @@ export function serviceMigrator(db: Kysely<unknown>): ServiceMigrator {
 
 - `migrationTableSchema`는 처음 정한 값을 바꾸지 마세요(ADR-0005 「Postgres 스키마 분리」). 빼면 Kysely는 기록 테이블을 접속 사용자의 `search_path` 첫 스키마에 만듭니다.
 - 조직 데이터를 담는 테이블은 `org_id uuid NOT NULL`을 갖고, 만든 직후 `core.enable_tenant_rls('public.<테이블>')`을 부릅니다. RLS와 정책 `tenant_isolation`을 켜고, `roles` 모드면 `app_user`·`app_system`에 권한을 줍니다.
+- `pending`은 필수입니다. 아직 적용하지 않은 서비스 마이그레이션의 수를 돌려주세요. 틀린 값을 주면 적용하지 않은 채 앱이 뜹니다.
 - 서비스 마이그레이션은 `core` 스키마를 고치지 않습니다. drizzle-kit 같은 비교형 도구는 `public`만 관리하도록 설정하세요(ADR-0005 「Postgres 스키마 분리」).
 - 서비스 훅은 잠금 연결과 다른 풀 연결을 하나 더 씁니다. `DATABASE_POOL_MAX`가 2 이상이어야 합니다(기본 `10`).
 - 서비스 객체의 소유자는 로그인 사용자입니다. core 파일만 `roles` 모드에서 `app_owner`로 실행됩니다(ADR-0008 「DB 모드」).
@@ -304,6 +343,54 @@ export function serviceMigrator(db: Kysely<unknown>): ServiceMigrator {
 ### 실행 시점
 
 기본은 배포의 **별도 단계**입니다. 앱보다 먼저 `<서비스> migrate`를 한 번 실행합니다(Compose의 `migrate` 서비스, Helm의 설치·업그레이드 전 Job). 컨테이너 하나로 띄우는 단순 셀프호스트만 `MIGRATE_ON_START=true`로 시작할 때 실행합니다. 미적용 마이그레이션이 있으면 앱은 시작을 거부하고 실행할 명령을 알려 줍니다(ADR-0005 「실행 방식」).
+
+### 앞 버전으로 되돌리기
+
+앱은 바로 앞 릴리스까지 DB를 그대로 둔 채 되돌릴 수 있습니다. 앞 버전의 앱은 자기가 모르는 core 마이그레이션이 적용돼 있어도 뜨고 `/ready`가 200입니다. 앞 버전의 `migrate`는 거부합니다(ADR-0005 「앞 버전의 앱과 새 스키마」). 그래서 되돌릴 때는 `migrate` 단계를 건너뜁니다.
+
+```bash
+docker compose up -d --no-deps app
+```
+
+`MIGRATE_ON_START=true`로 띄우던 설치는 되돌리는 동안 `false`로 바꾸세요. `migrate status`는 모르는 마이그레이션을 `ahead`로 보여 줍니다.
+
+> [!NOTE]
+> 이 동작은 `@sillplate/db` 0.2.0부터입니다. 0.1.x로 만든 앱은 0.2.0의 마이그레이션이 적용된 DB에서 뜨지 않습니다.
+
+### 이미 데이터가 있는 테이블
+
+기존 테이블에 조직을 넣을 때는 릴리스를 둘로 나눕니다. 까닭과 전체 규칙은 [ADR-0010](../adr/0010-adopting-existing-services.md) 「데이터가 있는 테이블을 바꾸는 순서」에 있습니다.
+
+첫째 릴리스의 마이그레이션입니다. 기본 조직의 ID(`@sillplate/config`의 `DEFAULT_ORG_ID`)를 글자로 적습니다. 같은 릴리스에서 이 테이블의 쿼리를 모두 `withTenant` 안으로 옮깁니다.
+
+```sql
+ALTER TABLE public.note ADD COLUMN org_id uuid DEFAULT '00000000-0000-7000-8000-000000000001';
+CREATE UNIQUE INDEX note_org_id_slug_key ON public.note (org_id, slug);
+SELECT core.grant_tenant_access('public.note');
+```
+
+둘째 릴리스의 마이그레이션입니다.
+
+```sql
+ALTER TABLE public.note ALTER COLUMN org_id DROP DEFAULT, ALTER COLUMN org_id SET NOT NULL;
+ALTER TABLE public.note DROP CONSTRAINT note_slug_key;
+SELECT core.enable_tenant_rls('public.note');
+```
+
+> [!WARNING]
+> `core.grant_tenant_access`는 권한만 줍니다. `core.enable_tenant_rls`를 부르기 전에는 `withTenant` 안에서도 모든 조직의 행이 보입니다. 그 전에 두 번째 조직을 만들지 마세요.
+
+사용자·로그인 테이블처럼 `org_id`가 없는 테이블을 `withTenant` 안에서 읽으려면 필요한 열만 여세요. 통째로 열면 비밀번호 해시까지 읽힙니다.
+
+```sql
+DO $$
+BEGIN
+  IF (SELECT mode FROM core.db_mode) = 'roles' THEN
+    GRANT SELECT (id, email, name) ON public.users TO app_user;
+  END IF;
+END
+$$;
+```
 
 ## CLI와 종료 처리
 
@@ -421,6 +508,16 @@ process.exitCode = code
 
 `createDb()`는 DB 연결이 서버 쪽에서 끊겨도(DB 재시작, 네트워크 끊김) 프로세스를 죽이지 않습니다. 쉬고 있던 연결과 트랜잭션·`pool.connect()`로 빌려 간 연결 모두 해당하며, 실행 중이던 쿼리만 실패합니다. 끊긴 연결은 버리고 다음 쿼리에서 새로 연결합니다. 오류는 연결마다 많아야 한 번 `onError`로 넘기고(`pool.query()` 실행 중에 끊기면 호출자에게만 갑니다), 넘기지 않으면 `console.error`에 한 줄을 씁니다(ADR-0008 「패키지 구성」). 이 동작과 `onError`는 `@sillplate/db` 0.1.1부터입니다. 0.1.0에는 둘째 인자가 없고, 연결이 끊기면 프로세스가 죽을 수 있습니다.
 
+DB가 응답하지 않을 때 요청이 끝없이 기다리지 않게 하려면 `serve`의 풀에 시간 제한을 주세요. 기본은 제한이 없습니다.
+
+```ts
+const handle = createDb(config, { onError, connectionTimeoutMs: 5_000, queryTimeoutMs: 30_000 })
+```
+
+- `queryTimeoutMs`를 넘긴 질의는 서버가 취소합니다(오류 코드 `57014`). 서버가 답하지 않으면 1초 뒤 연결을 버립니다.
+- `queryTimeoutMs`를 준 풀은 `runMigrations`가 거부합니다. `MIGRATE_ON_START`를 지원하면 마이그레이션용 `createDb(config)`를 따로 만들어 쓰고 닫으세요.
+- 이 제한은 접속할 때 `statement_timeout`으로 보냅니다. PgBouncer를 거치면 `ignore_startup_parameters`나 풀러의 설정을 확인하세요.
+
 ## 빌드하고 실행하기
 
 빌드하세요.
@@ -522,16 +619,18 @@ import type { FastifyInstance } from 'fastify'
 import { sql } from 'kysely'
 import { afterAll, beforeAll, expect, it } from 'vitest'
 import { readConfig } from '../src/config.ts'
+import type { AppConfig } from '../src/config.ts'
 import { serviceMigrator } from '../src/migrations.ts'
 import { buildServer } from '../src/server.ts'
 
 let server: Awaited<ReturnType<typeof startPostgres>>
 let handle: DbHandle
 let app: FastifyInstance
+let config: AppConfig
 
 beforeAll(async () => {
   server = await startPostgres()
-  const config = readConfig({
+  config = readConfig({
     PUBLIC_URL: 'https://notes.example.test',
     DATABASE_URL: await createTestDatabase(server.url),
     SECRET_ENCRYPTION_KEYS: `k1:${randomBytes(32).toString('base64')}`,
@@ -575,6 +674,26 @@ it('withTenant hides rows of another organization', async () => {
   expect(await count(orgB)).toBe(0)
 })
 ```
+
+Testcontainers의 로그인은 슈퍼유저라 RLS와 권한을 모두 무시합니다. `withTenant`를 빠뜨린 쿼리도 값을 내므로 위의 시험만으로는 드러나지 않습니다. 격리 시험은 `createTestAppLogin`이 만든 앱 로그인으로 돌리세요. 마이그레이션을 적용한 뒤에 부릅니다.
+
+```ts
+import { createTestAppLogin } from '@sillplate/testing'
+
+it('reads tenant rows only through withTenant', async () => {
+  const login = await createTestAppLogin(config.DATABASE_URL) // 슈퍼유저 URL, core 마이그레이션이 적용된 DB
+  // 조직과 무관한 테이블은 서비스가 필요한 만큼 더 준다.
+  await handle.pool.query(`GRANT SELECT ON public.kysely_migration TO ${login.role}`)
+  const app = createDb({ ...config, DATABASE_URL: login.url })
+  try {
+    await expect(sql`SELECT * FROM note`.execute(app.db)).rejects.toThrow(/permission denied/)
+  } finally {
+    await app.close()
+  }
+})
+```
+
+라우트까지 시험하려면 서버를 이 `app.pool`로 만드세요. `withTenant`를 빠뜨린 라우트는 500이 됩니다.
 
 테스트를 돌리세요. 출력에서 실행된 파일과 테스트 개수를 확인하세요. 0개 실행은 통과가 아닙니다.
 
@@ -637,7 +756,8 @@ sillplate 저장소의 `templates/service/`를 서비스 저장소에 복사합�
 
 | 템플릿 | 복사할 때 | 고칠 것 |
 | --- | --- | --- |
-| `service/compose/compose.yaml` → `deploy/compose/` | 셀프호스트 사용자에게 Compose를 줄 때 | 대개 그대로 씁니다. 이미지는 `SERVICE_IMAGE`, 호스트 포트는 `SERVICE_HOST_PORT`로 받습니다 |
+| `service/compose/compose.yaml` → `deploy/compose/` | 셀프호스트 사용자에게 Compose를 줄 때 | 가장 오래 걸리는 요청이 30초를 넘으면 `stop_grace_period`를 늘립니다. 이미지는 `SERVICE_IMAGE`, 호스트 포트는 `SERVICE_HOST_PORT`로 받습니다 |
+| `service/compose/compose.external-db.yaml` → `deploy/compose/` | 이미 있는 PostgreSQL에 붙을 때. 위 파일 대신 씁니다 | `.env`의 `DATABASE_URL` |
 | `service/helm/` → `deploy/helm/` | Kubernetes로 배포할 때 | `values.yaml`의 `image.repository`, `env`, `secrets.existingSecret`. `Chart.yaml`의 이름과 `appVersion` |
 | `service/ci/ci.yml` → `.github/workflows/ci.yml` | 저장소를 만들 때 | `image` 잡의 `file`(Dockerfile 위치). 템플릿은 `pnpm lint`·`pnpm fmt:check`·`pnpm typecheck`·`pnpm test` 스크립트와 `mise.toml`을 가정합니다 |
 
@@ -649,7 +769,7 @@ node = "24"
 "npm:pnpm" = "10.33.0"
 ```
 
-Compose 템플릿은 같은 폴더의 `.env`를 앱에 넣습니다. `.env.example`을 복사해 `PUBLIC_URL`과 `SECRET_ENCRYPTION_KEYS`를 채우세요. `DATABASE_URL`은 템플릿이 `postgres` 서비스 주소로 덮어씁니다.
+Compose 템플릿은 같은 폴더의 `.env`를 앱에 넣습니다. `.env.example`을 복사해 `PUBLIC_URL`과 `SECRET_ENCRYPTION_KEYS`를 채우세요. `DATABASE_URL`은 템플릿이 `postgres` 서비스 주소로 덮어씁니다. 이미 있는 PostgreSQL을 쓰려면 `compose.external-db.yaml`을 쓰세요. 그 파일은 `.env`의 `DATABASE_URL`을 그대로 씁니다.
 
 ```bash
 cp .env.example deploy/compose/.env
@@ -667,7 +787,35 @@ SERVICE_IMAGE=notes:local POSTGRES_PASSWORD=<비밀번호> docker compose down -
 ```
 
 > [!WARNING]
-> Compose 템플릿의 DB 로그인을 운영에 그대로 쓰면 앱이 RLS를 우회합니다. 운영 전에 [templates/README.md](../../templates/README.md) 「DB 로그인 주의」를 읽으세요.
+> Compose 템플릿의 기본 DB 로그인을 운영에 그대로 쓰면 앱이 RLS를 우회합니다. 운영 전에 [templates/README.md](../../templates/README.md) 「앱 전용 DB 로그인」을 따라 로그인을 나누세요.
+
+## 백업과 복원
+
+`pg_dump`는 역할을 담지 않습니다. `roles` 모드의 덤프를 새 서버에 복원하려면 역할을 먼저 만드세요. 없으면 `role "app_owner" does not exist`로 실패합니다. 슈퍼유저로 실행합니다.
+
+```sql
+CREATE ROLE app_owner NOLOGIN;
+CREATE ROLE app_user NOLOGIN;
+CREATE ROLE app_system NOLOGIN BYPASSRLS;
+GRANT app_owner, app_user, app_system TO CURRENT_USER WITH INHERIT TRUE, SET TRUE;
+-- 앱 전용 로그인을 썼으면 같은 이름으로 만든다.
+CREATE ROLE notes_app LOGIN PASSWORD '<비밀번호>';
+```
+
+```bash
+pg_restore --exit-on-error -d notes notes.dump
+```
+
+앱 전용 로그인을 썼으면 복원한 뒤 `SELECT core.grant_app_login('notes_app')`을 다시 부르세요. 테이블 권한은 덤프에 있지만 역할끼리의 관계는 없습니다.
+
+> [!WARNING]
+> `single` 모드에서는 DB 로그인도 RLS를 따르므로 `pg_dump`가 `query would be affected by row-level security policy`로 실패합니다. 아래처럼 시스템 우회를 켜고 뜨세요. `--enable-row-security`만 주면 **행이 빠진 덤프가 오류 없이 만들어집니다.** 뜬 뒤 행 수를 확인하세요.
+>
+> ```bash
+> PGOPTIONS='-c app.system=on' pg_dump --enable-row-security -Fc -f notes.dump "$DATABASE_URL"
+> ```
+
+내보낸 데이터를 다른 설치로 가져올 때는 `org_id`를 새 조직의 ID로 다시 매기고, 파일을 쓰는 서비스는 조직 폴더를 한 프로세스만 쓰게 하세요([ADR-0010](../adr/0010-adopting-existing-services.md) 「데이터를 옮길 때」).
 
 ## 서비스가 지켜야 할 설계 규칙
 
@@ -675,9 +823,9 @@ SERVICE_IMAGE=notes:local POSTGRES_PASSWORD=<비밀번호> docker compose down -
 
 | ADR | 서비스가 할 일 | core 제공 |
 | --- | --- | --- |
-| [ADR-0002 테넌트·권한](../adr/0002-tenant-and-permission-model.md) | 테넌트는 조직이고 앱 DB 안에서는 `org_id`로 식별합니다. 테넌트 테이블은 `org_id uuid NOT NULL`을 갖고 인덱스·고유 제약을 `org_id`로 시작합니다. 테넌트 데이터는 `withTenant`로만 접근합니다. 서비스 권한은 `resource:action` 이름으로 서비스가 정의합니다 | `withTenant`, `withSystem`, `core.enable_tenant_rls()` |
+| [ADR-0002 테넌트·권한](../adr/0002-tenant-and-permission-model.md) | 테넌트는 조직이고 앱 DB 안에서는 `org_id`로 식별합니다. 테넌트 테이블은 `org_id uuid NOT NULL`을 갖고 인덱스·고유 제약을 `org_id`로 시작합니다. 테넌트 데이터는 `withTenant`로만 접근합니다. 서비스 권한은 `resource:action` 이름으로 서비스가 정의합니다 | `withTenant`, `withSystem`, `core.enable_tenant_rls()`, `core.grant_tenant_access()`, `core.grant_app_login()`, `DEFAULT_ORG_ID`, `DEFAULT_ORG_SLUG` |
 | [ADR-0003 이벤트·감사 로그](../adr/0003-events-and-audit-log.md) | 이벤트 이름은 `<resource>.<과거형 동사>`입니다. 감사 로그는 상태 변경과 같은 트랜잭션에서 남깁니다. 로그에 비밀번호·토큰·고객 데이터 본문을 남기지 않습니다 | `createLogger`의 인증 헤더·쿠키·`password`·`secret` 마스킹 |
-| [ADR-0004 설정](../adr/0004-configuration.md) | 서비스 변수는 `<서비스>_` 접두어를 씁니다. 앱 코드는 `process.env`를 읽지 않습니다. 시크릿은 `secret: true`로 선언합니다. `.env.example`을 스키마에서 생성합니다. 프론트엔드는 빌드 시점 값 대신 `GET /api/config`를 씁니다 | `loadConfig`, `checkConfig`, `formatConfigCheck`, `_FILE`, `aliases`, 생성 함수, `createSecretBox` |
+| [ADR-0004 설정](../adr/0004-configuration.md) | 서비스 변수는 `<서비스>_` 접두어를 씁니다. 앱 코드는 `process.env`를 읽지 않습니다. 시크릿은 `secret: true`로 선언합니다. `.env.example`을 스키마에서 생성합니다. 프론트엔드는 빌드 시점 값 대신 `GET /api/config`를 씁니다 | `loadConfig`, `checkConfig`, `formatConfigCheck`, `_FILE`, `aliases`, `extendFragment`, 생성 함수, `createSecretBox` |
 | [ADR-0005 마이그레이션](../adr/0005-db-migrations.md) | core 마이그레이션 뒤에 서비스 마이그레이션을 돌립니다. 서비스 도구는 `public`만 관리하고 `core`를 고치지 않습니다. 앞으로만 진행하고, 릴리스 N의 스키마는 N-1 코드와 호환되게 두 단계로 바꿉니다 | `runMigrations`(서비스 훅), `getMigrationStatus`, `assertMigrationsApplied` |
 | [ADR-0006 API·오류](../adr/0006-api-and-errors.md) | 공개 API는 `/api/v1/...`, `camelCase` 필드, RFC 9457 오류와 고정 `code`를 씁니다. 다른 조직의 리소스는 404로 답합니다. 예약 경로와 겹치는 라우트를 만들지 않습니다 | `registerCore`, `HttpProblem`, `problems`, 요청 ID 처리 |
 | [ADR-0007 인증](../adr/0007-authentication-methods.md) | 서비스가 환경 변수 관리자 토큰 같은 자체 로그인을 만들지 않습니다. 인증은 core `auth`를 씁니다 | 없음(아래 「아직 core가 제공하지 않는 것」) |
@@ -706,14 +854,13 @@ SERVICE_IMAGE=notes:local POSTGRES_PASSWORD=<비밀번호> docker compose down -
 ADR에는 정해져 있지만 지금 배포된 패키지에는 아직 없는 것입니다. 이것들을 서비스가 먼저 만들면 나중에 core와 갈라집니다.
 
 - 인증(`auth`): Better Auth 연결, 사용자명·비밀번호·TOTP·패스키, 최초 관리자 생성, `admin` CLI(ADR-0007).
-- 조직·멤버 테이블: `core.organization` 등이 아직 없습니다. 그래서 서비스 테이블이 `REFERENCES core.organization(id)`로 외래 키를 걸 수 없습니다.
+- 조직·멤버 테이블: `core.organization` 등이 아직 없습니다. 그래서 서비스 테이블이 `REFERENCES core.organization(id)`로 외래 키를 걸 수 없습니다. 그때까지 기본 조직 하나(`DEFAULT_ORG_ID`, `DEFAULT_ORG_SLUG`)를 쓰고, 주소의 `{orgSlug}`는 `default`만 받습니다(ADR-0010 「기본 조직」).
 - 권한 확인 `authorize()`와 entitlements `allows()`(ADR-0002).
 - 감사 로그 `record()`, 도메인 이벤트·아웃박스, 고객 웹훅(ADR-0003).
 - 작업 큐(pg-boss), 오브젝트 스토리지 도우미, `registerTenantData`(ADR-0002 「DB 밖의 데이터와 core 공통 요구 사항」).
 - 커서 페이지네이션, 멱등 키, ETag, 요청 한도 미들웨어, OpenAPI 생성(ADR-0006).
 - 비밀값 재암호화 명령. `needsRotation` 판별까지만 있습니다(ADR-0008 「DB 비밀값 암호문 형식」).
 - `process.env` 직접 읽기와 `app.system` 설정을 막는 린트 규칙.
-- 앱 전용 DB 로그인 분리: 템플릿은 슈퍼유저 로그인을 씁니다(`templates/README.md` 「DB 로그인 주의」).
 
 ## 다음에 읽을 문서
 

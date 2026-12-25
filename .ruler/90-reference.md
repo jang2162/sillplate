@@ -13,6 +13,7 @@
 | 로그인 수단, 비밀번호, 2차 인증, 최초 관리자, 계정 복구를 다룰 때 | `docs/adr/0007-authentication-methods.md` |
 | `packages/`의 구성, 설정 메타데이터, 암호문 형식, DB 모드, 요청 ID, 텔레메트리 시작을 바꿀 때 | `docs/adr/0008-stage0-implementation.md` |
 | 릴리스 워크플로, npm 인증, 배포물(`exports`·메타데이터)을 바꿀 때 | `docs/adr/0009-npm-publishing.md` |
+| 이미 데이터나 로그인이 있는 서비스가 core를 들이는 길, 기본 조직, 앱 전용 DB 로그인, 덤프 복원과 데이터 가져오기 규칙을 다룰 때 | `docs/adr/0010-adopting-existing-services.md` |
 | 과금·요금제, 저장소 구성, 공개와 `platform`의 배치, 인프라, 구현 순서를 정하거나 확인할 때 | `docs/guides/saas-guidelines.md` |
 | 패키지의 공개 export·CLI 명령·`templates/`를 바꿀 때(가이드의 코드 조각과 설명도 함께 고친다) | `docs/guides/service-setup.md` |
 | core 공통 환경 변수를 더하거나 바꿀 때(`pnpm gen`이 만드는 생성물이라 직접 고치지 않고 설정 스키마를 고친다) | `docs/guides/configuration.md` |

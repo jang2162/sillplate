@@ -1,7 +1,7 @@
 # ADR-0008 0단계 구현 결정
 
-- 상태: **결정됨** (2026-12-08, 2026-12-11 DCO 검사 범위 개정·DB 풀 연결 끊김 오류 처리 추가)
-- 날짜: 2026-12-08 (개정 2026-12-11)
+- 상태: **결정됨** (2026-12-08, 2026-12-11 DCO 검사 범위 개정·DB 풀 연결 끊김 오류 처리 추가, 2026-12-25 모르는 마이그레이션의 처리·역할 만들기 잠금·앱 로그인 개정, DB 풀의 시간 제한 추가)
+- 날짜: 2026-12-08 (개정 2026-12-11, 2026-12-25)
 - 관련: saas-guidelines 「구현 로드맵」의 0단계, ADR-0001(기술 스택), ADR-0004(설정), ADR-0005(DB 마이그레이션), ADR-0006(API와 오류), ADR-0002(「행 수준 보안(RLS)」)
 
 ## 1. 맥락
@@ -29,10 +29,13 @@
   - 오류는 `createDb(cfg, { onError })`의 콜백으로 연결마다 많아야 한 번 넘기고(`pool.query()` 실행 중에 끊기면 호출자에게만 간다), 없으면 `console.error`에 오류 코드와 메시지만 한 줄로 쓴다(`@sillplate/telemetry`의 `onError`와 같은 모양). 넘기기 전에 pg-pool이 붙이는 `client` 속성을 뗀다. 소유 속성을 모두 도는 직렬화기가 연결 설정의 비밀번호까지 쓰지 않게 하기 위해서다.
   - 실행 중이던 쿼리의 실패는 이것과 별개로 호출자에게 간다. 끊긴 연결은 풀이 버리고(빌려 간 것은 돌려받을 때) 다음 쿼리가 새로 연결하므로 복구 동작은 두지 않는다.
   - `@sillplate/testing`의 `createTestPool`도 같은 오류를 받아 `console.error`에 한 줄 쓴다.
+- `createDb()`의 시간 제한은 기본으로 두지 않는다(0.1.x와 같다). `connectionTimeoutMs`와 `queryTimeoutMs`를 줄 때만 건다. 코드의 선택지이고 환경 변수로 열지 않는다. 알맞은 값이 서비스의 가장 느린 쿼리에 달려 있어 운영자가 고를 값이 아니기 때문이다.
+  - `queryTimeoutMs`는 서버의 `statement_timeout`으로 먼저 취소하고, 서버가 1초 더 답하지 않으면 클라이언트가 포기하며 연결을 끊는다. pg의 `query_timeout`만 쓰면 멈춘 질의가 남은 연결이 트랜잭션이 열린 채 풀로 돌아간다.
+  - `queryTimeoutMs`를 준 풀로 `runMigrations`를 부르면 `MigrationError`다.
 
 ### 2.2 설정 메타데이터 (ADR-0004 보강)
 
-- 환경 변수 메타데이터(`description`, `secret`, `public`, `example`, `aliases`)는 Zod 4 레지스트리(`z.registry<EnvMeta>()`)에 등록한다. 스키마를 감싸는 `env(schema, meta)`가 등록하고 같은 인스턴스를 돌려준다.
+- 환경 변수 메타데이터(`description`, `secret`, `public`, `example`, `aliases`, `selfhostDefault`)는 Zod 4 레지스트리(`z.registry<EnvMeta>()`)에 등록한다. 스키마를 감싸는 `env(schema, meta)`가 등록하고 같은 인스턴스를 돌려준다.
 - `env()`는 `.default()`·`.optional()`을 모두 붙인 **마지막에** 호출한다. 레지스트리는 스키마 인스턴스에 묶이므로, 나중에 한 번 더 감싸면 메타데이터가 사라진다.
 - `.env.example`, 설정 문서, 공개 설정(`/api/config`), 가림(secret) 처리는 모두 이 레지스트리에서 생성한다. 스키마와 문서가 갈라지지 않는다.
 - `description`은 한국어 한 줄이다.
@@ -52,7 +55,7 @@
 
 - 파일 이름은 `NNNN_<설명>.sql`이다. 4자리, 패키지 안에서 1부터 이어진다. 다른 이름은 `MigrationError`.
 - 첫 줄이 `-- sillplate:no-transaction`이면 트랜잭션 없이 실행한다(`CREATE INDEX CONCURRENTLY` 등). 그 밖에는 파일 하나가 트랜잭션 하나이며 기록 행 삽입도 같은 트랜잭션이다.
-- 체크섬은 파일 바이트의 sha256 hex다. 적용된 파일의 체크섬이 다르거나, 같은 메이저에서 적용 기록이 있는데 파일이 없으면 `MigrationError`로 멈춘다.
+- 체크섬은 파일 바이트의 sha256 hex다. 적용된 파일의 체크섬이 다르면 `MigrationError`로 멈춘다. 적용 기록이 있는데 파일이 없으면 실행기(`runMigrations`)만 `MigrationError`로 멈추고, 상태 확인과 앱 시작은 받아들인다(ADR-0005 「앞 버전의 앱과 새 스키마」).
 - `-- sillplate:no-transaction` 파일은 문장 하나만 담고 멱등하게 쓴다(`IF NOT EXISTS` 등). SQL 실행과 기록 행 삽입이 한 트랜잭션이 아니어서, 사이에 멈추면 다음 실행이 같은 파일을 다시 실행한다.
 - 기록 테이블 `core.schema_migrations`의 열: `package text`, `major int`, `version int`, `name text`, `checksum text`, `applied_at timestamptz DEFAULT now()`. 기본 키는 `(package, major, version)`. 실행기가 먼저 멱등하게 만든다.
 - 메이저 규칙: DB에 기록된 그 패키지의 최대 major를 M이라 한다.
@@ -72,6 +75,7 @@ ADR-0005 「RLS와 DB 역할」과 ADR-0002 「행 수준 보안(RLS)」을 보�
   - `roles`: 역할을 만들 수 있는 연결(슈퍼유저 등)일 때. NOLOGIN 역할 `app_owner`, `app_user`, `app_system`(`BYPASSRLS`)을 만든다.
   - `single`: 역할을 만들 수 없는 관리형 DB 등. 역할 없이 한 사용자로 동작한다.
 - 판정은 core 마이그레이션을 적용하기 **전에** 한 번 한다. 결과는 `core.db_mode`(한 행)에 기록하고 **한 번 정하면 바꾸지 않는다.**
+- 역할은 서버 전체에 하나인데 어드바이저리 잠금은 DB마다 따로다. 한 서버의 여러 DB가 동시에 처음 실행되면 `CREATE ROLE`과 `GRANT`가 부딪치므로, 역할을 만드는 트랜잭션이 모든 DB가 함께 쓰는 카탈로그 `pg_authid`를 `SHARE ROW EXCLUSIVE`로 잠근다. 로그인을 비롯한 읽기는 막지 않는다.
 - `app.system` 우회 설정은 `single` 모드에서만 정책에 들어간다. `roles` 모드에서는 `app_system` 역할이 RLS를 우회하므로 정책에 우회 조건이 없다. 패키지 밖에서 `app.system`을 직접 설정하지 않는다.
 - `roles` 모드에서 마이그레이션 실행 중에는 `SET ROLE app_owner`로 객체를 만들어 소유자를 `app_owner`로 통일한다.
   - `SET ROLE app_owner`는 잠금 연결에서 core 파일을 실행할 때만 쓴다. 서비스 훅(`service.migrate`)은 풀의 다른 연결에서 로그인 사용자로 돌므로 서비스 객체의 소유자는 로그인 사용자다. 그래도 `FORCE ROW LEVEL SECURITY` 때문에 RLS를 따르고, `core.enable_tenant_rls`의 GRANT는 테이블 소유자 권한으로 실행된다.
@@ -81,7 +85,7 @@ ADR-0005 「RLS와 DB 역할」과 ADR-0002 「행 수준 보안(RLS)」을 보�
 - `core.enable_tenant_rls(regclass)`는 `ENABLE`·`FORCE ROW LEVEL SECURITY`와 정책 `tenant_isolation`을 만들고 두 번 불러도 오류가 없다(정책은 `DROP POLICY IF EXISTS` 후 생성). 조직이 설정되지 않으면 아무 행도 보이지 않는다(fail closed).
 - 정책 식은 `org_id = NULLIF(current_setting('app.org_id', true), '')::uuid`다. `set_config(..., true)`로 설정한 값은 트랜잭션이 끝나면 미설정(NULL)이 아니라 빈 문자열로 남아, 같은 연결의 다음 트랜잭션에서 `::uuid` 변환이 오류를 낸다. 빈 문자열을 NULL로 바꿔 아무 행도 보이지 않게 한다(ADR-0002 「행 수준 보안(RLS)」의 식을 이렇게 보강한다).
 - `roles` 모드의 `core.enable_tenant_rls`는 테이블 권한과 함께 테이블 열에 묶인 시퀀스(serial·identity)의 `USAGE`도 `app_user`·`app_system`에 준다.
-- `roles` 모드에서 `core.enable_tenant_rls`를 거치지 않은 테이블은 `app_user`·`app_system`이 읽을 수 없다. 조직과 무관한 조회용 테이블 등은 1단계에서 권한을 명시적으로 준다.
+- `roles` 모드에서 `core.enable_tenant_rls`를 거치지 않은 테이블은 `app_user`·`app_system`이 읽을 수 없다. RLS를 켜기 전에 권한만 줄 때와 조직과 무관한 테이블을 열 단위로 열 때는 ADR-0010 「데이터가 있는 테이블을 바꾸는 순서」를 따른다. 앱을 슈퍼유저가 아닌 로그인으로 띄우는 법은 ADR-0010 「앱 전용 DB 로그인」에 있다.
 - `withTenant`·`withSystem`은 바뀐 역할(roles) 또는 로그인 사용자(single)가 SUPERUSER·BYPASSRLS이면 트랜잭션을 롤백하고 거부한다. 슈퍼유저 로그인으로 roles DB에 `single`을 넘기는 실수가 모든 조직을 여는 일을 막는다. single 모드의 시스템 작업도 우회 속성이 아니라 정책의 `app.system` 조건으로만 우회한다. roles 모드의 `withSystem`은 `app_system`(BYPASSRLS)이 설계이므로 확인하지 않는다.
 - `withTenant`는 실수를 막는 장치이지 샌드박스가 아니다. 콜백 안의 코드가 `RESET ROLE`이나 `set_config`로 벗어날 수 있으므로, 1단계 린트 규칙은 `app.system`뿐 아니라 `SET ROLE`·`RESET ROLE`도 패키지 밖에서 막는다.
 
@@ -120,7 +124,9 @@ ADR-0005 「RLS와 DB 역할」과 ADR-0002 「행 수준 보안(RLS)」을 보�
 | 4 | 마이그레이션 파일 | `NNNN_<설명>.sql`, `-- sillplate:no-transaction`, sha256 체크섬, 기록 테이블 열 고정 |
 | 5 | 메이저 규칙 | M → M+1은 `requires`·`baseline`으로만, 건너뛰기 금지 |
 | 6 | 동시 실행 | 어드바이저리 잠금 `7020251208` |
-| 7 | DB 모드 | `roles` / `single`, 마이그레이션 전 판정 후 고정, `app.system` 우회는 `single`에서만, 마이그레이션은 `SET ROLE app_owner` |
+| 7 | DB 모드 | `roles` / `single`, 마이그레이션 전 판정 후 고정, `app.system` 우회는 `single`에서만, 마이그레이션은 `SET ROLE app_owner`. 역할 만들기는 `pg_authid` 잠금으로 차례로(2026-12-25 추가) |
 | 8 | 요청 ID | 패턴 통과 시 그대로, 아니면 새 UUIDv7 |
 | 9 | DCO | DCO GitHub App이 외부 기여자 커밋을 검사. 2026-12-11 개정: 저장소 멤버 커밋까지 검사하던 것에서 멤버를 면제하는 것으로 바꿨다 |
 | 10 | DB 연결 끊김 오류 | `createDb()`가 쉬는 연결(풀 `'error'`)과 빌려 간 연결(클라이언트 `'error'`)의 끊김 오류를 연결마다 많아야 한 번 `onError`(기본 `console.error`)로 넘긴다. 프로세스를 죽이지 않는다(2026-12-11 추가) |
+| 11 | DB 풀의 시간 제한 | `createDb()`의 `connectionTimeoutMs`·`queryTimeoutMs`. 기본은 제한 없음, 마이그레이션 풀에는 금지(2026-12-25 추가) |
+| 12 | 모르는 마이그레이션 | 2026-12-25 개정: 상태 확인·앱 시작까지 모두 `MigrationError`로 멈추던 것에서 실행기만 멈추는 것으로 바꿨다 |
