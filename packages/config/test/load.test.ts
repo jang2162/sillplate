@@ -59,7 +59,7 @@ test('file variant strips only one CRLF and reports unreadable files', () => {
     },
   })
   if (r.ok) throw new Error('expected failure')
-  expect(r.issues).toEqual([{ key: 'SECRET_ENCRYPTION_KEYS_FILE', message: '파일을 읽을 수 없습니다(/missing).' }])
+  expect(r.issues).toEqual([{ key: 'SECRET_ENCRYPTION_KEYS_FILE', code: 'file_unreadable', message: '파일을 읽을 수 없습니다(/missing).' }])
 })
 
 test('value and _FILE together is an error', () => {
@@ -70,7 +70,11 @@ test('value and _FILE together is an error', () => {
   })
   if (r.ok) throw new Error('expected failure')
   expect(r.issues).toEqual([
-    { key: 'SECRET_ENCRYPTION_KEYS', message: 'SECRET_ENCRYPTION_KEYS와 SECRET_ENCRYPTION_KEYS_FILE을 함께 줄 수 없습니다.' },
+    {
+      key: 'SECRET_ENCRYPTION_KEYS',
+      code: 'file_conflict',
+      message: 'SECRET_ENCRYPTION_KEYS와 SECRET_ENCRYPTION_KEYS_FILE을 함께 줄 수 없습니다.',
+    },
   ])
 })
 
@@ -127,7 +131,7 @@ test('redactValues masks secrets', () => {
 test('empty string counts as missing', () => {
   const r = checkConfig({ core: [coreBase], env: { PUBLIC_URL: '' } })
   if (r.ok) throw new Error('expected failure')
-  expect(r.issues[0]).toEqual({ key: 'PUBLIC_URL', message: '필수입니다. 예) PUBLIC_URL=https://app.example.com' })
+  expect(r.issues[0]).toEqual({ key: 'PUBLIC_URL', code: 'required', message: '필수입니다. 예) PUBLIC_URL=https://app.example.com' })
 })
 
 test('PUBLIC_URL accepts only http and https', () => {
@@ -153,7 +157,9 @@ test('typo warning never suggests a deprecated alias', () => {
 test('secret _FILE that is empty after trimming counts as missing', () => {
   const r = checkConfig({ core: [encryptionConfig], env: { SECRET_ENCRYPTION_KEYS_FILE: '/s' }, readFile: () => '\n' })
   if (r.ok) throw new Error('expected failure')
-  expect(r.issues).toEqual([{ key: 'SECRET_ENCRYPTION_KEYS', message: '필수입니다. 예) SECRET_ENCRYPTION_KEYS=k1:<base64 32바이트>' }])
+  expect(r.issues).toEqual([
+    { key: 'SECRET_ENCRYPTION_KEYS', code: 'required', message: '필수입니다. 예) SECRET_ENCRYPTION_KEYS=k1:<base64 32바이트>' },
+  ])
 })
 
 test('a bad secret key length shows the keyring message but never the input', () => {

@@ -1,8 +1,7 @@
 import { booleanEnv, env } from '@sillplate/config'
-import type { ConfigFragment } from '@sillplate/config'
 import { z } from 'zod'
 
-export const dbConfig: ConfigFragment = z.object({
+export const dbConfig = z.object({
   DATABASE_URL: env(z.string().min(1), {
     description: 'PostgreSQL 접속 URL. 비밀번호를 담는다.',
     secret: true,
@@ -15,3 +14,5 @@ export const dbConfig: ConfigFragment = z.object({
     description: 'true면 시작할 때 마이그레이션을 먼저 실행한다. 기본은 별도 migrate 단계.',
   }),
 })
+
+export type DbValues = z.output<typeof dbConfig>

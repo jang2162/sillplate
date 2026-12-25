@@ -77,6 +77,9 @@ describe('TRUST_PROXY', () => {
     ['loopback,uniquelocal, linklocal', 'loopback,uniquelocal,linklocal'],
     ['::1', '::1'],
     ['fc00::/7', 'fc00::/7'],
+    ['fe80::1%eth0', 'fe80::1%eth0'],
+    ['0.0.0.0/1,128.0.0.0/2', '0.0.0.0/1,128.0.0.0/2'],
+    ['128.0.0.0/1,1.0.0.0/8', '128.0.0.0/1,1.0.0.0/8'],
     ['::ffff:10.0.0.0/104', '::ffff:10.0.0.0/104'],
   ])('accepts %s, and Fastify does too', (value, expected) => {
     expect(read(value)).toMatchObject({ ok: true, values: { TRUST_PROXY: expected } })
@@ -96,6 +99,11 @@ describe('TRUST_PROXY', () => {
     '10.0.0.0/255.0.255.0',
     '10.0.0.0/x',
     '127.0.0.1,',
+    '0.0.0.0/1,128.0.0.0/1',
+    '0.0.0.0/1,128.0.0.0/2, 192.0.0.0/2',
+    '::/1,8000::/1',
+    '::ffff:0:0/97,128.0.0.0/1',
+    '::ffff:0.0.0.0/97,::ffff:128.0.0.0/97',
   ])('rejects %s', (value) => {
     expect(read(value)).toMatchObject({ ok: false, issues: [{ key: 'TRUST_PROXY' }] })
   })

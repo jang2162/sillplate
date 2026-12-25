@@ -16,7 +16,7 @@ export type FieldExtension = {
  * core 조각의 변수에 서비스의 옛 이름과 셀프호스트 기본값을 더한 새 조각을 돌려준다(ADR-0004 「서비스가 core 변수를 넓히는 법」).
  * 받은 조각은 바꾸지 않는다. 이름, 검증, 설명, 시크릿·공개 여부는 core가 정한 대로다.
  */
-export function extendFragment(fragment: ConfigFragment, extensions: Record<string, FieldExtension>): ConfigFragment {
+export function extendFragment<T extends ConfigFragment>(fragment: T, extensions: Record<string, FieldExtension>): T {
   const fields: Record<string, z.ZodType> = {}
   for (const [key, { aliases = [], selfhostDefault }] of Object.entries(extensions)) {
     const field = fragment.shape[key]
@@ -33,5 +33,6 @@ export function extendFragment(fragment: ConfigFragment, extensions: Record<stri
       ...(selfhostDefault === undefined ? {} : { selfhostDefault }),
     })
   }
-  return fragment.extend(fields)
+  // 필드마다 같은 스키마의 복제라 값의 타입이 그대로다.
+  return fragment.extend(fields) as unknown as T
 }

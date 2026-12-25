@@ -7,6 +7,11 @@ export type EnvMeta = {
   /** `/api/config`로 내보낼 camelCase 키. */
   public?: string
   example?: string
+  /**
+   * 값이 틀렸을 때 검증 메시지 대신 그대로 보여 줄 고정된 글(`32자 이상이어야 합니다.`).
+   * 받은 값이 섞일 수 없어 시크릿에도 보인다.
+   */
+  rule?: string
   /** 옛 이름. 다음 메이저 전까지 받는다. */
   aliases?: string[]
   /** `cloud`가 아닐 때의 기본값(환경 변수에 적는 글자 그대로). 직접 쓰지 않고 `extendFragment`로 준다. */

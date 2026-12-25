@@ -13,7 +13,7 @@ export function booleanEnv(defaultValue: boolean) {
     .default(defaultValue)
 }
 
-export const coreBase: ConfigFragment = z.object({
+export const coreBase = z.object({
   DEPLOYMENT_MODE: env(z.enum(['selfhost', 'cloud']).default('selfhost'), {
     description: '배포 형태(selfhost 또는 cloud). 실행 중에 바뀌지 않는다.',
     public: 'deploymentMode',
@@ -51,7 +51,7 @@ export const coreBase: ConfigFragment = z.object({
   TELEMETRY_DISABLED: env(booleanEnv(false), { description: 'true면 익명 사용 통계 전송을 끈다.' }),
 })
 
-export const encryptionConfig: ConfigFragment = z.object({
+export const encryptionConfig = z.object({
   SECRET_ENCRYPTION_KEYS: env(
     z.string().superRefine((value, ctx) => {
       try {
@@ -73,3 +73,6 @@ export const encryptionConfig: ConfigFragment = z.object({
     },
   ),
 })
+
+export type CoreBaseValues = z.output<typeof coreBase>
+export type EncryptionValues = z.output<typeof encryptionConfig>

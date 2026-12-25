@@ -1,4 +1,5 @@
 export { telemetryConfig } from './config.ts'
+export type { TelemetryValues } from './config.ts'
 export { createLogger } from './logger.ts'
 export type { LoggerOptions } from './logger.ts'
 export { startTelemetry } from './otel.ts'

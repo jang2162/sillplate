@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { z } from 'zod'
-import { ConfigError, type ConfigIssue } from './errors.ts'
+import { ConfigError, type ConfigIssue, type ConfigIssueCode } from './errors.ts'
 import type { ConfigFragment } from './fragments.ts'
 import { getEnvMeta, SAFE_MESSAGE } from './meta.ts'
 import { suggestKey } from './suggest.ts'
@@ -11,6 +11,17 @@ export type LoadOptions<S extends ConfigFragment = ConfigFragment> = {
   env?: Record<string, string | undefined>
   readFile?: (path: string) => string
   onWarning?: (message: string) => void
+  /**
+   * 이름이 바뀐 변수(옛 이름 → 새 이름). 옛 이름에 값이 있으면 오류다. 새 이름에 같은 값이 있을 때만 경고로 넘어간다.
+   * 새 이름이 시크릿이면 옛 이름의 `_FILE`도 함께 본다.
+   */
+  renamed?: Record<string, string>
+  /** 알 수 없는 변수로 경고하지 않을 이름. compose나 CLI만 읽는 변수에 쓴다. */
+  ignore?: string[]
+  /** 조직 기능이 없는 앱. `DEPLOYMENT_MODE=cloud`를 거절한다. */
+  selfhostOnly?: boolean
+  /** 값을 읽을 수 없어 검증하지 않을 변수(`composeEnvironment`의 `unread`). 결과의 `values`에서 빠지고 경고로 알린다. */
+  skip?: string[]
 }
 
 export type Values<S extends ConfigFragment = ConfigFragment> = z.output<S> & Record<string, unknown>
@@ -30,6 +41,21 @@ export function mergeFragments(core: ConfigFragment[], service?: ConfigFragment)
   return z.object(shape)
 }
 
+/** 새 이름이 스키마에 있는지 확인하고, 시크릿이면 `_FILE` 짝을 더한다. */
+function renamedPairs(schema: ConfigFragment, renamed: Record<string, string>): [string, string][] {
+  return Object.entries(renamed).flatMap(([oldKey, newKey]): [string, string][] => {
+    if (oldKey in schema.shape) throw new Error(`renamed의 옛 이름이 아직 스키마에 있습니다: ${oldKey}`)
+    const field = schema.shape[newKey]
+    if (field) {
+      const pair: [string, string] = [oldKey, newKey]
+      return getEnvMeta(field)?.secret ? [pair, [`${oldKey}_FILE`, `${newKey}_FILE`]] : [pair]
+    }
+    const base = newKey.endsWith('_FILE') ? schema.shape[newKey.slice(0, -5)] : undefined
+    if (base && getEnvMeta(base)?.secret) return [[oldKey, newKey]]
+    throw new Error(`renamed의 새 이름이 스키마에 없습니다: ${newKey}`)
+  })
+}
+
 /** 빈 문자열은 값이 없는 것으로 본다(Compose에서 `KEY=`가 흔하다). */
 function present(v: string | undefined): string | undefined {
   return v === undefined || v === '' ? undefined : v
@@ -46,8 +72,10 @@ export function checkConfig<S extends ConfigFragment = ConfigFragment>(opts: Loa
   const known = new Set<string>()
   // 옛 이름(alias)은 아는 이름이지만 제안 대상은 아니다.
   const suggestable: string[] = []
-  const fail = (key: string, message: string, schemaKey = key) => {
-    issues.push({ key, message })
+  const skipped: string[] = []
+  for (const name of opts.ignore ?? []) known.add(name)
+  const fail = (code: ConfigIssueCode, key: string, message: string, schemaKey = key) => {
+    issues.push({ key, message, code })
     failedKeys.add(schemaKey)
   }
 
@@ -65,7 +93,11 @@ export function checkConfig<S extends ConfigFragment = ConfigFragment>(opts: Loa
       const path = present(source[fileKey])
       if (path !== undefined) {
         if (value !== undefined) {
-          fail(key, `${key}와 ${fileKey}을 함께 줄 수 없습니다.`)
+          fail('file_conflict', key, `${key}와 ${fileKey}을 함께 줄 수 없습니다.`)
+          continue
+        }
+        if (opts.skip?.includes(key)) {
+          skipped.push(key)
           continue
         }
         try {
@@ -73,7 +105,7 @@ export function checkConfig<S extends ConfigFragment = ConfigFragment>(opts: Loa
           // 내용이 비었으면 값이 없는 것으로 본다(빈 파일을 마운트한 경우).
           value = present(readFile(path).replace(/\r?\n$/, ''))
         } catch {
-          fail(fileKey, `파일을 읽을 수 없습니다(${path}).`, key)
+          fail('file_unreadable', fileKey, `파일을 읽을 수 없습니다(${path}).`, key)
           continue
         }
       }
@@ -91,10 +123,33 @@ export function checkConfig<S extends ConfigFragment = ConfigFragment>(opts: Loa
     }
 
     if (value !== undefined) input[key] = value
+    else if (opts.skip?.includes(key)) skipped.push(key)
+  }
+  for (const key of skipped) warnings.push(`${key}은(는) 여기서 읽을 수 없어 검증하지 않았습니다.`)
+
+  for (const [oldKey, newKey] of renamedPairs(merged, opts.renamed ?? {})) {
+    known.add(oldKey)
+    const old = present(source[oldKey])
+    if (old === undefined) continue
+    if (old === (input[newKey] ?? present(source[newKey]))) {
+      warnings.push(`${oldKey}은(는) 더 이상 쓰지 않습니다. ${newKey}에 같은 값이 있으니 ${oldKey}을(를) 지우세요.`)
+      continue
+    }
+    issues.push({ key: oldKey, code: 'renamed', message: `이름이 ${newKey}(으)로 바뀌었습니다. 이름을 바꾸고 다시 시작하세요.` })
+    // 새 이름이 비어서 나는 「필수입니다」는 같은 일을 두 번 시키는 말이다.
+    const schemaKey = newKey in merged.shape ? newKey : newKey.replace(/_FILE$/, '')
+    if (!(schemaKey in input)) failedKeys.add(schemaKey)
+  }
+
+  // DEPLOYMENT_MODE를 뺀 조각만 검증하는 명령에서도 막는다.
+  const cloudRejected = opts.selfhostOnly === true && (input.DEPLOYMENT_MODE ?? source.DEPLOYMENT_MODE) === 'cloud'
+  if (cloudRejected) {
+    fail('cloud_unsupported', 'DEPLOYMENT_MODE', '이 버전은 cloud를 지원하지 않습니다. selfhost로 설정하세요.')
   }
 
   // DEPLOYMENT_MODE가 틀린 값이면 어차피 실패하므로 cloud인지만 본다.
-  if (input.DEPLOYMENT_MODE !== 'cloud') {
+  // 거절한 cloud에서 cloud의 필수 변수까지 요구하지 않는다.
+  if (cloudRejected || input.DEPLOYMENT_MODE !== 'cloud') {
     for (const [key, field] of Object.entries(merged.shape)) {
       const fallback = getEnvMeta(field)?.selfhostDefault
       if (fallback !== undefined && !(key in input)) input[key] = fallback
@@ -108,26 +163,31 @@ export function checkConfig<S extends ConfigFragment = ConfigFragment>(opts: Loa
     if (i > 0) prefixes.add(key.slice(0, i + 1))
   }
   for (const name of Object.keys(source)) {
-    if (known.has(name) || present(source[name]) === undefined) continue
+    // `NODE_`는 Node와 그 이미지가 쓰는 앞글자(`NODE_VERSION`)라 서비스의 오타와 구별할 수 없다.
+    if (known.has(name) || name.startsWith('NODE_') || present(source[name]) === undefined) continue
     if (![...prefixes].some((p) => name.startsWith(p))) continue
     const hint = suggestKey(name, suggestable)
     warnings.push(`${name}은(는) 알 수 없는 변수입니다.${hint ? ` ${hint}을(를) 뜻하셨나요?` : ''}`)
   }
 
-  const parsed = merged.safeParse(input)
+  const schema = z.object(Object.fromEntries(Object.entries(merged.shape).filter(([key]) => !skipped.includes(key))))
+  const parsed = schema.safeParse(input)
   if (!parsed.success) {
     for (const iss of parsed.error.issues) {
       const key = String(iss.path[0] ?? '')
       if (failedKeys.has(key)) continue
       const meta = getEnvMeta(merged.shape[key] as z.ZodType)
       if (input[key] === undefined && iss.code === 'invalid_type') {
-        issues.push({ key, message: `필수입니다.${meta?.example ? ` 예) ${key}=${meta.example}` : ''}` })
+        issues.push({ key, code: 'required', message: `필수입니다.${meta?.example ? ` 예) ${key}=${meta.example}` : ''}` })
+      } else if (meta?.rule !== undefined) {
+        failedKeys.add(key) // 검증이 여럿 실패해도 같은 글은 한 번만
+        issues.push({ key, code: 'invalid', message: meta.rule })
       } else if (meta?.secret && !(iss.code === 'custom' && iss.params?.[SAFE_MESSAGE] === true)) {
         // Zod 기본 메시지가 받은 값을 담을 수 있으므로 시크릿은 메시지를 쓰지 않는다.
         // 우리가 직접 만든 검증 메시지(SAFE_MESSAGE 표시)만 예외다.
-        issues.push({ key, message: '값 형식이 올바르지 않습니다. 보안상 받은 값은 표시하지 않습니다.' })
+        issues.push({ key, code: 'invalid', message: '값 형식이 올바르지 않습니다. 보안상 받은 값은 표시하지 않습니다.' })
       } else {
-        issues.push({ key, message: iss.message })
+        issues.push({ key, code: 'invalid', message: iss.message })
       }
     }
   }
