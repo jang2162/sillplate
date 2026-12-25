@@ -35,24 +35,41 @@ const HANG_GRACE_MS = 1_000
 
 const limitedPools = new WeakSet<pg.Pool>()
 
-/** `queryTimeoutMs`를 준 풀인가. `runMigrations`가 거부하는 데 쓴다. */
+/** 질의 시간을 제한한 풀인가. `runMigrations`가 거부하는 데 쓴다. */
 export function hasQueryLimit(pool: pg.Pool): boolean {
   return limitedPools.has(pool)
 }
 
+/**
+ * `/ready`만 쓰는 작은 풀. 요청의 풀이 가득 차 있어도 답하고, 서버가 멈춰도 `/ready`의 상한(2초) 안에 실패한다.
+ * 질의는 클라이언트가 끊는다. 서버 쪽 제한(`statement_timeout`)은 접속할 때 보내는 값이라, 받지 않는 커넥션 풀러 뒤에서는
+ * `/ready`가 늘 503이 된다. 끊긴 연결은 요청의 풀이 알리므로 여기서는 알리지 않는다. 앱을 닫을 때 `close()`를 함께 부른다.
+ */
+export function createProbeDb(cfg: { DATABASE_URL: string }): DbHandle {
+  return open(
+    { connectionString: cfg.DATABASE_URL, max: 2, connectionTimeoutMillis: 1_000, query_timeout: 1_500 },
+    { limited: true, onError: () => undefined },
+  )
+}
+
 export function createDb(cfg: { DATABASE_URL: string; DATABASE_POOL_MAX: number }, opts: DbOptions = {}): DbHandle {
   const { connectionTimeoutMs, queryTimeoutMs } = opts
-  const pool = new pg.Pool({
+  const config: pg.PoolConfig = {
     connectionString: cfg.DATABASE_URL,
     max: cfg.DATABASE_POOL_MAX,
     ...(connectionTimeoutMs === undefined ? {} : { connectionTimeoutMillis: connectionTimeoutMs }),
     ...(queryTimeoutMs === undefined ? {} : { statement_timeout: queryTimeoutMs, query_timeout: queryTimeoutMs + HANG_GRACE_MS }),
-  })
-  if (queryTimeoutMs !== undefined) {
+  }
+  return open(config, { limited: queryTimeoutMs !== undefined, onError: opts.onError ?? reportConnectionError })
+}
+
+function open(config: pg.PoolConfig, opts: { limited: boolean; onError: (err: Error) => void }): DbHandle {
+  const pool = new pg.Pool(config)
+  if (opts.limited) {
     limitedPools.add(pool)
     dropHungConnections(pool)
   }
-  forwardConnectionErrors(pool, opts.onError ?? reportConnectionError)
+  forwardConnectionErrors(pool, opts.onError)
   const db = new Kysely<unknown>({ dialect: new PostgresDialect({ pool }) })
   const closeConnections = trackConnections(pool)
   return {
