@@ -4,7 +4,7 @@ Testcontainers PostgreSQL helpers for testing sillplate services
 
 ## Overview
 
-`startPostgres` starts a PostgreSQL 16 container with Testcontainers, once per test file. `createTestDatabase` creates a database with a random name on that server when a test needs isolation. Docker is required.
+`startPostgres` starts a PostgreSQL 16 container with Testcontainers, once per test file. `createTestDatabase` creates a database with a random name on that server when a test needs isolation. `createTestAppLogin` creates a login that is not a superuser, so that a query that skips `withTenant` fails in tests. Docker is required.
 
 This package is part of [sillplate](https://github.com/jang2162/sillplate/blob/main/README.md), shared TypeScript libraries for SaaS services built on Node.js and PostgreSQL.
 

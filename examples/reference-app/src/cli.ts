@@ -121,7 +121,7 @@ async function migrateStatus(config: AppConfig, io: CliIo): Promise<number> {
   const handle = createDb(config)
   try {
     const mode = await getDbMode(handle.pool)
-    const { applied, pending } = await getMigrationStatus({ pool: handle.pool, sources: SOURCES })
+    const { applied, pending, ahead } = await getMigrationStatus({ pool: handle.pool, sources: SOURCES })
     io.out(`DB 모드: ${describeMode(mode)}`)
     io.out(`적용: ${applied.length}건`)
     if (pending.length === 0) {
@@ -129,6 +129,11 @@ async function migrateStatus(config: AppConfig, io: CliIo): Promise<number> {
     } else {
       io.out(`남은 파일 ${pending.length}건:`)
       for (const p of pending) io.out(`  - ${p.package} ${p.name}`)
+    }
+    // 앞 버전으로 되돌렸거나 배포 중이다. 앱은 뜨지만 이 버전의 migrate는 거부한다(ADR-0005 「앞 버전의 앱과 새 스키마」).
+    if (ahead.length > 0) {
+      io.out(`이 버전이 모르는 적용 ${ahead.length}건(더 새로운 버전이 적용함):`)
+      for (const p of ahead) io.out(`  - ${p.package} ${p.name}`)
     }
     return 0
   } finally {

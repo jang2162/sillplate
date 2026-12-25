@@ -67,6 +67,9 @@ async function decideMode(client: pg.PoolClient): Promise<DbMode> {
   const su = await client.query<{ super: boolean }>('SELECT rolsuper AS super FROM pg_roles WHERE rolname = current_user')
   if (su.rows[0]?.super) {
     // 역할은 클러스터 전체에 하나다. 같은 서버의 다른 DB가 먼저 만들었을 수 있다.
+    // 마이그레이션 잠금(advisory lock)은 DB마다 따로라, 여러 DB가 동시에 처음 실행되면 CREATE ROLE과 GRANT가 부딪친다.
+    // 모든 DB가 함께 쓰는 카탈로그 pg_authid를 잠가 차례로 돌게 한다. 읽기(로그인 등)는 막지 않고 COMMIT에서 풀린다.
+    await client.query('LOCK TABLE pg_catalog.pg_authid IN SHARE ROW EXCLUSIVE MODE')
     await client.query(`DO $$
       BEGIN
         IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'app_owner') THEN CREATE ROLE app_owner NOLOGIN; END IF;

@@ -5,7 +5,14 @@ import { planMigrations, readRecords } from './runner.ts'
 import type { ServiceMigrator } from './runner.ts'
 
 export type Entry = { package: string; version: number; name: string }
-export type MigrationStatus = { applied: Entry[]; pending: Entry[]; servicePending: number | null }
+export type MigrationStatus = {
+  applied: Entry[]
+  pending: Entry[]
+  /** 적용됐지만 이 코드에 없는 core 마이그레이션. 비어 있지 않으면 더 새로운 버전이 DB를 올린 뒤다. 앱은 떠도 되지만 `migrate`는 거부한다. */
+  ahead: Entry[]
+  /** `service`를 넘기지 않으면 null. */
+  servicePending: number | null
+}
 
 type StatusOptions = { pool: pg.Pool; sources: MigrationSource[]; service?: ServiceMigrator }
 
@@ -18,13 +25,19 @@ export async function getMigrationStatus(opts: StatusOptions): Promise<Migration
     name: r.name,
   })
   const applied = (await readRecords(pool)).map(toEntry)
-  const pending = (await planMigrations(pool, sources)).flatMap(({ source, steps }) =>
+  const planned = await planMigrations(pool, sources, 'allow')
+  const pending = planned.flatMap(({ source, steps }) =>
     steps.map(({ file }) => ({ package: source.name, version: file.version, name: file.name })),
   )
-  const servicePending = service?.pending ? await service.pending({ pool }) : null
-  return { applied, pending, servicePending }
+  const ahead = planned.flatMap((p) => p.ahead.map(toEntry))
+  const servicePending = service ? await service.pending({ pool }) : null
+  return { applied, pending, ahead, servicePending }
 }
 
+/**
+ * 미적용 마이그레이션이 있으면 `MigrationPendingError`. 앱을 시작하기 전에 부른다.
+ * DB가 이 코드보다 앞서 있으면(배포 중의 앞 버전, 되돌린 앱) 통과한다.
+ */
 export async function assertMigrationsApplied(opts: StatusOptions & { command: string }): Promise<void> {
   const status = await getMigrationStatus(opts)
   const count = status.pending.length + (status.servicePending ?? 0)

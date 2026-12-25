@@ -26,10 +26,17 @@ The server can close pooled connections, such as during a database restart or af
 const handle = createDb(config, { onError: (err) => logger.warn(`database connection lost: ${err.message}`) })
 ```
 
+`createDb` sets no time limits by default. Pass `connectionTimeoutMs` and `queryTimeoutMs` so that requests do not wait forever when the database hangs. Do not run migrations on a pool with `queryTimeoutMs`. `runMigrations` rejects it.
+
+An app starts and stays ready when a newer version has already migrated the database, so you can roll back to the previous release. Only `runMigrations` refuses to run in that case.
+
+Two SQL functions help services that already have data. `core.grant_tenant_access` grants table access before you enable RLS. `core.grant_app_login` prepares a login that is not a superuser for the running app.
+
 ## Documentation
 
 - [sillplate README](https://github.com/jang2162/sillplate/blob/main/README.md)
 - [Service setup guide (Korean)](https://github.com/jang2162/sillplate/blob/main/docs/guides/service-setup.md)
+- [Adopting core in an existing service (Korean)](https://github.com/jang2162/sillplate/blob/main/docs/adr/0010-adopting-existing-services.md)
 - [Stage 0 implementation decisions (Korean)](https://github.com/jang2162/sillplate/blob/main/docs/adr/0008-stage0-implementation.md)
 
 ## License

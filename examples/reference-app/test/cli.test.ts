@@ -29,8 +29,9 @@ describe('reference-app cli', () => {
     const env = validEnv(await createTestDatabase(server.url))
     const before = captureIo()
     expect(await runCli(['migrate', 'status'], env, before.io)).toBe(0)
-    expect(before.out).toContain('남은 파일 1건:')
+    expect(before.out).toContain('남은 파일 2건:')
     expect(before.out).toContain('  - @sillplate/db 0001_core_foundation.sql')
+    expect(before.out).toContain('  - @sillplate/db 0002_service_adoption.sql')
 
     const migrate = captureIo()
     expect(await runCli(['migrate'], env, migrate.io)).toBe(0)
@@ -39,7 +40,7 @@ describe('reference-app cli', () => {
     const after = captureIo()
     expect(await runCli(['migrate', 'status'], env, after.io)).toBe(0)
     // Testcontainers 사용자는 슈퍼유저라 역할을 만들 수 있다.
-    expect(after.out).toEqual(['DB 모드: roles', '적용: 1건', '남은 파일: 없음'])
+    expect(after.out).toEqual(['DB 모드: roles', '적용: 2건', '남은 파일: 없음'])
   })
 
   it('config check reports the DB mode when the DB is reachable', async () => {

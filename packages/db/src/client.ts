@@ -18,10 +18,40 @@ export type DbOptions = {
    * pg-pool이 붙이는 `client` 속성은 떼고 넘긴다. 기본은 `console.error`에 오류 코드와 메시지를 한 줄로 쓴다.
    */
   onError?: (err: Error) => void
+  /** 새 연결을 맺거나 풀에서 연결을 얻기까지 기다리는 상한(ms). 없으면 끝없이 기다린다. */
+  connectionTimeoutMs?: number
+  /**
+   * 질의 하나의 상한(ms). 없으면 제한하지 않는다. 넘으면 서버가 질의를 취소하고(`57014`) 연결은 계속 쓴다.
+   * 서버가 응답하지 않으면 1초 더 기다린 뒤 `Query read timeout`으로 실패하고 그 연결을 버린다(Kysely 트랜잭션에서는 이어지는
+   * ROLLBACK의 `Connection terminated unexpectedly`가 대신 온다).
+   * 이 풀은 `runMigrations`에 쓸 수 없다. 서버 쪽 제한은 접속할 때 `statement_timeout`으로 보내므로,
+   * 이 시작 매개변수를 거부하는 커넥션 풀러(PgBouncer의 기본 설정 등)에서는 풀러가 받도록 설정해야 한다.
+   */
+  queryTimeoutMs?: number
+}
+
+/** 서버가 스스로 취소할 시간을 주고 나서 클라이언트가 포기한다. 먼저 포기하면 멀쩡한 연결까지 버린다. */
+const HANG_GRACE_MS = 1_000
+
+const limitedPools = new WeakSet<pg.Pool>()
+
+/** `queryTimeoutMs`를 준 풀인가. `runMigrations`가 거부하는 데 쓴다. */
+export function hasQueryLimit(pool: pg.Pool): boolean {
+  return limitedPools.has(pool)
 }
 
 export function createDb(cfg: { DATABASE_URL: string; DATABASE_POOL_MAX: number }, opts: DbOptions = {}): DbHandle {
-  const pool = new pg.Pool({ connectionString: cfg.DATABASE_URL, max: cfg.DATABASE_POOL_MAX })
+  const { connectionTimeoutMs, queryTimeoutMs } = opts
+  const pool = new pg.Pool({
+    connectionString: cfg.DATABASE_URL,
+    max: cfg.DATABASE_POOL_MAX,
+    ...(connectionTimeoutMs === undefined ? {} : { connectionTimeoutMillis: connectionTimeoutMs }),
+    ...(queryTimeoutMs === undefined ? {} : { statement_timeout: queryTimeoutMs, query_timeout: queryTimeoutMs + HANG_GRACE_MS }),
+  })
+  if (queryTimeoutMs !== undefined) {
+    limitedPools.add(pool)
+    dropHungConnections(pool)
+  }
   forwardConnectionErrors(pool, opts.onError ?? reportConnectionError)
   const db = new Kysely<unknown>({ dialect: new PostgresDialect({ pool }) })
   const closeConnections = trackConnections(pool)
@@ -36,6 +66,33 @@ export function createDb(cfg: { DATABASE_URL: string; DATABASE_POOL_MAX: number 
       await closeConnections()
     },
   }
+}
+
+/**
+ * 클라이언트 쪽 제한(`query_timeout`)에 걸린 연결을 끊는다. pg는 호출자에게 오류만 주고 연결은 그대로 둔다.
+ * 그대로 두면 Kysely 트랜잭션의 ROLLBACK이 앞 질의 뒤에 줄을 섰다가 보내지지 않은 채 제한에 걸리고, 트랜잭션이 열린
+ * (`SET LOCAL ROLE`과 `app.org_id`가 남은) 연결이 풀로 돌아간다.
+ */
+function dropHungConnections(pool: pg.Pool): void {
+  pool.on('connect', (client) => {
+    const drop = (err: unknown) => {
+      if (err instanceof Error && err.message === 'Query read timeout') client.connection.stream.destroy()
+    }
+    const query = client.query.bind(client) as (...args: unknown[]) => unknown
+    client.query = ((...args: unknown[]) => {
+      const callback = args.at(-1)
+      if (typeof callback === 'function') {
+        args[args.length - 1] = (err: unknown, res: unknown) => {
+          drop(err)
+          callback(err, res)
+        }
+        return query(...args)
+      }
+      const result = query(...args)
+      if (result instanceof Promise) result.catch(drop)
+      return result
+    }) as typeof client.query
+  })
 }
 
 function reportConnectionError(err: Error & { code?: string }): void {

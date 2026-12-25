@@ -124,6 +124,7 @@ describe('runMigrations', () => {
       sources: [],
       service: {
         name: 'svc',
+        pending: async () => 0,
         migrate: async ({ pool: p }) => {
           serviceUser = (await p.query('SELECT current_user AS u')).rows[0].u
         },
@@ -199,6 +200,7 @@ describe('runMigrations', () => {
       sources: [pkgA()],
       service: {
         name: 'svc',
+        pending: async () => 0,
         migrate: async ({ pool: p }) => {
           const r = await p.query("SELECT count(*)::int AS n FROM core.schema_migrations WHERE package = 'pkg-a'")
           sawCore = r.rows[0].n === 2
@@ -222,7 +224,7 @@ describe('runMigrations', () => {
       const err = await runMigrations({
         pool: small,
         sources: [pkgA()],
-        service: { name: 'svc', migrate: async () => undefined },
+        service: { name: 'svc', pending: async () => 0, migrate: async () => undefined },
       }).catch((e: unknown) => e)
       expect(err).toBeInstanceOf(MigrationError)
       expect((err as Error).message).toBe('서비스 마이그레이션을 함께 실행하려면 DATABASE_POOL_MAX가 2 이상이어야 합니다.')

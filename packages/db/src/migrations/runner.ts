@@ -1,4 +1,5 @@
 import type pg from 'pg'
+import { hasQueryLimit } from '../client.ts'
 import { MigrationError } from '../errors.ts'
 import { ensureDbMode } from '../mode.ts'
 import type { DbMode } from '../mode.ts'
@@ -12,13 +13,25 @@ export const MIGRATION_LOCK_KEY = 7020251208
 export type ServiceMigrator = {
   name: string
   migrate(ctx: { pool: pg.Pool }): Promise<void>
-  pending?(ctx: { pool: pg.Pool }): Promise<number>
+  /** 아직 적용하지 않은 서비스 마이그레이션 수. 필수다. 빠지면 0건으로 세어져 적용하지 않은 채 앱이 뜬다. */
+  pending(ctx: { pool: pg.Pool }): Promise<number>
 }
 
 export type MigrationRecord = { package: string; major: number; version: number; name: string; checksum: string }
 
 export type PlannedStep = { file: MigrationFile; baselineOnly: boolean }
-export type PlannedSource = { source: MigrationSource; steps: PlannedStep[] }
+export type PlannedSource = {
+  source: MigrationSource
+  steps: PlannedStep[]
+  /** DB에는 적용됐지만 이 코드에는 없는 기록. 더 새로운 버전이 적용했다. */
+  ahead: MigrationRecord[]
+}
+
+/**
+ * 더 새로운 버전이 적용한 기록을 만났을 때. 실행기는 `reject`, 읽기만 하는 쪽(앱 시작, `/ready`, `migrate status`)은 `allow`다.
+ * 새 스키마에서 바로 앞 버전의 코드가 돌아야 하기 때문이다(ADR-0005 「무중단을 위한 두 단계 변경」).
+ */
+export type AheadPolicy = 'reject' | 'allow'
 
 type Queryable = { query: pg.Pool['query'] }
 
@@ -32,30 +45,40 @@ export async function readRecords(q: Queryable): Promise<MigrationRecord[]> {
 }
 
 /** 무엇을 실행할지 정한다. 규칙을 어기면 `MigrationError`. DB는 읽기만 한다. */
-export async function planMigrations(q: Queryable, sources: MigrationSource[]): Promise<PlannedSource[]> {
+export async function planMigrations(q: Queryable, sources: MigrationSource[], ahead: AheadPolicy): Promise<PlannedSource[]> {
   const records = await readRecords(q)
   const planned: PlannedSource[] = []
   for (const source of sources) {
     const files = await readMigrationFiles(source)
     planned.push({
       source,
-      steps: planSource(
+      ...planSource(
         source,
         files,
         records.filter((r) => r.package === source.name),
+        ahead,
       ),
     })
   }
   return planned
 }
 
-function planSource(source: MigrationSource, files: MigrationFile[], records: MigrationRecord[]): PlannedStep[] {
+function planSource(
+  source: MigrationSource,
+  files: MigrationFile[],
+  records: MigrationRecord[],
+  aheadPolicy: AheadPolicy,
+): Omit<PlannedSource, 'source'> {
   const all = files.map((file) => ({ file, baselineOnly: false }))
-  if (records.length === 0) return all
+  if (records.length === 0) return { steps: all, ahead: [] }
 
   const current = Math.max(...records.map((r) => r.major))
   const { name, major } = source
 
+  // 바로 다음 메이저까지만 받는다. 메이저는 건너뛸 수 없고 다음 메이저는 이 메이저의 마지막 상태를 이어받으므로 남은 파일이 없다.
+  if (major === current - 1 && aheadPolicy === 'allow') {
+    return { steps: [], ahead: records.filter((r) => r.major === current) }
+  }
   if (major < current) {
     throw new MigrationError(
       `${name}: DB는 메이저 ${current}.x인데 이 코드의 마이그레이션은 ${major}.x입니다. 더 새로운 버전의 코드로 실행하세요.`,
@@ -70,10 +93,13 @@ function planSource(source: MigrationSource, files: MigrationFile[], records: Mi
   if (major === current) {
     const byVersion = new Map(records.filter((r) => r.major === major).map((r) => [r.version, r]))
     const known = new Set(files.map((f) => f.version))
-    for (const rec of byVersion.values()) {
-      if (!known.has(rec.version)) throw new MigrationError(`적용된 마이그레이션 파일이 없습니다: ${name} ${rec.name}`)
+    const ahead = [...byVersion.values()].filter((r) => !known.has(r.version))
+    if (ahead[0] && aheadPolicy === 'reject') {
+      throw new MigrationError(
+        `적용된 마이그레이션 파일이 없습니다: ${name} ${ahead[0].name}. 더 새로운 버전이 적용한 DB라면 그 버전 이상의 코드로 실행하세요.`,
+      )
     }
-    return all.filter(({ file }) => {
+    const steps = all.filter(({ file }) => {
       const rec = byVersion.get(file.version)
       if (!rec) return true
       if (rec.checksum !== file.checksum || rec.name !== file.name) {
@@ -81,6 +107,7 @@ function planSource(source: MigrationSource, files: MigrationFile[], records: Mi
       }
       return false
     })
+    return { steps, ahead }
   }
 
   // major === current + 1: 이전 메이저의 마지막까지 올라온 DB만 이어받을 수 있다.
@@ -101,7 +128,7 @@ function planSource(source: MigrationSource, files: MigrationFile[], records: Mi
   if (baseline > files.length) {
     throw new MigrationError(`${name}: baseline(${baseline})이 파일 수(${files.length})보다 큽니다.`)
   }
-  return files.map((file) => ({ file, baselineOnly: file.version <= baseline }))
+  return { steps: files.map((file) => ({ file, baselineOnly: file.version <= baseline })), ahead: [] }
 }
 
 const INSERT_RECORD = 'INSERT INTO core.schema_migrations (package, major, version, name, checksum) VALUES ($1, $2, $3, $4, $5)'
@@ -187,6 +214,12 @@ export async function runMigrations(opts: {
   const { pool, sources, service, log = () => undefined } = opts
   const applied: string[] = []
 
+  if (hasQueryLimit(pool)) {
+    // 오래 걸리는 문장이 중간에 끊긴다. 트랜잭션 밖에서 도는 파일은 반쯤 만든 인덱스를 남길 수 있다.
+    throw new MigrationError(
+      'queryTimeoutMs를 준 풀로는 마이그레이션을 실행할 수 없습니다. 제한 없는 createDb(config)를 따로 만들어 쓰세요.',
+    )
+  }
   // pg.Pool은 max가 없으면 10을 쓴다. 서비스 훅이 잠금 연결 말고 하나 더 필요하다.
   if (service && (pool.options.max ?? 10) < 2) {
     throw new MigrationError('서비스 마이그레이션을 함께 실행하려면 DATABASE_POOL_MAX가 2 이상이어야 합니다.')
@@ -201,7 +234,7 @@ export async function runMigrations(opts: {
     log(`DB 모드: ${mode}`)
 
     // 잠금을 잡은 뒤 계획해야 먼저 끝난 실행기의 기록을 본다.
-    const planned = await planMigrations(client, sources)
+    const planned = await planMigrations(client, sources, 'reject')
     await asOwner(client, mode, async () => {
       for (const { source, steps } of planned) {
         const baselineSteps = steps.filter((s) => s.baselineOnly)

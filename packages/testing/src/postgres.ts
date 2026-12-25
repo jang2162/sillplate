@@ -31,6 +31,38 @@ export async function createTestDatabase(url: string): Promise<string> {
   return next.toString()
 }
 
+export type TestAppLogin = {
+  /** 같은 DB에 앱 로그인으로 접속하는 URL. */
+  url: string
+  /** 로그인 이름. 서비스의 로그인 테이블 권한을 더 줄 때 쓴다. 소문자, 숫자, `_`뿐이라 SQL에 그대로 써도 된다. */
+  role: string
+}
+
+/**
+ * 슈퍼유저가 아닌 앱 로그인을 만든다. `withTenant`·`withSystem`을 빠뜨린 조직 테이블 쿼리가 이 로그인에서는 권한 오류로 드러난다.
+ * 슈퍼유저 로그인은 RLS와 권한을 모두 무시하므로 같은 실수가 시험에서 보이지 않는다.
+ *
+ * `url`은 `startPostgres`·`createTestDatabase`가 준 슈퍼유저 URL이고, 그 DB에 core 마이그레이션(`@sillplate/db` 0.2.0 이상)이
+ * 먼저 적용돼 있어야 한다. 조직과 무관한 테이블은 시험이 슈퍼유저 연결로 `GRANT … TO <role>`을 더 준다.
+ * 역할은 서버 전체에 남는다. 컨테이너를 계속 쓰면 그 DB를 지운 뒤 `DROP ROLE`로 치운다.
+ */
+export async function createTestAppLogin(url: string): Promise<TestAppLogin> {
+  const role = `test_app_${randomBytes(8).toString('hex')}`
+  const password = randomBytes(16).toString('hex')
+  const admin = new pg.Client({ connectionString: url })
+  await admin.connect()
+  try {
+    // 이름과 비밀번호는 위에서 만든 [a-z0-9_]뿐이라 그대로 써도 안전하다. 한 번에 보내면 실패할 때 역할도 남지 않는다.
+    await admin.query(`CREATE ROLE ${role} LOGIN PASSWORD '${password}'; SELECT core.grant_app_login('${role}')`)
+  } finally {
+    await admin.end()
+  }
+  const next = new URL(url)
+  next.username = role
+  next.password = password
+  return { url: next.toString(), role }
+}
+
 /** `createDb`의 `CLOSE_TIMEOUT_MS`와 같은 값이다. 서버가 응답하지 않을 때만 쓰인다. */
 const CLOSE_TIMEOUT_MS = 2_000
 
