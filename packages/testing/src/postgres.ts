@@ -15,14 +15,18 @@ export async function startPostgres(): Promise<StartedPostgres> {
   return { url: container.getConnectionUri(), stop: () => container.stop().then(() => undefined) }
 }
 
-/** 같은 서버에 임의 이름 DB를 만들고 그 DB의 URL을 돌려준다. */
-export async function createTestDatabase(url: string): Promise<string> {
+/**
+ * 같은 서버에 임의 이름 DB를 만들고 그 DB의 URL을 돌려준다.
+ * `template`을 주면 그 DB를 본뜬다. 마이그레이션한 DB 하나를 본으로 두면 시험마다 마이그레이션을 돌리지 않아도 된다.
+ * 본에 붙은 연결이 있으면 PostgreSQL이 거절하므로, 본을 만든 풀을 닫고 나서 부른다.
+ */
+export async function createTestDatabase(url: string, opts: { template?: string } = {}): Promise<string> {
   const name = `test_${randomBytes(8).toString('hex')}`
   const admin = new pg.Client({ connectionString: url })
   await admin.connect()
   try {
     // 이름은 위에서 만든 [a-z0-9_]뿐이라 식별자로 그대로 써도 안전하다.
-    await admin.query(`CREATE DATABASE ${name}`)
+    await admin.query(`CREATE DATABASE ${name}${opts.template ? ` TEMPLATE ${pg.escapeIdentifier(opts.template)}` : ''}`)
   } finally {
     await admin.end()
   }
