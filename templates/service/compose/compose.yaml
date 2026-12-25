@@ -1,17 +1,17 @@
 # 서비스 셀프호스트용 Compose 시작점. 기준 앱(examples/reference-app/compose.yaml)의 일반형이다.
 #   SERVICE_IMAGE=ghcr.io/<조직>/<서비스>:<태그> POSTGRES_PASSWORD=<비밀번호> docker compose up -d --wait
 # 앱 설정은 같은 폴더의 .env에 둔다. 서비스의 .env.example은 설정 스키마에서 생성한다(sillplate ADR-0004 「문서와 예시 파일 자동 생성」).
+# 이미 있는 PostgreSQL을 쓰면 이 파일 대신 compose.external-db.yaml을 쓴다.
 #
-# DB 로그인: migrate와 app 모두 postgres 이미지의 슈퍼유저로 접속한다. 첫 migrate가 역할을 만들어 DB 모드는 `roles`가 되지만,
-# app도 슈퍼유저라 withTenant 밖의 쿼리는 RLS를 우회한다. 운영에서는 app을 슈퍼유저가 아닌 로그인으로 띄운다.
+# DB 로그인: 기본은 migrate와 app 모두 postgres 이미지의 슈퍼유저로 접속한다. 첫 migrate가 역할을 만들어 DB 모드는 `roles`가 되지만,
+# app도 슈퍼유저라 withTenant 밖의 쿼리는 RLS를 우회한다. 운영에서는 앱 전용 로그인을 만들고 SERVICE_APP_DB_USER와
+# SERVICE_APP_DB_PASSWORD를 준다. 만드는 법은 sillplate templates/README.md 「앱 전용 DB 로그인」에 있다.
 
 x-app: &app
   image: ${SERVICE_IMAGE:?SERVICE_IMAGE를 지정하세요}
   env_file:
     - path: .env
       required: true
-  environment:
-    DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD를 지정하세요}@postgres:5432/app
 
 services:
   postgres:
@@ -32,6 +32,11 @@ services:
   migrate:
     <<: *app
     command: ['migrate']
+    environment:
+      # .env의 DATABASE_URL보다 우선한다. 비밀번호를 주소에 끼워 넣으면 `@`, `/`, `:`, `#`이 주소를 깨므로 PGPASSWORD로 따로 준다.
+      # node-postgres(@sillplate/db)는 주소에 비밀번호가 없으면 PGPASSWORD를 글자 그대로 쓴다.
+      DATABASE_URL: postgres://postgres@postgres:5432/app
+      PGPASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD를 지정하세요}
     depends_on:
       postgres:
         condition: service_healthy
@@ -39,6 +44,9 @@ services:
   app:
     <<: *app
     command: ['serve']
+    environment:
+      DATABASE_URL: postgres://${SERVICE_APP_DB_USER:-postgres}@postgres:5432/app
+      PGPASSWORD: ${SERVICE_APP_DB_PASSWORD:-${POSTGRES_PASSWORD:?POSTGRES_PASSWORD를 지정하세요}}
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -49,6 +57,9 @@ services:
       interval: 5s
       timeout: 3s
       retries: 30
+    # 종료 신호를 받고 진행 중인 요청과 DB 연결을 정리할 시간. Docker 기본값 10초를 넘기면 강제로 끊긴다.
+    # 서비스에서 가장 오래 걸리는 요청의 종료 상한보다 길게 고친다.
+    stop_grace_period: 30s
     restart: unless-stopped
 
 volumes:

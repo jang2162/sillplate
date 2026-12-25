@@ -1,0 +1,34 @@
+# 이미 있는 PostgreSQL(16 이상)에 붙는 Compose 시작점. compose.yaml에서 postgres 서비스를 뺀 것이다. 둘 가운데 하나만 쓴다.
+#   docker compose -f compose.external-db.yaml up -d --wait
+# DB 주소는 같은 폴더의 .env에 DATABASE_URL로 적는다. 비밀번호의 특수 문자는 퍼센트 인코딩한다(sillplate templates/README.md 「DB 비밀번호」).
+# 앱을 다른 로그인으로 띄우려면 SERVICE_APP_DATABASE_URL을 더한다(sillplate templates/README.md 「앱 전용 DB 로그인」).
+
+x-app: &app
+  image: ${SERVICE_IMAGE:?SERVICE_IMAGE를 지정하세요}
+  env_file:
+    - path: .env
+      required: true
+
+services:
+  migrate:
+    <<: *app
+    command: ['migrate']
+
+  app:
+    <<: *app
+    command: ['serve']
+    environment:
+      DATABASE_URL: ${SERVICE_APP_DATABASE_URL:-${DATABASE_URL:?.env에 DATABASE_URL을 지정하세요}}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      - '${SERVICE_HOST_PORT:-3000}:3000'
+    healthcheck:
+      test: ['CMD', 'node', '-e', "fetch('http://127.0.0.1:3000/ready').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    # compose.yaml의 같은 항목과 맞춘다.
+    stop_grace_period: 30s
+    restart: unless-stopped
