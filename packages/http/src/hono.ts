@@ -5,7 +5,7 @@ import { createCoreHandlers } from './core-routes.ts'
 import type { CoreHttpOptions, CoreResponse } from './core-routes.ts'
 import { problems, toProblemBody } from './problem.ts'
 import { resolveRequestId } from './request-id.ts'
-import { assertNoReservedConflict } from './reserved.ts'
+import { assertNoReservedConflict, reservedExceptions } from './reserved.ts'
 
 /** pino 호환 모양. http 패키지는 pino에 의존하지 않는다. */
 export type ErrorLogger = { error(obj: object, msg?: string): void }
@@ -37,6 +37,8 @@ function problemResponse(c: Context, status: number, body: unknown) {
 
 /**
  * 서비스 라우트보다 먼저 부른다. 미들웨어는 이후에 등록된 라우트에만 적용된다. 예약 경로 검사는 라우트를 다 붙인 뒤 `checkRoutes`로 한다.
+ *
+ * 404 처리기는 나중에 부른 `app.notFound()`가 이긴다. 화면(SPA)을 함께 내는 앱은 이 호출 뒤에 자기 처리기를 단다.
  *
  * 요청 본문은 `validator('json', …)`(zod 검증기)로 읽는다. 깨진 JSON에 `c.req.json()`을 바로 쓰면 SyntaxError가 던져져 500으로 매핑된다.
  */
@@ -81,8 +83,16 @@ export function mountCore(app: Hono<any>, opts: CoreHttpOptions & { typeBaseUrl?
   })
 }
 
-/** 서비스가 라우트를 다 붙인 뒤 부른다. core 핸들러가 아닌 라우트와 미들웨어 경로(`use`)가 예약 경로를 쓰면 던진다. */
-export function checkRoutes(app: Hono<any>): void {
-  const paths = app.routes.filter((r) => !coreHandlers.has(r.handler)).map((r) => r.path)
+/**
+ * 서비스가 라우트를 다 붙인 뒤 부른다. core 핸들러가 아닌 라우트와 미들웨어 경로(`use`)가 예약 경로를 쓰면 던진다.
+ * `allowReserved`는 이미 있는 로그인이 `/api/auth/*`를 쓰는 앱처럼, core를 들이기 전부터 쓰던 경로에만 쓴다(ADR-0006 「경로」).
+ * 라우트 패턴 그대로나 그 아래 전체를 뜻하는 `<경로>/*`를 적는다.
+ */
+export function checkRoutes(app: Hono<any>, opts: { allowReserved?: readonly string[] } = {}): void {
+  const isException = reservedExceptions(opts.allowReserved)
+  const paths = app.routes
+    .filter((r) => !coreHandlers.has(r.handler))
+    .map((r) => r.path)
+    .filter((path) => !isException(path))
   assertNoReservedConflict(paths, [])
 }

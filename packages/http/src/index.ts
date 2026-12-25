@@ -1,5 +1,5 @@
 export { HttpProblem, problems, toProblemBody } from './problem.ts'
-export type { FieldError, HttpProblemInit, ProblemBody } from './problem.ts'
+export type { FieldError, HttpProblemInit, ProblemBody, ProblemExtra } from './problem.ts'
 export { resolveRequestId } from './request-id.ts'
 export { assertNoReservedConflict, isReservedPath, ORG_RESOURCES_PREFIX, RESERVED_ORG_RESOURCES, RESERVED_PATHS } from './reserved.ts'
 export { createCoreHandlers } from './core-routes.ts'

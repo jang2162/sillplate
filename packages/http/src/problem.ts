@@ -8,16 +8,31 @@ export type ProblemBody = {
   detail?: string
   requestId: string
   errors?: FieldError[]
+  reason?: string
+  params?: Record<string, unknown>
+  userMessage?: string
   [extension: string]: unknown
 }
 
-export type HttpProblemInit = {
+/** 공통 `code`에 덧붙이는 것(ADR-0006 「세부 코드와 사람에게 보일 문구」). */
+export type ProblemExtra = {
+  /** 개발자가 읽는 영어 설명. */
+  detail?: string
+  /** 같은 `code`를 더 나누는 고정 이름. 소문자 `snake_case`. 예: `note_not_found`. */
+  reason?: string
+  /** 화면이 `reason`의 문구에 끼워 넣을 값. */
+  params?: Record<string, unknown>
+  /** 사람에게 그대로 보여 줄 현지어 문구. 자기 문구표가 없는 클라이언트(CLI, MCP)가 쓴다. */
+  userMessage?: string
+  /** 그 밖의 확장 필드. 표준 필드와 위 필드를 덮어쓰지 못한다. */
+  extensions?: Record<string, unknown>
+}
+
+export type HttpProblemInit = ProblemExtra & {
   status: number
   code: string
   title: string
-  detail?: string
   errors?: FieldError[]
-  extensions?: Record<string, unknown>
 }
 
 export class HttpProblem extends Error {
@@ -26,6 +41,9 @@ export class HttpProblem extends Error {
   readonly title: string
   readonly detail?: string
   readonly errors?: FieldError[]
+  readonly reason?: string
+  readonly params?: Record<string, unknown>
+  readonly userMessage?: string
   readonly extensions?: Record<string, unknown>
 
   constructor(init: HttpProblemInit) {
@@ -36,17 +54,25 @@ export class HttpProblem extends Error {
     this.title = init.title
     this.detail = init.detail
     this.errors = init.errors
+    this.reason = init.reason
+    this.params = init.params
+    this.userMessage = init.userMessage
     this.extensions = init.extensions
   }
 }
 
-/** ADR-0006 「상태 코드와 공통 code」의 상태·code. title과 detail은 영어다. */
+const toExtra = (extra?: string | ProblemExtra): ProblemExtra | undefined => (typeof extra === 'string' ? { detail: extra } : extra)
+
+/** ADR-0006 「상태 코드와 공통 code」의 상태·code. title과 detail은 영어다. 글자 하나만 넘기면 `detail`이다. */
 export const problems = {
-  notFound: () => new HttpProblem({ status: 404, code: 'not_found', title: 'Not found' }),
-  unavailable: (detail?: string) => new HttpProblem({ status: 503, code: 'unavailable', title: 'Service unavailable', detail }),
-  unauthenticated: () => new HttpProblem({ status: 401, code: 'unauthenticated', title: 'Authentication required' }),
-  permissionDenied: () => new HttpProblem({ status: 403, code: 'permission_denied', title: 'Permission denied' }),
-  conflict: (detail?: string) => new HttpProblem({ status: 409, code: 'conflict', title: 'Conflict', detail }),
+  notFound: (extra?: ProblemExtra) => new HttpProblem({ ...extra, status: 404, code: 'not_found', title: 'Not found' }),
+  unavailable: (extra?: string | ProblemExtra) =>
+    new HttpProblem({ ...toExtra(extra), status: 503, code: 'unavailable', title: 'Service unavailable' }),
+  unauthenticated: (extra?: ProblemExtra) =>
+    new HttpProblem({ ...extra, status: 401, code: 'unauthenticated', title: 'Authentication required' }),
+  permissionDenied: (extra?: ProblemExtra) =>
+    new HttpProblem({ ...extra, status: 403, code: 'permission_denied', title: 'Permission denied' }),
+  conflict: (extra?: string | ProblemExtra) => new HttpProblem({ ...toExtra(extra), status: 409, code: 'conflict', title: 'Conflict' }),
 }
 
 type ZodLikeIssue = { path: PropertyKey[]; code: string; message: string }
@@ -72,6 +98,9 @@ export function toProblemBody(err: unknown, ctx: { requestId: string; typeBaseUr
     }
     if (err.detail !== undefined) body.detail = err.detail
     if (err.errors) body.errors = err.errors
+    if (err.reason !== undefined) body.reason = err.reason
+    if (err.params !== undefined) body.params = err.params
+    if (err.userMessage !== undefined) body.userMessage = err.userMessage
     return { status: err.status, body }
   }
 

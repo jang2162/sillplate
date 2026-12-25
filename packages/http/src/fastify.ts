@@ -6,7 +6,7 @@ import type { CoreHttpOptions, CoreResponse } from './core-routes.ts'
 import { problems, toProblemBody } from './problem.ts'
 import type { FieldError } from './problem.ts'
 import { resolveRequestId } from './request-id.ts'
-import { assertNoReservedConflict } from './reserved.ts'
+import { assertNoReservedConflict, reservedExceptions } from './reserved.ts'
 
 const DEFAULT_ID = /^req-[0-9a-z]+$/
 
@@ -50,17 +50,32 @@ function fastifyError(err: unknown): FrameworkError | undefined {
   return { status: e.statusCode, validation }
 }
 
+export type FastifyCoreOptions = CoreHttpOptions & {
+  typeBaseUrl?: string
+  /**
+   * `false`면 404 처리기를 달지 않는다. 기본은 `true`. Fastify는 한 자리에 404 처리기를 하나만 받으므로, 화면(SPA)을 같은 서버에서
+   * 내는 앱은 끄고 직접 단다. API 경로에서는 그 처리기 안에서 `throw problems.notFound()`를 하면 core의 오류 형식으로 나간다.
+   */
+  notFoundHandler?: boolean
+  /**
+   * 예약 경로 검사에서 뺄 라우트. 이미 있는 로그인이 `/api/auth/*`를 쓰는 앱처럼, core를 들이기 전부터 쓰던 경로에만 쓴다(ADR-0006 「경로」).
+   * 라우트 패턴 그대로나 그 아래 전체를 뜻하는 `<경로>/*`를 적는다.
+   */
+  allowReserved?: readonly string[]
+}
+
 /**
  * 서비스 라우트보다 먼저 부른다. onRoute 훅은 이 호출 뒤에 등록되는 라우트만 검사한다.
  * 앱은 `Fastify({ ...fastifyRequestIdOptions })`로 만든다. 없으면 요청 ID는 검증해서 쓰지만 로그의 reqId와 어긋나, 한 번 경고한다.
  */
-export async function registerCore(app: FastifyInstance, opts: CoreHttpOptions & { typeBaseUrl?: string }): Promise<void> {
+export async function registerCore(app: FastifyInstance, opts: FastifyCoreOptions): Promise<void> {
   const { typeBaseUrl } = opts
+  const isException = reservedExceptions(opts.allowReserved)
   const handlers = createCoreHandlers(opts)
 
   // 서비스 라우트가 예약 경로를 쓰면 등록 시점에 막는다. core 라우트는 config 표식으로 건너뛴다(훅·라우트 등록 순서와 무관하게).
   app.addHook('onRoute', (route) => {
-    if ((route.config as CoreRouteConfig | undefined)?.sillplateCore) return
+    if ((route.config as CoreRouteConfig | undefined)?.sillplateCore || isException(route.url)) return
     assertNoReservedConflict([route.url], [])
   })
 
@@ -96,6 +111,7 @@ export async function registerCore(app: FastifyInstance, opts: CoreHttpOptions &
     return sendProblem(reply, status, body)
   })
 
+  if (opts.notFoundHandler === false) return
   app.setNotFoundHandler((req, reply) => {
     const { status, body } = toProblemBody(problems.notFound(), { requestId: req.id, typeBaseUrl })
     return sendProblem(reply, status, body)

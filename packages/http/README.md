@@ -26,6 +26,14 @@ pnpm add fastify   # or: pnpm add hono
 
 The reference app registers the core routes on Fastify in [`examples/reference-app/src/server.ts`](https://github.com/jang2162/sillplate/blob/main/examples/reference-app/src/server.ts).
 
+Apps that serve their own UI pass `notFoundHandler: false` to `registerCore` and set their own 404 handler. Apps with an existing login under `/api/auth/*` list it in `allowReserved`, on `registerCore` for Fastify or `checkRoutes` for Hono.
+
+`HttpProblem` and the `problems` helpers accept `reason`, `params`, and `userMessage` in addition to the common `code`.
+
+```ts
+throw problems.notFound({ reason: 'note_not_found', params: { path } })
+```
+
 ## Documentation
 
 - [sillplate README](https://github.com/jang2162/sillplate/blob/main/README.md)

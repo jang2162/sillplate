@@ -1,3 +1,5 @@
+import { CORE_PATHS } from './adapter-shared.ts'
+
 /** 이 접두어 아래 전체가 core 것이다. 조직 경로(`/api/v1/orgs`)는 `ORG_RESOURCES_PREFIX`와 `RESERVED_ORG_RESOURCES`가 따로 정한다. */
 export const RESERVED_PATHS: readonly string[] = [
   '/api/v1/me',
@@ -88,7 +90,7 @@ function mayMatchSeveralSegments(slug: string): boolean {
  * 예약으로 보지 않는다 — Hono의 앱 전체 미들웨어가 그런 모양이다.
  */
 export function isReservedPath(pattern: string): boolean {
-  const path = pattern.toLowerCase().replace(/\/{2,}/g, '/')
+  const path = normalize(pattern)
   if (RESERVED_PATHS.some((r) => path === r || path.startsWith(`${r}/`))) return true
   if (path === ORG_RESOURCES_PREFIX) return true
   if (!path.startsWith(`${ORG_RESOURCES_PREFIX}/`)) return false
@@ -98,6 +100,32 @@ export function isReservedPath(pattern: string): boolean {
   if (name === undefined || name === '') return true
   if (mayMatchSeveralSegments(slug)) return true
   return mayMatchOrgResource(name)
+}
+
+const normalize = (pattern: string) => pattern.toLowerCase().replace(/\/{2,}/g, '/')
+
+/**
+ * 예약 경로 검사에서 뺄 라우트를 고르는 함수를 만든다. 항목은 라우트 패턴 그대로이거나, 그 아래 전체를 뜻하는 `<경로>/*`다.
+ * 잘못 적은 항목은 조용히 아무것도 안 하거나 검사를 통째로 끄므로 만들 때 던진다.
+ */
+export function reservedExceptions(allowReserved: readonly string[] = []): (path: string) => boolean {
+  const entries = allowReserved.map((raw) => {
+    const entry = normalize(raw)
+    const subtree = entry.endsWith('/*')
+    const base = subtree ? entry.slice(0, -2) : entry
+    if (!isReservedPath(entry)) throw new Error(`예약 경로가 아니라 예외로 둘 필요가 없습니다: ${raw}`)
+    if (CORE_PATHS.some((p) => base === p || base.startsWith(`${p}/`))) {
+      throw new Error(`core가 답하는 경로는 예외로 둘 수 없습니다: ${raw}`)
+    }
+    if (subtree && base.startsWith(ORG_RESOURCES_PREFIX)) {
+      throw new Error(`조직 경로는 전체를 예외로 둘 수 없습니다. 라우트마다 적으세요: ${raw}`)
+    }
+    return { base, subtree }
+  })
+  return (path) => {
+    const target = normalize(path)
+    return entries.some(({ base, subtree }) => target === base || (subtree && target.startsWith(`${base}/`)))
+  }
 }
 
 /** corePaths는 core가 직접 등록한 경로라 예약 경로여도 허용한다. */
