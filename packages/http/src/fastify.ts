@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
-import { CORE_PATHS, errorToProblem, PROBLEM_CONTENT_TYPE, REQUEST_ID_HEADER } from './adapter-shared.ts'
-import type { FrameworkError } from './adapter-shared.ts'
+import { applyMapError, CORE_PATHS, errorToProblem, problemHeaders, PROBLEM_CONTENT_TYPE, REQUEST_ID_HEADER } from './adapter-shared.ts'
+import type { FrameworkError, MapError } from './adapter-shared.ts'
 import { createCoreHandlers } from './core-routes.ts'
 import type { CoreHttpOptions, CoreResponse } from './core-routes.ts'
 import { problems, toProblemBody } from './problem.ts'
@@ -62,6 +62,11 @@ export type FastifyCoreOptions = CoreHttpOptions & {
    * 라우트 패턴 그대로나 그 아래 전체를 뜻하는 `<경로>/*`를 적는다.
    */
   allowReserved?: readonly string[]
+  /**
+   * `HttpProblem`이 아닌 오류를 옮긴다. DB에 닿지 못한 오류를 503으로 답하는 데 쓴다(`@sillplate/db`의 `databaseFailure`).
+   * 5xx로 옮긴 것도 원래 오류를 로그에 남긴다.
+   */
+  mapError?: MapError
 }
 
 /**
@@ -106,8 +111,10 @@ export async function registerCore(app: FastifyInstance, opts: FastifyCoreOption
   app.get(CORE_PATHS[2], { config }, async (_req, reply) => send(reply, handlers.config()))
 
   app.setErrorHandler((err, req, reply) => {
-    const { status, body } = errorToProblem(err, { requestId: req.id, typeBaseUrl }, fastifyError(err))
+    const mapped = applyMapError(err, opts.mapError)
+    const { status, body } = errorToProblem(mapped, { requestId: req.id, typeBaseUrl }, fastifyError(mapped))
     if (status >= 500) req.log.error({ err }, 'unhandled error')
+    for (const [name, value] of problemHeaders(mapped)) void reply.header(name, value)
     return sendProblem(reply, status, body)
   })
 

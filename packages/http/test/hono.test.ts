@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import { problems } from '../src/index.ts'
 import { checkRoutes, mountCore } from '../src/hono.ts'
-import { cases, readinessState } from './adapter-cases.ts'
+import { cases, mapError, readinessState, throwingRoutes } from './adapter-cases.ts'
 
 const coreOptions = {
   publicConfig: () => ({ appName: 'demo' }),
@@ -18,6 +18,7 @@ const coreOptions = {
     },
   ],
   typeBaseUrl: 'https://docs.example.test/errors',
+  mapError,
 }
 
 const safeJson = (t: string): Record<string, any> => {
@@ -56,6 +57,7 @@ function build(): Hono {
   app.get('/svc/http-exception-502', () => {
     throw new HTTPException(502)
   })
+  for (const [path, handler] of Object.entries(throwingRoutes)) app.get(path, handler)
   app.get('/raw', () => new Response('x'))
   // Hono는 c.req.json()의 파싱 실패를 SyntaxError로 던지고, validator('json')만 HTTPException(400)으로 바꾼다.
   app.post(

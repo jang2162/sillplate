@@ -19,6 +19,27 @@ const KNOWN: Record<number, { code: string; title: string }> = {
   429: { code: 'rate_limited', title: 'Too many requests' },
 }
 
+/** `HttpProblem`이 아닌 오류를 옮길 기회. `undefined`면 하던 대로 처리한다. */
+export type MapError = (err: unknown) => HttpProblem | undefined
+
+/** `mapError`가 던지면 원래 오류를 하던 대로 처리한다. 오류 처리기가 다시 실패하면 응답의 형식이 깨진다. */
+export function applyMapError(err: unknown, mapError: MapError | undefined): unknown {
+  if (!mapError || err instanceof HttpProblem) return err
+  try {
+    return mapError(err) ?? err
+  } catch {
+    return err
+  }
+}
+
+const FIXED_HEADERS = new Set(['content-type', REQUEST_ID_HEADER.toLowerCase()])
+
+/** 오류가 실으려는 응답 헤더. core가 정하는 헤더는 뺀다. */
+export function problemHeaders(err: unknown): [string, string][] {
+  if (!(err instanceof HttpProblem) || !err.headers) return []
+  return Object.entries(err.headers).filter(([name]) => !FIXED_HEADERS.has(name.toLowerCase()))
+}
+
 /**
  * fw가 있으면 프레임워크가 낸 오류로 보고 매핑한다. 4xx는 상태별 code로, 503은 unavailable로, 그 밖의 5xx는 internal_error(500)로 옮긴다. 어댑터는 Hono의 HTTPException, Fastify의 statusCode 오류처럼
  * 프레임워크 규약을 따르는 오류에만 fw를 만들어 준다. 임의 오류의 status 속성은 믿지 않는다(500으로 처리).

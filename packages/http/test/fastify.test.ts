@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import { problems } from '../src/index.ts'
 import { fastifyRequestIdOptions, registerCore } from '../src/fastify.ts'
-import { cases, readinessState } from './adapter-cases.ts'
+import { cases, mapError, readinessState, throwingRoutes } from './adapter-cases.ts'
 
 const coreOptions = {
   publicConfig: () => ({ appName: 'demo' }),
@@ -16,6 +16,7 @@ const coreOptions = {
     },
   ],
   typeBaseUrl: 'https://docs.example.test/errors',
+  mapError,
 }
 
 describe('fastify adapter', () => {
@@ -34,6 +35,7 @@ describe('fastify adapter', () => {
     app.get('/svc/fake-status', async () => {
       throw Object.assign(new Error('x'), { status: 404 })
     })
+    for (const [path, handler] of Object.entries(throwingRoutes)) app.get(path, async () => handler())
     app.post(
       '/svc/schema',
       { schema: { body: { type: 'object', required: ['name'], properties: { name: { type: 'string' } } } } },

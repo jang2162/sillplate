@@ -1,4 +1,5 @@
 import { expect } from 'vitest'
+import { HttpProblem, problems } from '../src/index.ts'
 
 export type AdapterRequest = { method: string; path: string; headers?: Record<string, string>; body?: string }
 export type AdapterResponse = { status: number; headers: Record<string, string>; body: string }
@@ -11,6 +12,33 @@ export type AdapterCase = {
   /** 지정하면 그 어댑터에서만 돈다. */
   only?: 'fastify' | 'hono'
   expected: { status: number; contentType: RegExp; check?: (res: AdapterResponse, json: Record<string, any>) => void }
+}
+
+/** 두 어댑터에 같은 `mapError`를 준다. */
+export function mapError(err: unknown): HttpProblem | undefined {
+  if (!(err instanceof Error)) return undefined
+  if (err.message === 'map throws') throw new Error('broken mapper')
+  if (err.message !== 'timeout exceeded when trying to connect') return undefined
+  return problems.unavailable({ reason: 'database_unavailable', headers: { 'Retry-After': '5' } })
+}
+
+/** 두 어댑터의 시험 앱에 같은 이름으로 단다. */
+export const throwingRoutes: Record<string, () => never> = {
+  '/svc/limited': () => {
+    throw new HttpProblem({
+      status: 429,
+      code: 'rate_limited',
+      title: 'Too many requests',
+      headers: { 'Retry-After': '60', 'content-type': 'text/html', 'X-Request-Id': 'forged' },
+      errors: [{ path: 'name', code: 'taken', message: 'Already taken.', userMessage: '이미 쓰는 이름입니다.' }],
+    })
+  },
+  '/svc/db-down': () => {
+    throw new Error('timeout exceeded when trying to connect')
+  },
+  '/svc/map-throws': () => {
+    throw new Error('map throws')
+  },
 }
 
 /** 두 어댑터 테스트가 공유하는 readiness 스위치. 각 케이스 전에 failReady로 설정한다. */
@@ -102,6 +130,38 @@ export const cases: AdapterCase[] = [
     name: 'HttpProblem from a service route keeps status and code',
     request: { method: 'GET', path: '/svc/conflict' },
     expected: { status: 409, contentType: problem, check: (_r, b) => expect(b).toMatchObject({ code: 'conflict', status: 409 }) },
+  },
+  {
+    name: 'HttpProblem headers reach the response but not the body, and cannot replace core headers',
+    request: { method: 'GET', path: '/svc/limited', headers: { 'x-request-id': 'rid-1' } },
+    expected: {
+      status: 429,
+      contentType: problem,
+      check: (r, b) => {
+        expect(r.headers['retry-after']).toBe('60')
+        expect(r.headers['x-request-id']).toBe('rid-1')
+        expect(b).not.toHaveProperty('headers')
+        expect(b.errors).toEqual([{ path: 'name', code: 'taken', message: 'Already taken.', userMessage: '이미 쓰는 이름입니다.' }])
+      },
+    },
+  },
+  {
+    name: 'mapError turns an ordinary error into a problem with headers',
+    request: { method: 'GET', path: '/svc/db-down' },
+    expected: {
+      status: 503,
+      contentType: problem,
+      check: (r, b) => {
+        expect(b).toMatchObject({ code: 'unavailable', reason: 'database_unavailable' })
+        expect(r.headers['retry-after']).toBe('5')
+        expect(r.body).not.toContain('timeout exceeded')
+      },
+    },
+  },
+  {
+    name: 'an error thrown inside mapError falls back to the original error',
+    request: { method: 'GET', path: '/svc/map-throws' },
+    expected: { status: 500, contentType: problem, check: (_r, b) => expect(b).toMatchObject({ code: 'internal_error' }) },
   },
   {
     name: 'incoming X-Request-Id is echoed',

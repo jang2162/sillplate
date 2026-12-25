@@ -1,6 +1,8 @@
 import type { Context, Hono } from 'hono'
 import { HTTPException } from 'hono/http-exception'
-import { CORE_PATHS, errorToProblem, PROBLEM_CONTENT_TYPE, REQUEST_ID_HEADER } from './adapter-shared.ts'
+import { applyMapError, CORE_PATHS, errorToProblem, problemHeaders, PROBLEM_CONTENT_TYPE, REQUEST_ID_HEADER } from './adapter-shared.ts'
+import type { MapError } from './adapter-shared.ts'
+import type { AddressOf } from './client-address.ts'
 import { createCoreHandlers } from './core-routes.ts'
 import type { CoreHttpOptions, CoreResponse } from './core-routes.ts'
 import { problems, toProblemBody } from './problem.ts'
@@ -9,6 +11,16 @@ import { assertNoReservedConflict, reservedExceptions } from './reserved.ts'
 
 /** pino 호환 모양. http 패키지는 pino에 의존하지 않는다. */
 export type ErrorLogger = { error(obj: object, msg?: string): void }
+
+export type HonoCoreOptions = CoreHttpOptions & {
+  typeBaseUrl?: string
+  logger?: ErrorLogger
+  /**
+   * `HttpProblem`이 아닌 오류를 옮긴다. DB에 닿지 못한 오류를 503으로 답하는 데 쓴다(`@sillplate/db`의 `databaseFailure`).
+   * 5xx로 옮긴 것도 원래 오류를 로그에 남긴다.
+   */
+  mapError?: MapError
+}
 
 type CoreVariables = { Variables: { requestId: string } }
 
@@ -42,7 +54,7 @@ function problemResponse(c: Context, status: number, body: unknown) {
  *
  * 요청 본문은 `validator('json', …)`(zod 검증기)로 읽는다. 깨진 JSON에 `c.req.json()`을 바로 쓰면 SyntaxError가 던져져 500으로 매핑된다.
  */
-export function mountCore(app: Hono<any>, opts: CoreHttpOptions & { typeBaseUrl?: string; logger?: ErrorLogger }): void {
+export function mountCore(app: Hono<any>, opts: HonoCoreOptions): void {
   const { typeBaseUrl } = opts
   const logger = opts.logger
   const handlers = createCoreHandlers(opts)
@@ -64,16 +76,18 @@ export function mountCore(app: Hono<any>, opts: CoreHttpOptions & { typeBaseUrl?
 
   app.onError((err, c) => {
     const requestId = requestIdOf(c)
+    const mapped = applyMapError(err, opts.mapError)
     const { status, body } = errorToProblem(
-      err,
+      mapped,
       { requestId, typeBaseUrl },
-      err instanceof HTTPException ? { status: err.status } : undefined,
+      mapped instanceof HTTPException ? { status: mapped.status } : undefined,
     )
     // 응답에는 싣지 않는다. logger를 안 주면 console.error로 남긴다.
     if (status >= 500) {
       if (logger) logger.error({ err, requestId }, 'unhandled error')
       else console.error(err)
     }
+    for (const [name, value] of problemHeaders(mapped)) c.header(name, value)
     return problemResponse(c, status, body)
   })
 
@@ -95,4 +109,15 @@ export function checkRoutes(app: Hono<any>, opts: { allowReserved?: readonly str
     .map((r) => r.path)
     .filter((path) => !isException(path))
   assertNoReservedConflict(paths, [])
+}
+
+/**
+ * 클라이언트 IP. `addressOf`는 `clientAddress(config.TRUST_PROXY)`다. 소켓은 `@hono/node-server`에서만 얻는다.
+ * 소켓이 없으면(시험의 `app.request`, 다른 실행 환경) `undefined`다.
+ */
+export function clientIp(c: Context, addressOf: AddressOf): string | undefined {
+  type Bindings = { incoming?: { socket?: { remoteAddress?: string } } }
+  const env = c.env as (Bindings & { server?: Bindings }) | undefined
+  const { incoming } = env?.server ?? env ?? {}
+  return addressOf({ remoteAddress: incoming?.socket?.remoteAddress, headers: { 'x-forwarded-for': c.req.header('x-forwarded-for') } })
 }

@@ -1,4 +1,11 @@
-export type FieldError = { path: string; code: string; message: string }
+export type FieldError = {
+  path: string
+  code: string
+  /** 개발자가 읽는 영어 설명. */
+  message: string
+  /** 사람에게 그대로 보여 줄 현지어 문구. 규칙은 본문의 `userMessage`와 같다(ADR-0006 「세부 코드와 사람에게 보일 문구」). */
+  userMessage?: string
+}
 
 export type ProblemBody = {
   type: string
@@ -26,6 +33,8 @@ export type ProblemExtra = {
   userMessage?: string
   /** 그 밖의 확장 필드. 표준 필드와 위 필드를 덮어쓰지 못한다. */
   extensions?: Record<string, unknown>
+  /** 응답 헤더(`Retry-After` 등). 본문에는 넣지 않는다. `Content-Type`과 `X-Request-Id`는 덮어쓰지 못한다. */
+  headers?: Record<string, string>
 }
 
 export type HttpProblemInit = ProblemExtra & {
@@ -45,6 +54,7 @@ export class HttpProblem extends Error {
   readonly params?: Record<string, unknown>
   readonly userMessage?: string
   readonly extensions?: Record<string, unknown>
+  readonly headers?: Record<string, string>
 
   constructor(init: HttpProblemInit) {
     super(init.detail ?? init.title)
@@ -58,6 +68,7 @@ export class HttpProblem extends Error {
     this.params = init.params
     this.userMessage = init.userMessage
     this.extensions = init.extensions
+    this.headers = init.headers
   }
 }
 
