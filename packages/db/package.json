@@ -29,6 +29,11 @@
       "@sillplate/source": "./src/index.ts",
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./lock": {
+      "@sillplate/source": "./src/lock.ts",
+      "types": "./dist/lock.d.ts",
+      "default": "./dist/lock.js"
     }
   },
   "publishConfig": {
