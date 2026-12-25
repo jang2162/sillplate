@@ -1,7 +1,7 @@
 # ADR-0008 0단계 구현 결정
 
-- 상태: **결정됨** (2026-12-08, 2026-12-11 DCO 검사 범위 개정·DB 풀 연결 끊김 오류 처리 추가, 2026-12-25 모르는 마이그레이션의 처리·역할 만들기 잠금·앱 로그인 개정, DB 풀의 시간 제한 추가)
-- 날짜: 2026-12-08 (개정 2026-12-11, 2026-12-25)
+- 상태: **결정됨** (2026-12-08, 2026-12-11 DCO 검사 범위 개정·DB 풀 연결 끊김 오류 처리 추가, 2026-12-25 모르는 마이그레이션의 처리·역할 만들기 잠금·앱 로그인 개정, DB 풀의 시간 제한 추가, 2026-12-26 준비 확인 전용 풀·`withTenantClient`·서브패스 추가)
+- 날짜: 2026-12-08 (개정 2026-12-11, 2026-12-25, 2026-12-26)
 - 관련: saas-guidelines 「구현 로드맵」의 0단계, ADR-0001(기술 스택), ADR-0004(설정), ADR-0005(DB 마이그레이션), ADR-0006(API와 오류), ADR-0002(「행 수준 보안(RLS)」)
 
 ## 1. 맥락
@@ -21,6 +21,7 @@
 | `@sillplate/telemetry` | pino 로그와 OpenTelemetry |
 | `@sillplate/testing` | 테스트 도우미(Testcontainers Postgres, 테스트 DB 생성) |
 
+- `@sillplate/db/lock`(폴더와 서버의 잠금)과 `@sillplate/telemetry/error`(`safeError`)도 서브패스다. 앞의 것은 쓰지 않는 앱이 `node:sqlite`를 불러오지 않게, 뒤의 것은 CLI가 pino를 불러오지 않게 나눈다.
 - 어댑터를 별도 패키지로 나누지 않는다. Fastify와 Hono는 선택 peer 의존성으로 둔다.
 - 각 패키지 `exports`는 소스 조건 `@sillplate/source`(`./src/index.ts`)를 갖고, 배포용은 `default`(`./dist/index.js`)와 `types`로 둔다. `tsconfig.base.json`의 `customConditions`와 Vitest `resolve.conditions`가 같은 조건을 써서 빌드 없이 소스를 본다.
 - DCO는 DCO GitHub App이 PR의 외부 기여자 커밋을 검사한다(가이드 기준). 저장소 멤버의 커밋은 검사하지 않는다(`.github/dco.yml`의 `members: false`). 1인 저장소라 멤버 서명이 보장하는 것이 없어서다. 외부 멤버가 생기면 다시 판단한다. 저장소에는 별도 DCO 워크플로를 두지 않는다.
@@ -32,6 +33,7 @@
 - `createDb()`의 시간 제한은 기본으로 두지 않는다(0.1.x와 같다). `connectionTimeoutMs`와 `queryTimeoutMs`를 줄 때만 건다. 코드의 선택지이고 환경 변수로 열지 않는다. 알맞은 값이 서비스의 가장 느린 쿼리에 달려 있어 운영자가 고를 값이 아니기 때문이다.
   - `queryTimeoutMs`는 서버의 `statement_timeout`으로 먼저 취소하고, 서버가 1초 더 답하지 않으면 클라이언트가 포기하며 연결을 끊는다. pg의 `query_timeout`만 쓰면 멈춘 질의가 남은 연결이 트랜잭션이 열린 채 풀로 돌아간다.
   - `queryTimeoutMs`를 준 풀로 `runMigrations`를 부르면 `MigrationError`다.
+- `/ready`는 요청의 풀을 쓰지 않고 `createProbeDb()`의 풀을 쓴다. 요청의 풀이 가득 찬 것은 바쁜 것이지 준비되지 않은 것이 아니다. 연결 2개, 연결 1초, 질의 1.5초로 `/ready`의 상한(2초) 안에 답이 난다. 질의는 클라이언트가 끊는다. `statement_timeout`은 접속할 때 보내는 값이라 받지 않는 커넥션 풀러 뒤에서 `/ready`가 늘 503이 되기 때문이다.
 
 ### 2.2 설정 메타데이터 (ADR-0004 보강)
 
@@ -87,6 +89,7 @@ ADR-0005 「RLS와 DB 역할」과 ADR-0002 「행 수준 보안(RLS)」을 보�
 - `roles` 모드의 `core.enable_tenant_rls`는 테이블 권한과 함께 테이블 열에 묶인 시퀀스(serial·identity)의 `USAGE`도 `app_user`·`app_system`에 준다.
 - `roles` 모드에서 `core.enable_tenant_rls`를 거치지 않은 테이블은 `app_user`·`app_system`이 읽을 수 없다. RLS를 켜기 전에 권한만 줄 때와 조직과 무관한 테이블을 열 단위로 열 때는 ADR-0010 「데이터가 있는 테이블을 바꾸는 순서」를 따른다. 앱을 슈퍼유저가 아닌 로그인으로 띄우는 법은 ADR-0010 「앱 전용 DB 로그인」에 있다.
 - `withTenant`·`withSystem`은 바뀐 역할(roles) 또는 로그인 사용자(single)가 SUPERUSER·BYPASSRLS이면 트랜잭션을 롤백하고 거부한다. 슈퍼유저 로그인으로 roles DB에 `single`을 넘기는 실수가 모든 조직을 여는 일을 막는다. single 모드의 시스템 작업도 우회 속성이 아니라 정책의 `app.system` 조건으로만 우회한다. roles 모드의 `withSystem`은 `app_system`(BYPASSRLS)이 설계이므로 확인하지 않는다.
+- Kysely가 아닌 도구는 `withTenantClient`·`withSystemClient`로 `pg` 연결을 받아 쓴다. 역할과 `app.org_id`를 정하는 코드는 `withTenant`와 하나다. 두 벌로 갈라지면 격리가 갈라진다. `COMMIT`이나 `ROLLBACK`이 실패한 연결은 풀에 돌려주지 않는다. 격리 수준은 `BEGIN`에 싣는다(질의를 하나라도 한 뒤에는 바꿀 수 없다).
 - `withTenant`는 실수를 막는 장치이지 샌드박스가 아니다. 콜백 안의 코드가 `RESET ROLE`이나 `set_config`로 벗어날 수 있으므로, 1단계 린트 규칙은 `app.system`뿐 아니라 `SET ROLE`·`RESET ROLE`도 패키지 밖에서 막는다.
 
 ### 2.6 요청 ID 규칙 (ADR-0006 보강)
@@ -128,5 +131,5 @@ ADR-0005 「RLS와 DB 역할」과 ADR-0002 「행 수준 보안(RLS)」을 보�
 | 8 | 요청 ID | 패턴 통과 시 그대로, 아니면 새 UUIDv7 |
 | 9 | DCO | DCO GitHub App이 외부 기여자 커밋을 검사. 2026-12-11 개정: 저장소 멤버 커밋까지 검사하던 것에서 멤버를 면제하는 것으로 바꿨다 |
 | 10 | DB 연결 끊김 오류 | `createDb()`가 쉬는 연결(풀 `'error'`)과 빌려 간 연결(클라이언트 `'error'`)의 끊김 오류를 연결마다 많아야 한 번 `onError`(기본 `console.error`)로 넘긴다. 프로세스를 죽이지 않는다(2026-12-11 추가) |
-| 11 | DB 풀의 시간 제한 | `createDb()`의 `connectionTimeoutMs`·`queryTimeoutMs`. 기본은 제한 없음, 마이그레이션 풀에는 금지(2026-12-25 추가) |
+| 11 | DB 풀의 시간 제한 | `createDb()`의 `connectionTimeoutMs`·`queryTimeoutMs`. 기본은 제한 없음, 마이그레이션 풀에는 금지(2026-12-25 추가). `/ready`는 전용 풀 `createProbeDb()`(2026-12-26 추가) |
 | 12 | 모르는 마이그레이션 | 2026-12-25 개정: 상태 확인·앱 시작까지 모두 `MigrationError`로 멈추던 것에서 실행기만 멈추는 것으로 바꿨다 |

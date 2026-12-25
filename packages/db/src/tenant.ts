@@ -149,7 +149,7 @@ async function inClient<T>(
  * Kysely가 아닌 도구(Drizzle, `pg`)로 쓰는 `withTenant`. 연결 하나를 빌려 트랜잭션을 열고 조직을 정한 뒤 `fn`에 준다.
  *
  * 트랜잭션의 시작과 끝은 이 함수가 맡는다. `fn` 안에서 `BEGIN`·`COMMIT`을 보내면 조직의 범위가 풀린다.
- * `drizzle(client).transaction()`도 그 둘을 보내므로 부르지 않는다. 연결은 `fn`이 끝나면 풀로 돌아가므로 밖에 두고 쓰지 않는다.
+ * `drizzle({ client }).transaction()`도 그 둘을 보내므로 부르지 않는다. 연결은 `fn`이 끝나면 풀로 돌아가므로 밖에 두고 쓰지 않는다.
  */
 export async function withTenantClient<T>(
   pool: pg.Pool,

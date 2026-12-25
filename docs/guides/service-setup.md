@@ -120,10 +120,12 @@ pnpm 10은 설치할 때 `Ignored build scripts`(`protobufjs`, `ssh2`, `cpu-feat
 `src/config.ts`에서 core 설정 조각과 서비스 고유 조각을 합칩니다. 서비스 고유 변수는 `<서비스>_` 접두어를 씁니다(ADR-0004 「환경 변수 이름 규칙」).
 
 ```ts
-import { coreBase, encryptionConfig, env, loadConfig, mergeFragments } from '@sillplate/config'
-import type { ConfigFragment } from '@sillplate/config'
+import { checkConfig, ConfigError, coreBase, encryptionConfig, env, mergeFragments } from '@sillplate/config'
+import type { CheckResult, ConfigFragment, CoreBaseValues, EncryptionValues } from '@sillplate/config'
 import { dbConfig } from '@sillplate/db'
+import type { DbValues } from '@sillplate/db'
 import { telemetryConfig } from '@sillplate/telemetry/config'
+import type { TelemetryValues } from '@sillplate/telemetry/config'
 import { z } from 'zod'
 
 export const coreFragments: ConfigFragment[] = [coreBase, encryptionConfig, dbConfig, telemetryConfig]
@@ -134,43 +136,48 @@ export const serviceConfig = z.object({
 
 export const schema: ConfigFragment = mergeFragments(coreFragments, serviceConfig)
 
-export type AppConfig = {
-  DEPLOYMENT_MODE: 'selfhost' | 'cloud'
-  PUBLIC_URL: string
-  HOST: string
-  PORT: number
-  TRUST_PROXY?: string
-  LOG_LEVEL: 'fatal' | 'error' | 'warn' | 'info' | 'debug' | 'trace'
-  LOG_FORMAT: 'json' | 'pretty'
-  TELEMETRY_DISABLED: boolean
-  SECRET_ENCRYPTION_KEYS: string
-  DATABASE_URL: string
-  DATABASE_POOL_MAX: number
-  MIGRATE_ON_START: boolean
-  OTEL_EXPORTER_OTLP_ENDPOINT?: string
-  OTEL_SERVICE_NAME?: string
-  NOTES_GREETING: string
+export type AppConfig = z.output<typeof serviceConfig> & CoreBaseValues & EncryptionValues & DbValues & TelemetryValues
+
+/** 서버가 뜰 때와 배포 전 검사가 같은 규칙을 쓴다. `skip`은 배포 전 검사가 읽지 못하는 변수다. */
+export function checkAppConfig(source: Record<string, string | undefined>, skip: string[] = []): CheckResult<typeof serviceConfig> {
+  // selfhostOnly: 조직 기능이 생기기 전에 cloud로 뜨면 모든 고객의 데이터가 기본 조직 하나에 모인다.
+  return checkConfig({ core: coreFragments, service: serviceConfig, env: source, skip, selfhostOnly: true })
 }
 
 /** 검증에 실패하면 모든 오류를 담은 `ConfigError`를 던진다. */
 export function readConfig(source: Record<string, string | undefined>, onWarning?: (message: string) => void): AppConfig {
-  // core 조각은 ConfigFragment로 타입이 지워져 값의 타입을 추론할 수 없다. 위 스키마와 같은 모양을 여기서 한 번 단언한다.
-  return loadConfig({ core: coreFragments, service: serviceConfig, env: source, onWarning }) as unknown as AppConfig
+  const result = checkAppConfig(source)
+  for (const warning of result.warnings) onWarning?.(warning)
+  if (!result.ok) throw new ConfigError(result.issues)
+  // 결과의 타입은 서비스 조각만 안다. coreFragments에 넣은 조각과 AppConfig의 타입을 함께 고친다.
+  return result.values as AppConfig
 }
 ```
 
-- 서비스 변수를 더할 때는 `serviceConfig`와 `AppConfig`를 함께 고치세요.
+- 서비스 변수는 `serviceConfig`에만 더하면 타입까지 따라옵니다. core 조각을 더하거나 빼면 `AppConfig`의 타입도 함께 고치세요.
 - `env(schema, meta)`는 `.default()`·`.optional()`을 모두 붙인 뒤 마지막에 감쌉니다. 먼저 감싸면 메타데이터가 사라집니다(ADR-0008 「설정 메타데이터」).
-- 시크릿은 `secret: true`로 선언합니다. 그러면 `<변수>_FILE`로도 받고 `config check` 출력에서 가려집니다.
+- 시크릿은 `secret: true`로 선언합니다. 그러면 `<변수>_FILE`로도 받고 `config check` 출력에서 가려집니다. 값이 틀려도 core는 받은 값을 보이지 않으므로, 무엇을 고칠지는 `rule`에 적으세요: `env(z.string().min(32), { description: '…', secret: true, rule: '32자 이상이어야 합니다.' })`.
+- 오류마다 `code`(`required`, `invalid`, `renamed` 등)가 있습니다. 한국어가 아닌 언어로 보이려면 `code`와 `key`로 자기 문구를 고르세요.
+- 알려진 접두어로 시작하는데 스키마에 없는 변수는 오타로 경고합니다. compose만 읽는 `NOTES_HOST_PORT` 같은 이름은 `checkConfig`의 `ignore`에 적으세요.
 - `public`에 적은 키만 `GET /api/config`로 나갑니다.
-- `TRUST_PROXY`는 쉼표 목록이고, 시작할 때 항목마다 검사합니다. 모든 주소를 믿는 `/0`과 `true`, 홉 수는 거절합니다.
+- `TRUST_PROXY`는 쉼표 목록이고, 시작할 때 항목마다 검사합니다. 모든 주소를 믿는 `/0`과 `true`, 합쳐서 모든 주소가 되는 목록, 홉 수는 거절합니다.
 - 앱 코드는 `process.env`를 직접 읽지 않고 `readConfig`가 돌려준 값만 씁니다(ADR-0004 「검증」).
 
 core 공통 변수의 목록과 기본값은 [core 공통 설정](configuration.md)에 있습니다.
 
-### 이미 쓰던 이름과 셀프호스트 기본값 지키기
+### 이름이 바뀐 변수와 셀프호스트 기본값
 
-이미 배포한 서비스가 core 변수로 옮길 때는 `extendFragment`로 옛 이름과 셀프호스트 기본값을 더하세요(ADR-0004 「서비스가 core 변수를 넓히는 법」). 새 서비스는 쓰지 않습니다.
+변수의 이름을 바꿨으면 옛 이름을 `renamed`에 적으세요. 옛 이름에 값이 남아 있으면 새 이름을 알리고 시작하지 않습니다. 새 이름에 같은 값이 있으면 경고만 합니다(ADR-0004 「옛 이름은 거절한다」).
+
+```ts
+checkConfig({ core: coreFragments, service: serviceConfig, env: source, renamed: { NOTES_PUBLIC_URL: 'PUBLIC_URL' } })
+```
+
+- 새 이름이 시크릿이면 옛 이름의 `_FILE`도 함께 봅니다.
+- 서버가 멈추는 규칙이므로 배포하기 전에 `preflight.sh`로 찾게 하세요(아래 「배포 템플릿」).
+- 한 번에 바꾸게 할 수 없으면 `renamed` 대신 `extendFragment`의 `aliases`로 옛 이름을 받을 수 있습니다. 경고를 남기고 새 이름이 이깁니다.
+
+이미 배포한 서비스는 `extendFragment`로 셀프호스트의 기본값을 지킬 수 있습니다(ADR-0004 「서비스가 core 변수를 넓히는 법」). 새 서비스는 쓰지 않습니다.
 
 ```ts
 import { coreBase, encryptionConfig, extendFragment } from '@sillplate/config'
@@ -178,13 +185,12 @@ import { coreBase, encryptionConfig, extendFragment } from '@sillplate/config'
 export const LOCAL_PUBLIC_URL = 'http://localhost:3000'
 
 const base = extendFragment(coreBase, {
-  PUBLIC_URL: { aliases: ['NOTES_PUBLIC_URL'], selfhostDefault: LOCAL_PUBLIC_URL },
-  HOST: { aliases: ['NOTES_HOST'], selfhostDefault: '127.0.0.1' },
+  PUBLIC_URL: { selfhostDefault: LOCAL_PUBLIC_URL },
+  HOST: { selfhostDefault: '127.0.0.1' },
 })
 export const coreFragments: ConfigFragment[] = [base, encryptionConfig, dbConfig, telemetryConfig]
 ```
 
-- 옛 이름으로 받으면 시작할 때 경고를 남깁니다. 둘 다 있으면 새 이름이 이깁니다.
 - `selfhostDefault`는 환경 변수에 적는 글자 그대로 줍니다(`'8787'`, `'true'`). `DEPLOYMENT_MODE=cloud`에서는 쓰이지 않으므로 `PUBLIC_URL`이 없으면 시작하지 않습니다.
 - 사용자가 직접 정했을 때만 켜는 기능(호스트 제한, `Secure` 쿠키)은 값이 `LOCAL_PUBLIC_URL`과 다른지로 판단하세요.
 - `HOST`의 기본값을 `127.0.0.1`로 바꿨으면 이미지에는 `ENV HOST=0.0.0.0`을 넣으세요. 넣지 않으면 컨테이너 밖에서 접속할 수 없습니다.
@@ -221,8 +227,9 @@ export const telemetry = await startTelemetry({
 
 ```ts
 import { publicConfig } from '@sillplate/config'
-import { coreDbSource, dbReadiness } from '@sillplate/db'
-import type { DbHandle } from '@sillplate/db'
+import { coreDbSource, databaseFailure, dbReadiness } from '@sillplate/db'
+import type { DbHandle, ServiceMigrator } from '@sillplate/db'
+import { problems } from '@sillplate/http'
 import { fastifyRequestIdOptions, registerCore } from '@sillplate/http/fastify'
 import type { createLogger } from '@sillplate/telemetry'
 import Fastify from 'fastify'
@@ -232,12 +239,14 @@ import type { AppConfig } from './config.ts'
 
 export type ServerDeps = {
   config: AppConfig
-  pool: DbHandle['pool']
+  /** `/ready`만 쓰는 풀(`createProbeDb`). 요청의 풀이 가득 차도 답한다. */
+  probe: DbHandle['pool']
+  service: ServiceMigrator
   logger: ReturnType<typeof createLogger>
 }
 
 export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
-  const { config, pool } = deps
+  const { config, probe, service } = deps
   // pino Logger 타입 그대로는 registerCore가 받는 FastifyInstance와 맞지 않는다.
   const logger: FastifyBaseLogger = deps.logger
   // 요청 ID 옵션을 펼쳐 넣어야 로그의 reqId와 응답의 X-Request-Id가 같다(ADR-0008 「요청 ID 규칙」).
@@ -249,7 +258,10 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   // 서비스 라우트보다 먼저 등록해야 예약 경로 충돌 검사가 서비스 라우트에 걸린다.
   await registerCore(app, {
     publicConfig: () => publicConfig(config, schema),
-    readiness: dbReadiness(pool, [coreDbSource]),
+    readiness: dbReadiness(probe, [coreDbSource], { service }),
+    // DB에 닿지 못한 것은 잠시 뒤 다시 하면 될 일이라 500이 아니라 503으로 답한다.
+    mapError: (err) =>
+      databaseFailure(err) ? problems.unavailable({ reason: 'database_unavailable', headers: { 'Retry-After': '5' } }) : undefined,
   })
   app.get('/api/v1/hello', async () => ({ message: config.NOTES_GREETING }))
   return app
@@ -274,7 +286,27 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   ```
 
 - 이미 있는 로그인이 `/api/auth/*`를 쓰면 `allowReserved`로 검사에서 빼세요. Fastify는 `registerCore(app, { …, allowReserved: ['/api/auth/*'] })`, Hono는 `checkRoutes(app, { allowReserved: ['/api/auth/*'] })`입니다. core의 `auth`를 들일 때 지웁니다. 새 라우트에는 쓰지 않습니다.
-- `dbReadiness`는 DB 연결과 **core** 마이그레이션 적용 여부만 봅니다. 서비스 마이그레이션까지 `/ready`에 넣으려면 `{ name, check }` 모양의 검사를 `readiness` 배열에 더하세요.
+- 입력 항목마다 사람에게 보일 문구는 `errors[].userMessage`에 싣습니다. `Retry-After` 같은 응답 헤더는 `headers`에 적습니다.
+
+  ```ts
+  throw new HttpProblem({ status: 429, code: 'rate_limited', title: 'Too many requests', headers: { 'Retry-After': '60' } })
+  ```
+
+- `dbReadiness`에 `service`를 주면 `/ready`가 서비스의 남은 마이그레이션까지 봅니다. 몇 초마다 불리므로 `pending`이 가벼워야 합니다.
+- `databaseFailure`는 연결을 얻지 못했으면 `'unavailable'`, 보낸 뒤 끊겼으면 `'interrupted'`, DB가 답한 오류면 `null`입니다. **`'interrupted'`는 반영됐는지 모릅니다.** 쓰기를 그냥 다시 보내면 두 번 들어갈 수 있습니다. S3처럼 다른 서버에 닿지 못한 오류도 모양이 같으므로 그런 오류는 부르는 자리에서 먼저 옮기세요.
+- 요청 한도와 감사에 쓸 클라이언트 IP는 Fastify에서 `request.ip`입니다. Hono와 소켓에서는 `clientAddress`로 구하세요. 헤더를 직접 읽으면 누구나 IP를 꾸밀 수 있습니다.
+
+  ```ts
+  import { clientAddress } from '@sillplate/http'
+  import { clientIp } from '@sillplate/http/hono'
+
+  const addressOf = clientAddress(config.TRUST_PROXY)
+  app.post('/api/v1/session', (c) => login(clientIp(c, addressOf)))
+  // Fastify를 거치지 않는 소켓
+  addressOf({ remoteAddress: socket.remoteAddress, headers: request.headers })
+  ```
+
+  `clientIp`는 `@hono/node-server`에서만 소켓 주소를 얻습니다. 없으면 `undefined`입니다.
 - Hono는 `@sillplate/http/hono`의 `mountCore(app, …)`로 core 라우트를 붙입니다. Hono는 등록할 때 검사하지 않으므로, 서비스 라우트를 모두 붙인 뒤 `checkRoutes(app)`를 불러 예약 경로 충돌을 검사하세요.
 - 조직 리소스 라우트는 `/api/v1/orgs/:orgSlug/<서비스 리소스>`에 둡니다(예: `/api/v1/orgs/:orgSlug/notes`). `@sillplate/http` 0.2.0부터 허용됩니다. 0.1.0은 `/api/v1/orgs` 아래 전체를 거부합니다.
   - core 리소스 이름(`members`, `billing`, `settings` 등)은 쓸 수 없습니다. 전체 목록은 `@sillplate/http`가 내보내는 `RESERVED_ORG_RESOURCES`입니다. 이름은 [ADR-0006](../adr/0006-api-and-errors.md) 「경로」 규칙대로 복수형·소문자·`-` 구분으로 짓습니다.
@@ -282,7 +314,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   - `{orgSlug}` 자리에 정규식 제약(Hono `:orgSlug{…}`, Fastify `:orgSlug(…)`)을 걸면 거부됩니다. Hono의 정규식은 `/`와도 맞아 core 리소스 경로를 가로챌 수 있기 때문입니다. slug 형식은 핸들러에서 검증하세요.
   - 리소스 이름 자리를 파라미터나 와일드카드로 두는 라우트(`/api/v1/orgs/:orgSlug/:resource`, `/api/v1/orgs/:orgSlug/*`)는 core 이름과도 맞으므로 거부됩니다. Hono에서 조직 리소스용 미들웨어는 `/api/v1/orgs/:orgSlug/notes/*`처럼 서비스 리소스 이름 아래에 겁니다. `checkRoutes`는 미들웨어 경로도 검사합니다.
   - (Hono) 조직 단위 서브앱(`app.route('/api/v1/orgs/:orgSlug', org)`)에 `org.use(…)`나 `org.use('*', …)`를 걸면 `/api/v1/orgs/:orgSlug/*`로 합쳐져 거부됩니다. `basePath('/api/v1/orgs/:orgSlug')`에 건 미들웨어도 같습니다. 리소스마다 서브앱을 만들고 그 안에서 미들웨어를 겁니다(`notes.use(requireOrg)`, `org.route('/notes', notes)`).
-  - (Hono) 그래서 조직 확인 미들웨어를 리소스마다 걸어야 하고, **하나를 빠뜨리면 그 리소스는 조직 확인 없이 열립니다.** 새 리소스를 더할 때마다 미들웨어가 붙었는지 테스트로 확인하세요.
+  - (Hono) 그래서 조직 확인 미들웨어를 리소스마다 걸어야 하고, **하나를 빠뜨리면 그 리소스는 조직 확인 없이 열립니다.** 아래 「격리가 빠진 곳 찾기」의 시험을 두세요.
   - (Fastify) 이 제약이 없습니다. 플러그인 prefix `/api/v1/orgs/:orgSlug` 안에서 `addHook('preHandler', …)`로 조직 확인을 걸면 그 플러그인의 모든 리소스에 한 번에 적용됩니다. 훅은 라우트가 아니라 검사 대상이 아닙니다.
 
 ## 서비스 마이그레이션
@@ -340,6 +372,42 @@ export function serviceMigrator(db: Kysely<unknown>): ServiceMigrator {
 - 서비스 훅은 잠금 연결과 다른 풀 연결을 하나 더 씁니다. `DATABASE_POOL_MAX`가 2 이상이어야 합니다(기본 `10`).
 - 서비스 객체의 소유자는 로그인 사용자입니다. core 파일만 `roles` 모드에서 `app_owner`로 실행됩니다(ADR-0008 「DB 모드」).
 
+### RLS를 켠 뒤에 데이터 고치기
+
+`core.enable_tenant_rls`를 부른 뒤의 마이그레이션에서 행을 읽거나 고칠 때는 `withAllOrgs`로 감싸세요. 감싸지 않으면 `single` 모드에서 **오류 없이 0행을 고치고 성공으로 끝납니다**(ADR-0005 「RLS를 켠 뒤의 데이터 마이그레이션」).
+
+```ts
+import { withAllOrgs } from '@sillplate/db'
+
+export const trimBodies: Migration = {
+  async up(db) {
+    await withAllOrgs(db, (trx) => sql`UPDATE public.note SET body = trim(body)`.execute(trx))
+  },
+}
+```
+
+- 열린 트랜잭션 안에서만 됩니다. Kysely의 `Migrator`는 마이그레이션을 트랜잭션으로 감쌉니다.
+- `ALTER TABLE` 같은 문장은 밖에 두세요.
+- 요청을 처리하는 코드에서는 `withTenant`와 `withSystem`을 씁니다.
+
+### Kysely가 아닌 도구로 조직 데이터 읽기
+
+Drizzle이나 `pg`로 쿼리하면 `withTenantClient`를 쓰세요. 역할과 조직을 정한 연결을 받습니다.
+
+```ts
+import { withTenantClient } from '@sillplate/db'
+import { drizzle } from 'drizzle-orm/node-postgres'
+
+const notes = await withTenantClient(pool, orgId, (client) => drizzle({ client }).select().from(note), mode, {
+  isolationLevel: 'repeatable read', // 여러 테이블을 한 시점으로 읽을 때만
+})
+```
+
+> [!WARNING]
+> 콜백 안에서 `drizzle({ client }).transaction()`을 부르지 마세요. `BEGIN`과 `COMMIT`을 보내 바깥 트랜잭션을 끝내고, 그 뒤의 쿼리는 조직의 범위 밖에서 돕니다. 콜백에 넘기는 타입에서 `transaction`을 빼 두면 실수를 컴파일러가 잡습니다.
+
+Drizzle로 마이그레이션하면 `pending`을 파일 수에서 적용한 수를 빼서 구하지 말고, 적용하지 않은 파일이 있는지 하나씩 보세요. 브랜치를 합치며 앞 번호의 파일이 늦게 들어오면 Drizzle이 말없이 건너뜁니다.
+
 ### 실행 시점
 
 기본은 배포의 **별도 단계**입니다. 앱보다 먼저 `<서비스> migrate`를 한 번 실행합니다(Compose의 `migrate` 서비스, Helm의 설치·업그레이드 전 Job). 컨테이너 하나로 띄우는 단순 셀프호스트만 `MIGRATE_ON_START=true`로 시작할 때 실행합니다. 미적용 마이그레이션이 있으면 앱은 시작을 거부하고 실행할 명령을 알려 줍니다(ADR-0005 「실행 방식」).
@@ -392,24 +460,30 @@ END
 $$;
 ```
 
+다른 DB(SQLite 등)에서 PostgreSQL로 옮겨 오는 서비스는 릴리스를 나누지 않습니다. 규칙은 ADR-0010 「다른 DB에서 옮겨 올 때」에 있습니다.
+
 ## CLI와 종료 처리
 
-`src/cli.ts`는 이미지의 진입점입니다. 배포 템플릿이 가정하는 명령 `serve`(기본), `migrate`, `migrate status`, `config check`를 냅니다([templates/README.md](../../templates/README.md) 「이미지가 지켜야 할 약속」).
+`src/cli.ts`는 이미지의 진입점입니다. 배포 템플릿이 가정하는 명령 `serve`(기본), `migrate`, `migrate status`, `config check`, `config check --compose <서비스>`, `grant-app-login <로그인>`을 냅니다([templates/README.md](../../templates/README.md) 「이미지가 지켜야 할 약속」).
 
 ```ts
-import { checkConfig, ConfigError, formatConfigCheck } from '@sillplate/config'
+import { text } from 'node:stream/consumers'
+import { composeEnvironment, ConfigError, formatConfigCheck } from '@sillplate/config'
+import type { CheckResult } from '@sillplate/config'
 import {
   assertMigrationsApplied,
   coreDbSource,
   createDb,
+  createProbeDb,
   getDbMode,
   getMigrationStatus,
+  grantAppLogin,
   MigrationError,
   MigrationPendingError,
   runMigrations,
 } from '@sillplate/db'
 import { createLogger } from '@sillplate/telemetry'
-import { coreFragments, readConfig, schema, serviceConfig } from './config.ts'
+import { checkAppConfig, readConfig, schema } from './config.ts'
 import type { AppConfig } from './config.ts'
 // --import로 이미 실행된 모듈과 같은 인스턴스다. 종료할 때 shutdown()을 부르려고 가져온다.
 import { telemetry } from './instrument.ts'
@@ -418,17 +492,26 @@ import { buildServer } from './server.ts'
 
 const NAME = 'notes'
 const SOURCES = [coreDbSource]
-const COMMANDS = ['serve', 'migrate', 'migrate status', 'config check']
+const COMMANDS = ['serve', 'migrate', 'migrate status', 'config check', 'config check --compose <서비스>', 'grant-app-login <로그인>']
 
-async function run(command: string): Promise<number> {
-  if (!COMMANDS.includes(command)) {
+function report(result: CheckResult): number {
+  const { text, exitCode } = formatConfigCheck(result, schema)
+  ;(exitCode === 0 ? process.stdout : process.stderr).write(text)
+  return exitCode
+}
+
+async function run(args: string[]): Promise<number> {
+  const command = args.join(' ') || 'serve'
+  if (command === 'config check') return report(checkAppConfig(process.env))
+  if (args.length === 4 && command.startsWith('config check --compose ')) {
+    // 배포 전 검사. 합친 설정에는 시크릿이 있어 표준 입력으로만 받는다.
+    const { env, unread } = composeEnvironment(await text(process.stdin), args[3]!)
+    return report(checkAppConfig(env, unread))
+  }
+  const login = args.length === 2 && args[0] === 'grant-app-login' ? args[1] : undefined
+  if (login === undefined && !['serve', 'migrate', 'migrate status'].includes(command)) {
     console.error(`사용법: ${NAME} [${COMMANDS.join(' | ')}]`)
     return 2
-  }
-  if (command === 'config check') {
-    const { text, exitCode } = formatConfigCheck(checkConfig({ core: coreFragments, service: serviceConfig }), schema)
-    ;(exitCode === 0 ? process.stdout : process.stderr).write(text)
-    return exitCode
   }
   const config = readConfig(process.env, (message) => console.warn(`경고: ${message}`))
   // serve는 끊긴 연결을 앱 로거로 남기려고 풀을 따로 만든다.
@@ -438,6 +521,14 @@ async function run(command: string): Promise<number> {
   try {
     if (command === 'migrate') {
       await runMigrations({ pool: handle.pool, sources: SOURCES, service, log: console.log })
+      return 0
+    }
+    if (login !== undefined) {
+      // 주소에 비밀번호가 없을 때만 PGPASSWORD로 로그인을 만들고 맞춘다. 로그인마다 비밀번호가 따로인 설치는 건드리지 않는다.
+      const password = new URL(config.DATABASE_URL).password === '' ? process.env.PGPASSWORD : undefined
+      const grants = [{ tables: ['public.kysely_migration'], privileges: ['SELECT' as const] }]
+      await grantAppLogin({ pool: handle.pool, login, password, grants })
+      console.log(`DB 로그인 ${login}에 권한을 주었습니다.`)
       return 0
     }
     const status = await getMigrationStatus({ pool: handle.pool, sources: SOURCES, service })
@@ -452,7 +543,11 @@ async function run(command: string): Promise<number> {
 
 async function serve(config: AppConfig): Promise<number> {
   const logger = createLogger({ level: config.LOG_LEVEL, format: config.LOG_FORMAT, name: NAME })
-  const handle = createDb(config, { onError: (err) => logger.warn(`database connection lost: ${err.message}`) })
+  const handle = createDb(config, {
+    onError: (err) => logger.warn(`database connection lost: ${err.message}`),
+    connectionTimeoutMs: 15_000,
+  })
+  const probe = createProbeDb(config)
   try {
     const service = serviceMigrator(handle.db)
     // 시작(마이그레이션 포함) 중에 온 종료 신호도 받아 둔다.
@@ -465,7 +560,7 @@ async function serve(config: AppConfig): Promise<number> {
     // 어느 DB 모드인지 시작 로그에 남긴다(ADR-0005 「RLS와 DB 역할」).
     const mode = await getDbMode(handle.pool)
     logger.info({ dbMode: mode }, `DB 모드: ${mode}`)
-    const app = await buildServer({ config, pool: handle.pool, logger })
+    const app = await buildServer({ config, probe: probe.pool, service, logger })
     try {
       await app.listen({ host: config.HOST, port: config.PORT })
       logger.info({ signal: await stopped }, '종료 신호를 받아 서버를 닫습니다')
@@ -474,7 +569,7 @@ async function serve(config: AppConfig): Promise<number> {
     }
     return 0
   } finally {
-    await handle.close()
+    await Promise.all([handle.close(), probe.close()])
   }
 }
 
@@ -493,7 +588,7 @@ function waitForSignal(): Promise<NodeJS.Signals> {
 
 let code: number
 try {
-  code = await run(process.argv.slice(2).join(' ') || 'serve')
+  code = await run(process.argv.slice(2))
 } catch (e) {
   // 이 세 오류는 시크릿 원문 없이 고칠 방법을 담는다.
   const known = e instanceof ConfigError || e instanceof MigrationError || e instanceof MigrationPendingError
@@ -504,19 +599,41 @@ await telemetry.shutdown()
 process.exitCode = code
 ```
 
-종료 코드는 성공 `0`, 설정·마이그레이션 오류 `1`, 알 수 없는 명령 `2`입니다. 종료 순서는 HTTP 서버 → DB 풀 → 텔레메트리입니다. `createDb().close()`는 모든 연결의 소켓이 닫힐 때까지 최대 2초 기다립니다. 컨테이너의 종료 유예 시간(Compose `stop_grace_period` 등)은 이보다 넉넉하게 두세요(ADR-0008 「패키지 구성」).
+종료 코드는 성공 `0`, 설정·마이그레이션 오류 `1`, 알 수 없는 명령 `2`입니다. `grant-app-login`의 `grants`에는 `withTenant` 밖에서 쓰는 테이블(마이그레이션 기록, 로그인, 세션)만 적습니다. 종료 순서는 HTTP 서버 → DB 풀 → 텔레메트리입니다. `createDb().close()`는 모든 연결의 소켓이 닫힐 때까지 최대 2초 기다립니다. 컨테이너의 종료 유예 시간(Compose `stop_grace_period` 등)은 이보다 넉넉하게 두세요(ADR-0008 「패키지 구성」).
 
 `createDb()`는 DB 연결이 서버 쪽에서 끊겨도(DB 재시작, 네트워크 끊김) 프로세스를 죽이지 않습니다. 쉬고 있던 연결과 트랜잭션·`pool.connect()`로 빌려 간 연결 모두 해당하며, 실행 중이던 쿼리만 실패합니다. 끊긴 연결은 버리고 다음 쿼리에서 새로 연결합니다. 오류는 연결마다 많아야 한 번 `onError`로 넘기고(`pool.query()` 실행 중에 끊기면 호출자에게만 갑니다), 넘기지 않으면 `console.error`에 한 줄을 씁니다(ADR-0008 「패키지 구성」). 이 동작과 `onError`는 `@sillplate/db` 0.1.1부터입니다. 0.1.0에는 둘째 인자가 없고, 연결이 끊기면 프로세스가 죽을 수 있습니다.
 
 DB가 응답하지 않을 때 요청이 끝없이 기다리지 않게 하려면 `serve`의 풀에 시간 제한을 주세요. 기본은 제한이 없습니다.
 
 ```ts
-const handle = createDb(config, { onError, connectionTimeoutMs: 5_000, queryTimeoutMs: 30_000 })
+const handle = createDb(config, { onError, connectionTimeoutMs: 15_000, queryTimeoutMs: 30_000 })
 ```
 
+- `connectionTimeoutMs`를 짧게 잡으면 바쁜 컴퓨터에서 기다리면 될 요청이 실패합니다. 한 서비스가 5초에서 그런 일을 겪고 15초로 늘렸습니다. 화면이나 프록시의 요청 제한보다는 짧아야 합니다. 더 길면 답이 가기 전에 상대가 끊습니다. 제한에 걸린 요청은 위의 `mapError`로 503이 됩니다.
 - `queryTimeoutMs`를 넘긴 질의는 서버가 취소합니다(오류 코드 `57014`). 서버가 답하지 않으면 1초 뒤 연결을 버립니다.
 - `queryTimeoutMs`를 준 풀은 `runMigrations`가 거부합니다. `MIGRATE_ON_START`를 지원하면 마이그레이션용 `createDb(config)`를 따로 만들어 쓰고 닫으세요.
 - 이 제한은 접속할 때 `statement_timeout`으로 보냅니다. PgBouncer를 거치면 `ignore_startup_parameters`나 풀러의 설정을 확인하세요.
+
+로그의 오류에서는 행의 값이 빠집니다. PostgreSQL의 `detail`이나 질의의 매개변수에 고객의 데이터가 들어 있기 때문입니다(ADR-0003 「운영 로그 공통 규칙」). `createLogger`가 `err`, `error`, `cause` 자리의 오류에 이 규칙을 씁니다. 로거를 거치지 않는 출력에는 `@sillplate/telemetry/error`의 `safeError`를 쓰세요.
+
+### 서버를 하나만 돌려야 하면
+
+작업 상태를 프로세스 안에 두거나 파일을 쓰는 서비스는 서버 둘이 함께 돌면 안 됩니다. `@sillplate/db/lock`의 잠금을 쓰세요. 둘 다 프로세스가 죽으면 풀립니다.
+
+```ts
+import { acquireServerLock, lockDirectory } from '@sillplate/db/lock'
+
+// 폴더 하나를 한 프로세스만 쓴다(ADR-0010 「조직 폴더는 한 프로세스만 쓴다」).
+const unlock = await lockDirectory(dataDir, { waitMs: 5_000 })
+
+// DB 하나에 서버 하나. 풀의 연결 하나를 늘 쥔다.
+const lock = await acquireServerLock(handle.pool, { key: 'notes:serve', onTaken: () => process.kill(process.pid, 'SIGTERM') })
+if (lock.held) startNextJob()
+await lock.release() // 풀을 닫기 전에
+```
+
+- 못 잡으면 `DirectoryLockedError`, `ServerLockedError`를 던집니다. 잠금을 받지 않는 파일 시스템이면 `LockUnsupportedError`이고, 그래도 뜰지는 서비스가 정합니다.
+- `key`와 잠금 파일의 이름(`file`, 기본 `.lock`)은 배포한 뒤 바꾸지 마세요. 옛 버전과 새 버전이 서로를 모르게 됩니다.
 
 ## 빌드하고 실행하기
 
@@ -637,9 +754,10 @@ beforeAll(async () => {
     LOG_LEVEL: 'warn',
   })
   handle = createDb(config)
-  await runMigrations({ pool: handle.pool, sources: [coreDbSource], service: serviceMigrator(handle.db) })
+  const service = serviceMigrator(handle.db)
+  await runMigrations({ pool: handle.pool, sources: [coreDbSource], service })
   const logger = createLogger({ level: config.LOG_LEVEL, format: 'json', name: 'notes' })
-  app = await buildServer({ config, pool: handle.pool, logger })
+  app = await buildServer({ config, probe: handle.pool, service, logger })
   await app.ready()
 }, 180_000)
 
@@ -694,6 +812,43 @@ it('reads tenant rows only through withTenant', async () => {
 ```
 
 라우트까지 시험하려면 서버를 이 `app.pool`로 만드세요. `withTenant`를 빠뜨린 라우트는 500이 됩니다.
+
+### 격리가 빠진 곳 찾기
+
+새 테이블에 RLS를, 새 라우트에 조직 확인을 빠뜨린 것은 기능 시험으로 드러나지 않습니다. 모두 훑는 시험을 하나씩 두세요. 문제가 없으면 빈 배열입니다.
+
+```ts
+import { findUnprotectedTables } from '@sillplate/testing'
+
+it('every table has a tenant policy or is listed', async () => {
+  const withoutOrg = ['kysely_migration', 'kysely_migration_lock']
+  expect(await findUnprotectedTables(handle.pool, { withoutOrg })).toEqual([])
+})
+```
+
+- `org_id`가 없는 테이블은 `withoutOrg`에, `org_id`가 있지만 조직을 정하기 전에 읽어야 해서 RLS를 걸지 않은 테이블은 `exempt`에 적습니다.
+
+조직 라우트(`/api/v1/orgs/:orgSlug/…`)가 생기면 더하세요. 라우트마다 로그인 없이 401인지, 볼 수 없는 조직이면 404 `not_found`인지 봅니다.
+
+```ts
+import { findUnguardedOrgRoutes, recordRoutes } from '@sillplate/testing'
+
+const routes = recordRoutes(app) // Fastify: 라우트를 등록하기 전에. Hono는 다 붙인 뒤 routesOf(app)
+expect(
+  await findUnguardedOrgRoutes({
+    routes,
+    request: async ({ method, path, signedIn }) => {
+      const res = await app.inject({ method: method as 'GET', url: path, headers: signedIn ? session : {} })
+      return { status: res.statusCode, body: res.json() }
+    },
+  }),
+).toEqual([])
+```
+
+- 확인을 빠뜨린 쓰기 라우트는 실제로 실행됩니다. 버리는 DB에서 돌리세요.
+- 경로의 나머지 매개변수는 UUID로 채웁니다. 다른 값이 필요하면 `fill: { noteId: '…' }`, 로그인 없이 여는 라우트는 `public: ['GET /api/v1/orgs/:orgSlug/files']`로 적습니다.
+
+시험마다 마이그레이션을 돌려 느리면 마이그레이션한 DB 하나를 본으로 두고 `createTestDatabase(server.url, { template: '<본의 이름>' })`으로 본뜨세요. 본에 붙은 연결을 먼저 닫아야 합니다.
 
 테스트를 돌리세요. 출력에서 실행된 파일과 테스트 개수를 확인하세요. 0개 실행은 통과가 아닙니다.
 
@@ -756,7 +911,8 @@ sillplate 저장소의 `templates/service/`를 서비스 저장소에 복사합�
 
 | 템플릿 | 복사할 때 | 고칠 것 |
 | --- | --- | --- |
-| `service/compose/compose.yaml` → `deploy/compose/` | 셀프호스트 사용자에게 Compose를 줄 때 | 가장 오래 걸리는 요청이 30초를 넘으면 `stop_grace_period`를 늘립니다. 이미지는 `SERVICE_IMAGE`, 호스트 포트는 `SERVICE_HOST_PORT`로 받습니다 |
+| `service/compose/compose.yaml` → `deploy/compose/` | 셀프호스트 사용자에게 Compose를 줄 때 | DB 로그인 `service_app`과 네트워크 이름 `service-db`를 서비스 이름으로 바꿉니다. 가장 오래 걸리는 요청이 30초를 넘으면 `stop_grace_period`를 늘립니다. 이미지는 `SERVICE_IMAGE`, 호스트 포트는 `SERVICE_HOST_PORT`로 받습니다 |
+| `service/compose/preflight.sh` → `deploy/compose/` | 위 파일과 함께 | 없음 |
 | `service/compose/compose.external-db.yaml` → `deploy/compose/` | 이미 있는 PostgreSQL에 붙을 때. 위 파일 대신 씁니다 | `.env`의 `DATABASE_URL` |
 | `service/helm/` → `deploy/helm/` | Kubernetes로 배포할 때 | `values.yaml`의 `image.repository`, `env`, `secrets.existingSecret`. `Chart.yaml`의 이름과 `appVersion` |
 | `service/ci/ci.yml` → `.github/workflows/ci.yml` | 저장소를 만들 때 | `image` 잡의 `file`(Dockerfile 위치). 템플릿은 `pnpm lint`·`pnpm fmt:check`·`pnpm typecheck`·`pnpm test` 스크립트와 `mise.toml`을 가정합니다 |
@@ -769,7 +925,7 @@ node = "24"
 "npm:pnpm" = "10.33.0"
 ```
 
-Compose 템플릿은 같은 폴더의 `.env`를 앱에 넣습니다. `.env.example`을 복사해 `PUBLIC_URL`과 `SECRET_ENCRYPTION_KEYS`를 채우세요. `DATABASE_URL`은 템플릿이 `postgres` 서비스 주소로 덮어씁니다. 이미 있는 PostgreSQL을 쓰려면 `compose.external-db.yaml`을 쓰세요. 그 파일은 `.env`의 `DATABASE_URL`을 그대로 씁니다.
+Compose 템플릿은 같은 폴더의 `.env`를 앱에 넣습니다. `.env.example`을 복사해 `PUBLIC_URL`과 `SECRET_ENCRYPTION_KEYS`를 채우세요. `DATABASE_URL`은 템플릿이 덮어씁니다. 이미 있는 PostgreSQL을 쓰려면 `compose.external-db.yaml`을 쓰세요. 그 파일은 `.env`의 `DATABASE_URL`을 그대로 씁니다.
 
 ```bash
 cp .env.example deploy/compose/.env
@@ -780,14 +936,22 @@ cd deploy/compose
 SERVICE_IMAGE=notes:local POSTGRES_PASSWORD=<비밀번호> docker compose up -d --wait
 ```
 
-`migrate`가 한 번 돌고 끝난 뒤 `app`이 뜹니다. `curl http://localhost:3000/ready`로 확인하세요. 끝나면 같은 디렉터리에서 볼륨까지 지우세요.
+`migrate`와 `grant`가 한 번씩 돌고 끝난 뒤 `app`이 권한이 적은 DB 로그인으로 뜹니다. `curl http://localhost:3000/ready`로 확인하세요. 끝나면 같은 디렉터리에서 볼륨까지 지우세요.
 
 ```bash
 SERVICE_IMAGE=notes:local POSTGRES_PASSWORD=<비밀번호> docker compose down -v
 ```
 
-> [!WARNING]
-> Compose 템플릿의 기본 DB 로그인을 운영에 그대로 쓰면 앱이 RLS를 우회합니다. 운영 전에 [templates/README.md](../../templates/README.md) 「앱 전용 DB 로그인」을 따라 로그인을 나누세요.
+### 올리기 전에 검사하기
+
+`docker compose up`은 옛 서버를 먼저 내립니다. 새 버전이 설정 때문에 뜨지 못하면 이미 멈춘 뒤입니다. 옛 서버를 켜 둔 채 먼저 검사하세요. `.env`와 override 파일까지 합친 설정을 새 이미지로 봅니다.
+
+```bash
+export SERVICE_IMAGE=notes:local POSTGRES_PASSWORD=<비밀번호>
+sh preflight.sh && docker compose up -d --wait
+```
+
+`up`에 `-f`나 `-p`를 주면 `preflight.sh`에도 같은 것을 주세요. 자세한 것은 [templates/README.md](../../templates/README.md) 「올리기 전에 검사하기」에 있습니다.
 
 ## 백업과 복원
 
@@ -806,7 +970,7 @@ CREATE ROLE notes_app LOGIN PASSWORD '<비밀번호>';
 pg_restore --exit-on-error -d notes notes.dump
 ```
 
-앱 전용 로그인을 썼으면 복원한 뒤 `SELECT core.grant_app_login('notes_app')`을 다시 부르세요. 테이블 권한은 덤프에 있지만 역할끼리의 관계는 없습니다.
+앱 전용 로그인을 썼으면 복원한 뒤 `SELECT core.grant_app_login('notes_app')`을 다시 부르세요. Compose 템플릿에서는 `grant`가 합니다. 테이블 권한은 덤프에 있지만 역할끼리의 관계는 없습니다.
 
 > [!WARNING]
 > `single` 모드에서는 DB 로그인도 RLS를 따르므로 `pg_dump`가 `query would be affected by row-level security policy`로 실패합니다. 아래처럼 시스템 우회를 켜고 뜨세요. `--enable-row-security`만 주면 **행이 빠진 덤프가 오류 없이 만들어집니다.** 뜬 뒤 행 수를 확인하세요.
@@ -823,11 +987,11 @@ pg_restore --exit-on-error -d notes notes.dump
 
 | ADR | 서비스가 할 일 | core 제공 |
 | --- | --- | --- |
-| [ADR-0002 테넌트·권한](../adr/0002-tenant-and-permission-model.md) | 테넌트는 조직이고 앱 DB 안에서는 `org_id`로 식별합니다. 테넌트 테이블은 `org_id uuid NOT NULL`을 갖고 인덱스·고유 제약을 `org_id`로 시작합니다. 테넌트 데이터는 `withTenant`로만 접근합니다. 서비스 권한은 `resource:action` 이름으로 서비스가 정의합니다 | `withTenant`, `withSystem`, `core.enable_tenant_rls()`, `core.grant_tenant_access()`, `core.grant_app_login()`, `DEFAULT_ORG_ID`, `DEFAULT_ORG_SLUG` |
-| [ADR-0003 이벤트·감사 로그](../adr/0003-events-and-audit-log.md) | 이벤트 이름은 `<resource>.<과거형 동사>`입니다. 감사 로그는 상태 변경과 같은 트랜잭션에서 남깁니다. 로그에 비밀번호·토큰·고객 데이터 본문을 남기지 않습니다 | `createLogger`의 인증 헤더·쿠키·`password`·`secret` 마스킹 |
-| [ADR-0004 설정](../adr/0004-configuration.md) | 서비스 변수는 `<서비스>_` 접두어를 씁니다. 앱 코드는 `process.env`를 읽지 않습니다. 시크릿은 `secret: true`로 선언합니다. `.env.example`을 스키마에서 생성합니다. 프론트엔드는 빌드 시점 값 대신 `GET /api/config`를 씁니다 | `loadConfig`, `checkConfig`, `formatConfigCheck`, `_FILE`, `aliases`, `extendFragment`, 생성 함수, `createSecretBox` |
+| [ADR-0002 테넌트·권한](../adr/0002-tenant-and-permission-model.md) | 테넌트는 조직이고 앱 DB 안에서는 `org_id`로 식별합니다. 테넌트 테이블은 `org_id uuid NOT NULL`을 갖고 인덱스·고유 제약을 `org_id`로 시작합니다. 테넌트 데이터는 `withTenant`로만 접근합니다. 서비스 권한은 `resource:action` 이름으로 서비스가 정의합니다 | `withTenant`, `withSystem`, `core.enable_tenant_rls()`, `core.grant_tenant_access()`, `core.grant_app_login()`, `withTenantClient`, `withAllOrgs`, `grantAppLogin`, `findUnprotectedTables`, `findUnguardedOrgRoutes`, `DEFAULT_ORG_ID`, `DEFAULT_ORG_SLUG` |
+| [ADR-0003 이벤트·감사 로그](../adr/0003-events-and-audit-log.md) | 이벤트 이름은 `<resource>.<과거형 동사>`입니다. 감사 로그는 상태 변경과 같은 트랜잭션에서 남깁니다. 로그에 비밀번호·토큰·고객 데이터 본문을 남기지 않습니다 | `createLogger`의 인증 헤더·쿠키·`password`·`secret` 마스킹, 오류에 섞인 값 빼기, `safeError` |
+| [ADR-0004 설정](../adr/0004-configuration.md) | 서비스 변수는 `<서비스>_` 접두어를 씁니다. 앱 코드는 `process.env`를 읽지 않습니다. 시크릿은 `secret: true`로 선언합니다. `.env.example`을 스키마에서 생성합니다. 프론트엔드는 빌드 시점 값 대신 `GET /api/config`를 씁니다 | `loadConfig`, `checkConfig`, `formatConfigCheck`, `_FILE`, `renamed`, `extendFragment`, `composeEnvironment`, 생성 함수, `createSecretBox` |
 | [ADR-0005 마이그레이션](../adr/0005-db-migrations.md) | core 마이그레이션 뒤에 서비스 마이그레이션을 돌립니다. 서비스 도구는 `public`만 관리하고 `core`를 고치지 않습니다. 앞으로만 진행하고, 릴리스 N의 스키마는 N-1 코드와 호환되게 두 단계로 바꿉니다 | `runMigrations`(서비스 훅), `getMigrationStatus`, `assertMigrationsApplied` |
-| [ADR-0006 API·오류](../adr/0006-api-and-errors.md) | 공개 API는 `/api/v1/...`, `camelCase` 필드, RFC 9457 오류와 고정 `code`를 씁니다. 다른 조직의 리소스는 404로 답합니다. 예약 경로와 겹치는 라우트를 만들지 않습니다 | `registerCore`, `HttpProblem`, `problems`, 요청 ID 처리 |
+| [ADR-0006 API·오류](../adr/0006-api-and-errors.md) | 공개 API는 `/api/v1/...`, `camelCase` 필드, RFC 9457 오류와 고정 `code`를 씁니다. 다른 조직의 리소스는 404로 답합니다. 예약 경로와 겹치는 라우트를 만들지 않습니다 | `registerCore`, `HttpProblem`, `problems`, `mapError`, `databaseFailure`, `clientAddress`, 요청 ID 처리 |
 | [ADR-0007 인증](../adr/0007-authentication-methods.md) | 서비스가 환경 변수 관리자 토큰 같은 자체 로그인을 만들지 않습니다. 인증은 core `auth`를 씁니다 | 없음(아래 「아직 core가 제공하지 않는 것」) |
 
 `config check`·`migrate`·`migrate status`를 CLI로 내는 것은 ADR-0004 「검증」과 ADR-0005 「실행 방식」의 요구이고, 위 CLI는 그 명령을 냅니다. DB 모드는 `serve` 시작 로그와 `migrate status`에 나옵니다. ADR-0005 「RLS와 DB 역할」은 `config check`에도 모드를 표시하라고 합니다. 위 CLI의 `config check`는 DB에 접속하지 않으므로, 모드까지 보이려면 기준 앱 `examples/reference-app/src/cli.ts`의 `probeDbMode`처럼 짧은 연결로 `getDbMode`를 부르세요.

@@ -4,7 +4,7 @@ PostgreSQL migrations, tenant row-level security, and Kysely helpers for sillpla
 
 ## Overview
 
-`runMigrations` applies SQL migrations recorded in the `core` schema and blocks concurrent runs with an advisory lock. `withTenant` and `withSystem` run queries under row-level security (RLS) so that one organization cannot read another's rows. `dbReadiness` reports whether the database is reachable and migrated. The package ships its SQL migrations in `migrations/`.
+`runMigrations` applies SQL migrations recorded in the `core` schema and blocks concurrent runs with an advisory lock. `withTenant` and `withSystem` run queries under row-level security (RLS) so that one organization cannot read another's rows. `dbReadiness` reports whether the database is reachable and migrated. `withTenantClient` and `withSystemClient` do the same for tools other than Kysely. The package ships its SQL migrations in `migrations/`.
 
 This package is part of [sillplate](https://github.com/jang2162/sillplate/blob/main/README.md), shared TypeScript libraries for SaaS services built on Node.js and PostgreSQL.
 
@@ -26,7 +26,11 @@ The server can close pooled connections, such as during a database restart or af
 const handle = createDb(config, { onError: (err) => logger.warn(`database connection lost: ${err.message}`) })
 ```
 
-`createDb` sets no time limits by default. Pass `connectionTimeoutMs` and `queryTimeoutMs` so that requests do not wait forever when the database hangs. Do not run migrations on a pool with `queryTimeoutMs`. `runMigrations` rejects it.
+`createDb` sets no time limits by default. Pass `connectionTimeoutMs` and `queryTimeoutMs` so that requests do not wait forever when the database hangs. Do not run migrations on a pool with `queryTimeoutMs`. `runMigrations` rejects it. `databaseFailure` tells whether an error means that the database could not be reached, so that the app can answer 503.
+
+Use the pool from `createProbeDb` for `/ready`. It answers even when the request pool is full. `grantAppLogin` creates the database login that the server uses and grants it only the listed tables.
+
+`@sillplate/db/lock` has two locks for apps that must run as one process: `lockDirectory` for a folder and `acquireServerLock` for a database.
 
 An app starts and stays ready when a newer version has already migrated the database, so you can roll back to the previous release. Only `runMigrations` refuses to run in that case.
 

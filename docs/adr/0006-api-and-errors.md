@@ -1,7 +1,7 @@
 # ADR-0006 API·오류 규칙
 
-- 상태: **결정됨** (2026-12-07, 「결정 기록」의 항목 모두 제안대로 확정. 2026-12-08 「상태 코드와 공통 `code`」에 `bad_request` 추가. 2026-12-11 「경로」의 조직 경로 예약 범위 개정. 2026-12-25 예약 경로의 예외, 「세부 코드와 사람에게 보일 문구」, 나눠 주지 않는 목록 추가)
-- 날짜: 2026-12-07 (개정 2026-12-08, 2026-12-11, 2026-12-25)
+- 상태: **결정됨** (2026-12-07, 「결정 기록」의 항목 모두 제안대로 확정. 2026-12-08 「상태 코드와 공통 `code`」에 `bad_request` 추가. 2026-12-11 「경로」의 조직 경로 예약 범위 개정. 2026-12-25 예약 경로의 예외, 「세부 코드와 사람에게 보일 문구」, 나눠 주지 않는 목록 추가. 2026-12-26 항목마다의 `userMessage`, 응답 헤더, DB에 닿지 못한 오류, 클라이언트 IP 추가)
+- 날짜: 2026-12-07 (개정 2026-12-08, 2026-12-11, 2026-12-25, 2026-12-26)
 - 관련: ADR-0001(Zod → OpenAPI), ADR-0002(조직 식별, 권한, API 토큰), ADR-0003(웹훅 형식), ADR-0004(`/api/config`), saas-guidelines 「`saas` headless 라이브러리」(서버 API)
 
 ## 1. 맥락
@@ -132,13 +132,21 @@
 | `params` | `reason`의 문구에 끼워 넣을 값(객체, 필드는 `camelCase`) | 화면 |
 | `userMessage` | 사람에게 그대로 보여 줄 현지어 문구 | 자기 문구표가 없는 클라이언트(CLI, MCP). 화면은 쓰지 않는다 |
 
-- `title`과 `detail`은 여전히 개발자가 읽는 영어다. `errors[].message`도 영어다. 현지어는 `userMessage`에만 싣는다. 이름을 `message`로 하지 않은 것은 `errors[].message`와 언어가 달라 헷갈리기 때문이다.
+- `title`과 `detail`은 여전히 개발자가 읽는 영어다. `errors[].message`도 영어다. 현지어는 본문의 `userMessage`와 `errors[].userMessage`에만 싣는다. 이름을 `message`로 하지 않은 것은 `errors[].message`와 언어가 달라 헷갈리기 때문이다.
 - 분기는 `code`와 `reason`으로만 한다. `userMessage`의 글자는 언제든 바뀔 수 있다. `reason`은 `code`처럼 한번 정하면 바꾸지 않고 문서에 목록을 공개한다.
 - **다른 조직의 리소스와 없는 리소스는 `reason`, `params`, `userMessage`까지 같아야 한다.** 여기서 갈라지면 404로 숨긴 존재 여부가 드러난다. `params`와 `userMessage`에는 요청한 사람이 이미 보낸 값이나 볼 수 있는 값만 넣는다.
+- 항목마다 사람에게 보일 문구는 `errors[].userMessage`에 싣는다. 본문의 `userMessage`와 규칙이 같다. Zod 오류를 옮길 때는 채우지 않는다. Zod의 문구가 현지어인지 core가 모른다.
 - 500에는 `reason`과 `params`를 넣지 않는다.
 - **새로 만드는 오류는 공통 `code` + `reason`을 쓴다.** core를 들이기 전부터 공개한 더 좁은 `code`(예: 409 `slug_taken`)는 클라이언트가 이미 그것으로 갈라지므로 그대로 둘 수 있다. 상태와 뜻은 「상태 코드와 공통 `code`」의 표를 따른다.
 
-### 5.3 권한 거부와 결제 거부를 나눈다
+### 5.3 DB에 닿지 못한 오류
+
+풀에서 연결을 제때 얻지 못했거나 DB가 재시작하는 중이면 500이 아니라 **503 `unavailable`**이다. 서버가 고장 난 것이 아니라 잠시 뒤 다시 하면 될 일이다. `Retry-After`를 함께 싣는다. `HttpProblem`의 `headers`에 적은 것은 응답 헤더로만 나가고 본문에는 들지 않는다.
+
+- `@sillplate/db`의 `databaseFailure`가 오류를 둘로 가르고, 어댑터의 `mapError`가 503으로 옮긴다. core가 스스로 옮기지는 않는다. 어떤 저장소를 쓰는지는 서비스가 안다.
+- **`interrupted`(보낸 뒤 끊김)는 반영됐는지 모른다.** 쓰기를 그냥 다시 보내면 두 번 들어갈 수 있다. 둘을 다르게 답해야 하는 자리는 `reason`으로 가르고, 클라이언트는 멱등 키로 다시 보낸다(「멱등 키」).
+
+### 5.4 권한 거부와 결제 거부를 나눈다
 
 - **403**은 "이 사람은 할 수 없음"(역할 문제) → 화면은 "관리자에게 문의하세요".
 - **402**는 "이 조직의 플랜·결제 상태로는 할 수 없음" → 화면은 업그레이드·결제 안내(`saas`의 `LimitReachedDialog` 등).
@@ -177,6 +185,7 @@
 | CORS | 기본으로 허용하지 않음(같은 출처). 토큰 API는 서버 간 호출 용도 |
 | 요청 ID | `X-Request-Id`를 받으면 그대로, 없으면 생성해서 응답 헤더와 오류 본문에 넣음. W3C `traceparent` 전파. 형식 검증은 ADR-0008 「요청 ID 규칙」 |
 | 요청 한도 | 사용자·토큰·IP 단위. `RateLimit-Limit`·`RateLimit-Remaining`·`RateLimit-Reset` 헤더, 초과 시 429 + `Retry-After`. 셀프호스트는 설정으로 조정(ADR-0004) |
+| 클라이언트 IP | `TRUST_PROXY`에 적힌 프록시를 거친 요청만 `X-Forwarded-For`를 읽는다. Fastify는 `trustProxy`, Hono와 소켓은 `clientAddress`로 구한다. 둘은 같은 라이브러리로 판정한다. `X-Real-IP`나 헤더의 첫 값을 직접 읽지 않는다. 누구나 꾸밀 수 있다 |
 | 시간대 | 서버는 항상 UTC. 화면 표시는 클라이언트가 변환 |
 
 ## 9. 문서
@@ -199,7 +208,7 @@
 |---|---|---|
 | 1 | 적용 범위 | core API와 서비스 외부 공개 API는 필수, 화면 전용 내부 API(tRPC 등)는 자유(오류 `code`만 맞춤) |
 | 2 | 경로·버전 | `/api/v1/...`, 조직 리소스는 `/api/v1/orgs/{orgSlug}/...`, core 예약 경로 목록. `{orgSlug}` 아래는 core 리소스 이름(`RESERVED_ORG_RESOURCES`)만 예약하고 나머지는 서비스 것. v1 안에서는 추가만, 깨지는 변경은 v2 + 12개월 병행. 2026-12-11 개정: `/api/v1/orgs` 아래 전체를 core 예약으로 두던 것에서 core 리소스 이름만 예약하는 것으로 바꿨다. 2026-12-25 개정: 예외 없이 거부하던 것에서 core를 들이기 전부터 쓰던 라우트를 `allowReserved`로 뺄 수 있는 것으로 바꿨다 |
-| 3 | 오류 형식 | RFC 9457 Problem Details + 고정 `code`, 화면 문구는 `code`로. 2026-12-25 추가: 세부 코드 `reason`·`params`, 문구표가 없는 클라이언트용 현지어 `userMessage` |
+| 3 | 오류 형식 | RFC 9457 Problem Details + 고정 `code`, 화면 문구는 `code`로. 2026-12-25 추가: 세부 코드 `reason`·`params`, 문구표가 없는 클라이언트용 현지어 `userMessage`. 2026-12-26 추가: `errors[].userMessage`, DB에 닿지 못한 오류는 503 |
 | 4 | 결제·한도 거부 | 402 + `code`(`entitlement_required`, `limit_exceeded`, `billing_read_only`)로 권한 거부 403과 구분 |
 | 5 | 페이지네이션 | 커서 방식, `{ data, nextCursor }`, 기본 50·최대 200, 전체 개수 기본 미제공. 2026-12-25 추가: 나눠 주지 않는 목록도 `nextCursor: null`로 같은 모양 |
 | 6 | 안전한 변경 | 중복 실행이 곤란한 POST는 `Idempotency-Key`, 공동 수정 설정은 `ETag`/`If-Match` |

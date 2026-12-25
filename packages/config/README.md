@@ -20,13 +20,13 @@ pnpm add @sillplate/config
 
 The reference app builds its configuration in [`examples/reference-app/src/config.ts`](https://github.com/jang2162/sillplate/blob/main/examples/reference-app/src/config.ts). The core variables are listed in [Core configuration (Korean)](https://github.com/jang2162/sillplate/blob/main/docs/guides/configuration.md).
 
-Use `extendFragment` when a deployed service moves to the core variables. It adds old names as aliases and defaults that apply only when `DEPLOYMENT_MODE` is not `cloud`.
+When a variable gets a new name, list the old one in `renamed`. The app then refuses to start and names the new variable, unless both have the same value.
 
 ```ts
-const base = extendFragment(coreBase, {
-  PUBLIC_URL: { aliases: ['NOTES_PUBLIC_URL'], selfhostDefault: 'http://localhost:3000' },
-})
+checkConfig({ core: [coreBase], service, renamed: { NOTES_PUBLIC_URL: 'PUBLIC_URL' } })
 ```
+
+`composeEnvironment` reads the output of `docker compose config --format json`, so that you can check the merged configuration before a deploy. `extendFragment` adds defaults that apply only when `DEPLOYMENT_MODE` is not `cloud`, and old names as aliases if you cannot reject them yet.
 
 ## Documentation
 

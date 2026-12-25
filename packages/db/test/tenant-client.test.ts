@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
 import { startPostgres } from '@sillplate/testing'
 import { sql } from 'kysely'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
@@ -118,6 +119,21 @@ describe.each([
       await sql`ALTER TABLE public.doc ADD COLUMN note text`.execute(trx)
     })
     await expect(withAllOrgs(h.db, async () => 1)).rejects.toThrow('열린 트랜잭션')
+  })
+
+  it('the plain SQL in ADR-0005 does the same', async () => {
+    const adr = await readFile(new URL('../../../docs/adr/0005-db-migrations.md', import.meta.url), 'utf8')
+    const block = /```sql\n(DO [\s\S]*?)```/.exec(adr)![1]!.replace('public.note', 'public.doc')
+    const h = await withDocs(await create(server.url, 1))
+    const client = await h.pool.connect()
+    await client.query('BEGIN')
+    const before = (await client.query(state)).rows
+    await client.query(block)
+    expect((await client.query(state)).rows).toEqual(before)
+    await client.query('COMMIT')
+    client.release()
+    const bodies = await withSystemClient(h.pool, async (c) => (await c.query('SELECT body FROM doc')).rows, h.mode)
+    expect(bodies).toEqual([{ body: 'x' }, { body: 'x' }])
   })
 })
 

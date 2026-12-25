@@ -37,7 +37,8 @@ SERVICE_IMAGE=ghcr.io/<조직>/<서비스>:<태그> POSTGRES_PASSWORD=<비밀번
 `docker compose up`은 새 컨테이너를 만들면서 옛 서버를 먼저 내립니다. 새 버전이 설정 때문에 뜨지 못하면 그때는 이미 서버가 멈춘 뒤입니다. 그래서 옛 서버를 켜 둔 채 먼저 검사합니다.
 
 ```bash
-SERVICE_IMAGE=<새 이미지> sh preflight.sh && SERVICE_IMAGE=<새 이미지> docker compose up -d --wait
+export SERVICE_IMAGE=<새 이미지> POSTGRES_PASSWORD=<비밀번호>    # .env에 적어 두었으면 필요 없다
+sh preflight.sh && docker compose up -d --wait
 ```
 
 - `.env`, `env_file`, override 파일을 모두 합친 설정을 새 이미지의 `config check --compose app`으로 봅니다. 파일 하나만 보면 override에 남은 옛 변수 이름을 놓칩니다.
