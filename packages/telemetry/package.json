@@ -19,6 +19,7 @@
     "directory": "packages/telemetry"
   },
   "files": [
+    "CHANGELOG.md",
     "dist"
   ],
   "type": "module",

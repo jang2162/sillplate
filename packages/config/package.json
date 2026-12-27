@@ -19,6 +19,7 @@
     "directory": "packages/config"
   },
   "files": [
+    "CHANGELOG.md",
     "dist"
   ],
   "type": "module",

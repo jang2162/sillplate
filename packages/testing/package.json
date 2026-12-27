@@ -18,6 +18,7 @@
     "directory": "packages/testing"
   },
   "files": [
+    "CHANGELOG.md",
     "dist"
   ],
   "type": "module",
