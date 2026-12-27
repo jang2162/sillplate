@@ -1,5 +1,11 @@
 # @sillplate/config
 
+## 0.3.1
+
+### Patch Changes
+
+- a5a4aad: 설치한 패키지에 `CHANGELOG.md`가 들어 있습니다.
+
 ## 0.3.0
 
 ### Minor Changes

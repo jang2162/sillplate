@@ -1,5 +1,11 @@
 # @sillplate/testing
 
+## 0.1.4
+
+### Patch Changes
+
+- a5a4aad: 설치한 패키지에 `CHANGELOG.md`가 들어 있습니다.
+
 ## 0.1.3
 
 ### Patch Changes
