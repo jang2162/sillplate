@@ -1,5 +1,15 @@
 # @sillplate/db
 
+## 0.2.2
+
+### Patch Changes
+
+- fc67df4: - `acquireServerLock`에 `onWaiting`을 더했습니다. 앞 서버를 기다리기 시작할 때 한 번 부릅니다.
+  - `createDb<Tables>`, `createProbeDb<Tables>`, `DbHandle<Tables>`로 서비스의 테이블 타입을 받습니다. 주지 않으면 지금처럼 `Kysely<unknown>`입니다.
+- a5a4aad: 설치한 패키지에 `CHANGELOG.md`가 들어 있습니다.
+- Updated dependencies [a5a4aad]
+  - @sillplate/config@0.3.1
+
 ## 0.2.1
 
 ### Patch Changes
