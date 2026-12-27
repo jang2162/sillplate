@@ -455,6 +455,8 @@ ADR-0010 에는 11의 규칙(RLS 뒤의 데이터 마이그레이션)도 함께 
 
 | 항목 | 앱 | 까닭 |
 | --- | --- | --- |
+| **다음 minor:** `grantAppLogin` 이 권한을 준 뒤 확인해 던지기 | - | `public` 이 모두에게 닫혀 있고, 부른 로그인이 `USAGE` 를 남에게 줄 권한 없이 갖고만 있으면 PostgreSQL 은 경고만 한다. 오류 없이 끝나는데 앱 로그인은 `permission denied for schema public` 이 된다(PostgreSQL 16 에서 재현). `has_schema_privilege` 로 보고 던진다. 지금 성공으로 끝나던 배포가 멈출 수 있어 patch 로 넣지 않는다 |
+| **다음 minor:** `findUnprotectedTables` 가 `org_id` 의 `NOT NULL` 도 보기 | - | 비어 있는 행은 어느 조직에도 보이지 않는다. 새지는 않지만 잃어버린 데이터가 된다. 앱의 시험이 새로 떨어질 수 있어 patch 로 넣지 않는다 |
 | Kysely `Migrator` 를 `ServiceMigrator` 로 잇는 함수 | 4 | 열 줄 안팎이고 가이드에 있다. 네 앱 가운데 셋이 앞뒤에 파일 옮기기나 순서 검사를 붙여 그대로 지울 수 없다 |
 | Drizzle 의 `ServiceMigrator` | 2(ERDD, dodok.chat) | drizzle-orm 의 기록 형식에 묶인다. 1.0 이 나온 뒤에 본다. 두 앱의 「앞선 파일을 건너뛰면 멈춘다」 는 검사는 가이드에 적는다 |
 | 마이그레이션 전 백업을 뜨는 compose 서비스 | 3 | 뜨는 조건, 남길 개수, 함께 뜰 파일이 앱마다 다르다. 템플릿의 주석으로 자리만 알린다 |
