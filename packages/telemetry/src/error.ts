@@ -65,7 +65,7 @@ export function safeMessage(err: Error): string | undefined {
 
 /**
  * 오류를 로그에 남길 모양으로 바꾼다(ADR-0003 「로그에 고객 데이터 본문을 남기지 않는다」). 받은 오류는 고치지 않는다.
- * `createLogger`는 `err`, `error`, `cause` 자리에 이것을 쓴다. 로거를 거치지 않는 출력(CLI의 표준 오류)에는 직접 부른다.
+ * `createLogger`는 로그에 실린 오류에 이것을 쓴다. 로거를 거치지 않는 출력(콘솔, CLI의 표준 오류)에는 직접 부른다.
  */
 export function safeError(err: unknown): SafeError {
   return convert(err, 0)

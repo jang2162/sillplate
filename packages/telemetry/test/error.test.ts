@@ -132,8 +132,62 @@ describe('createLogger errorValues', () => {
     expect(logged((log) => log.info({ error: 'text', msg: 'own' })).json).toMatchObject({ error: 'text', msg: 'own' })
   })
 
+  // 22P02는 문구에, 23514는 detail에 값이 있다. 하나만 보면 다른 쪽이 새는 것을 놓친다.
+  describe.each([
+    ['22P02', 'SELECT $1::int', ['VALUE-7731']],
+    ['23514', "INSERT INTO person VALUES ('VALUE-7731', -1)", []],
+  ])('wherever the error is (%s)', (code, sql, params) => {
+    type Log = ReturnType<typeof createLogger>
+    it.each<[string, (log: Log, err: Error) => void]>([
+      ['another top-level name', (log, err) => log.error({ recordError: err }, 'failed')],
+      ['a nested object', (log, err) => log.error({ job: { id: 1, last: { reason: err } } }, 'failed')],
+      ['an array', (log, err) => log.error({ failures: [{ id: 1 }, err] }, 'failed')],
+      ['an object under err', (log, err) => log.error({ err: { wrapped: err } }, 'failed')],
+      ['child bindings', (log, err) => log.child({ recordError: err }).error('failed')],
+      ['a grandchild', (log, err) => log.child({ a: 1 }, { level: 'info' }).child({ deep: { err } }).error('failed')],
+      ['setBindings', (log, err) => (log.setBindings({ recordError: err }), log.error('failed'))],
+      ['a format argument', (log, err) => log.error('failed %o', { err })],
+      ['the cause of an error', (log, err) => log.error({ recordError: new Error('outer', { cause: err }) }, 'failed')],
+    ])('%s', async (_name, write) => {
+      const err = await failure(sql, params)
+      expect(`${err.message} ${String(err.detail)}`).toContain('7731')
+      const { text } = logged((log) => write(log, err))
+      expect(text).not.toContain('7731')
+      expect(text).toContain(code)
+    })
+  })
+
+  it('does not change what the caller passed, and leaves other values as they were', () => {
+    class Box {
+      size = 3
+    }
+    const err = Object.assign(new Error('m'), { detail: 'VALUE-7731' })
+    const inner = { err, when: new Date(0), box: new Box(), none: null, list: [1, 2] }
+    const input = { job: inner }
+    const { json } = logged((log) => log.info(input, 'x'))
+    expect(input.job).toBe(inner)
+    expect(inner.err).toBe(err)
+    expect(json.job).toMatchObject({ when: '1970-01-01T00:00:00.000Z', box: { size: 3 }, none: null, list: [1, 2] })
+    const loop: Record<string, unknown> = { err }
+    loop.self = loop
+    expect(logged((log) => log.info({ loop }, 'x')).text).not.toContain('7731')
+  })
+
+  it('gives a serializer of a child logger the original error', () => {
+    const seen: unknown[] = []
+    const mine = (value: unknown) => (seen.push(value), 'mine')
+    const err = new Error('m')
+    const { json } = logged((log) => log.child({ first: err }, { serializers: { first: mine, second: mine } }).error({ second: err }, 'x'))
+    expect(seen).toEqual([err, err])
+    expect(json).toMatchObject({ first: 'mine', second: 'mine' })
+  })
+
   it('keep leaves the pino output as it was', async () => {
     const err = await failure(INSERT, [SECRET])
+    expect(logged((log) => log.child({ bound: err }).error({ other: err }, 'x'), 'keep').json).toMatchObject({
+      bound: { detail: err.detail },
+      other: { detail: err.detail },
+    })
     expect(logged((log) => log.error(err), 'keep').json).toMatchObject({
       err: { detail: err.detail, message: err.message },
       msg: err.message,
