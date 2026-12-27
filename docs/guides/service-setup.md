@@ -392,7 +392,7 @@ export const trimBodies: Migration = {
 
 ### Kysely가 아닌 도구로 조직 데이터 읽기
 
-Drizzle이나 `pg`로 쿼리하면 `withTenantClient`를 쓰세요. 역할과 조직을 정한 연결을 받습니다.
+Kysely는 `createDb<Tables>(config)`, `createProbeDb<Tables>(config)`로 서비스의 테이블 타입을 받습니다. Drizzle이나 `pg`로 쿼리하면 `withTenantClient`를 쓰세요. 역할과 조직을 정한 연결을 받습니다.
 
 ```ts
 import { withTenantClient } from '@sillplate/db'
@@ -614,7 +614,21 @@ const handle = createDb(config, { onError, connectionTimeoutMs: 15_000, queryTim
 - `queryTimeoutMs`를 준 풀은 `runMigrations`가 거부합니다. `MIGRATE_ON_START`를 지원하면 마이그레이션용 `createDb(config)`를 따로 만들어 쓰고 닫으세요.
 - 이 제한은 접속할 때 `statement_timeout`으로 보냅니다. PgBouncer를 거치면 `ignore_startup_parameters`나 풀러의 설정을 확인하세요.
 
-로그의 오류에서는 행의 값이 빠집니다. PostgreSQL의 `detail`이나 질의의 매개변수에 고객의 데이터가 들어 있기 때문입니다(ADR-0003 「운영 로그 공통 규칙」). `createLogger`가 `err`, `error`, `cause` 자리의 오류에 이 규칙을 씁니다. 로거를 거치지 않는 출력에는 `@sillplate/telemetry/error`의 `safeError`를 쓰세요.
+로그의 오류에서는 행의 값이 빠집니다. PostgreSQL의 `detail`이나 질의의 매개변수에 고객의 데이터가 들어 있기 때문입니다(ADR-0003 「운영 로그 공통 규칙」). `createLogger`는 어떤 이름으로 실은 오류에든 이 규칙을 씁니다. 객체와 배열 안의 오류도 다섯 단계까지 찾습니다.
+
+앱에 로거를 감싼 함수가 있으면 두 가지를 지키세요.
+
+- **넘기기 전에 오류를 풀지 마세요.** `{ message, stack }`으로 바꾸면 로거는 오류인지 알 수 없어 값이 그대로 남습니다.
+- **콘솔로 찍는 길에는 `safeError`를 부르세요.** 콘솔은 오류의 속성을 모두 찍습니다.
+
+```ts
+import { safeError } from '@sillplate/telemetry/error'
+
+logger.error({ recordError: err }, '기록하지 못했습니다') // 풀지 않고 그대로
+console.error('기록하지 못했습니다', safeError(err))
+```
+
+로그에 값이 남지 않는지 시험할 때는 두 오류를 함께 쓰세요. `22P02`(`SELECT 'x'::int`)는 문구에, `23514`(CHECK 위반)는 `detail`에 값이 있습니다. 하나만 쓰면 다른 자리로 새는 것을 놓칩니다.
 
 ### 서버를 하나만 돌려야 하면
 
@@ -627,11 +641,16 @@ import { acquireServerLock, lockDirectory } from '@sillplate/db/lock'
 const unlock = await lockDirectory(dataDir, { waitMs: 5_000 })
 
 // DB 하나에 서버 하나. 풀의 연결 하나를 늘 쥔다.
-const lock = await acquireServerLock(handle.pool, { key: 'notes:serve', onTaken: () => process.kill(process.pid, 'SIGTERM') })
+const lock = await acquireServerLock(handle.pool, {
+  key: 'notes:serve',
+  onWaiting: () => logger.info('이전 서버가 끝나기를 기다립니다'),
+  onTaken: () => process.kill(process.pid, 'SIGTERM'),
+})
 if (lock.held) startNextJob()
 await lock.release() // 풀을 닫기 전에
 ```
 
+- 둘 다 잡은 뒤에 돌아옵니다. 잡지 못해 던지면 먼저 연 DB를 닫고 끝내세요.
 - 못 잡으면 `DirectoryLockedError`, `ServerLockedError`를 던집니다. 잠금을 받지 않는 파일 시스템이면 `LockUnsupportedError`이고, 그래도 뜰지는 서비스가 정합니다.
 - `key`와 잠금 파일의 이름(`file`, 기본 `.lock`)은 배포한 뒤 바꾸지 마세요. 옛 버전과 새 버전이 서로를 모르게 됩니다.
 
@@ -1002,7 +1021,7 @@ pg_restore --exit-on-error -d notes notes.dump
 
 업그레이드할 때는 다음 순서를 따르세요.
 
-1. 패키지마다 `CHANGELOG.md`를 읽으세요. GitHub 저장소의 `packages/<패키지>/CHANGELOG.md`에 있습니다.
+1. 패키지마다 `CHANGELOG.md`를 읽으세요. 올리기 전에는 GitHub 저장소의 `packages/<패키지>/CHANGELOG.md`를, 설치한 뒤에는 `node_modules/@sillplate/<패키지>/CHANGELOG.md`를 봅니다.
 2. `@sillplate/*`를 모두 함께 최신으로 올리세요. 버전 번호는 패키지마다 다르므로 한 번호로 맞추지 않습니다. `--latest`는 `package.json`의 범위를 넘어 minor도 올립니다.
 
    ```bash
