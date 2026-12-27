@@ -1,7 +1,9 @@
 import { startPostgres, startStallingProxy } from '@sillplate/testing'
 import { sql } from 'kysely'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import type { Kysely } from 'kysely'
+import { afterAll, beforeAll, describe, expect, expectTypeOf, it } from 'vitest'
 import { coreDbSource, createDb, createProbeDb, databaseFailure, dbReadiness, runMigrations } from '../src/index.ts'
+import type { DbHandle } from '../src/index.ts'
 import { asAdmin, rolesDatabase } from './helpers.ts'
 
 let server: Awaited<ReturnType<typeof startPostgres>>
@@ -106,6 +108,19 @@ describe('createProbeDb and dbReadiness', () => {
     held.release()
     await probe.close()
     await h.close()
+  })
+
+  it('takes the table types of the service', async () => {
+    type Tables = { note: { id: number } }
+    const probe = createProbeDb<Tables>({ DATABASE_URL: server.url })
+    const handle = createDb<Tables>({ DATABASE_URL: server.url, DATABASE_POOL_MAX: 1 })
+    expectTypeOf(probe.db).toEqualTypeOf<Kysely<Tables>>()
+    expectTypeOf(handle).toEqualTypeOf<DbHandle<Tables>>()
+    expectTypeOf(createProbeDb({ DATABASE_URL: server.url }).db).toEqualTypeOf<Kysely<unknown>>()
+    expect(probe.db.selectFrom('note').select('id').compile().sql).toBe('select "id" from "note"')
+    // 0.2.1에서 쓰던 단언도 그대로 컴파일된다.
+    expect((createDb({ DATABASE_URL: server.url, DATABASE_POOL_MAX: 1 }) as Omit<DbHandle, 'db'> & { db: Kysely<Tables> }).db).toBeDefined()
+    await Promise.all([probe.close(), handle.close()])
   })
 
   it('fails within two seconds when the server stops answering, and recovers', async () => {

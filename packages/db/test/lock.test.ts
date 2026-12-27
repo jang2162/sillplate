@@ -111,6 +111,21 @@ describe('acquireServerLock', () => {
     await acquire(pool(), { key, waitMs: 5_000 })
   })
 
+  it('tells once that it is waiting, and only when it waits', async () => {
+    const first = await acquire(pool(), { key: 'wait' })
+    const onWaiting = vi.fn()
+    await expect(acquireServerLock(pool(), { key: 'wait', waitMs: 0, onWaiting })).rejects.toThrow(ServerLockedError)
+    await acquire(pool(), { key: 'free', onWaiting })
+    expect(onWaiting).not.toHaveBeenCalled()
+    // 한 번 넘게 물어볼 만큼 기다리게 한다.
+    await expect(acquireServerLock(pool(), { key: 'wait', waitMs: 1_200, onWaiting })).rejects.toThrow(ServerLockedError)
+    expect(onWaiting).toHaveBeenCalledOnce()
+    const next = acquire(pool(), { key: 'wait', onWaiting })
+    await vi.waitFor(() => expect(onWaiting).toHaveBeenCalledTimes(2))
+    await first.release()
+    expect((await next).held).toBe(true)
+  })
+
   it('takes the lock again after the connection is cut', async () => {
     const onLost = vi.fn()
     const onRegained = vi.fn()

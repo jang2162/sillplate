@@ -74,6 +74,8 @@ export type ServerLockOptions = {
   key: string | number | bigint
   /** 앞 서버가 끝나기를 기다리는 시간. 기본 60초. */
   waitMs?: number
+  /** 다른 서버가 쥐고 있어 기다리기 시작했다. 많아야 한 번 부른다. 바로 잡거나 기다리지 않고 실패하면(`waitMs: 0`) 부르지 않는다. */
+  onWaiting?: () => void
   /** 잠금을 쥔 연결을 잃었다. 다시 잡을 때까지 `held`가 거짓이다. */
   onLost?: (err: Error) => void
   /** 잃은 잠금을 다시 잡았다. */
@@ -187,8 +189,11 @@ export async function acquireServerLock(pool: pg.Pool, opts: ServerLockOptions):
   }
 
   const deadline = Date.now() + waitMs
+  let waiting = false
   while (!(await tryLock())) {
     if (Date.now() >= deadline) throw new ServerLockedError('같은 DB를 쓰는 서버가 이미 실행 중입니다.')
+    if (!waiting) opts.onWaiting?.()
+    waiting = true
     await sleep(Math.min(RETRY_MS, Math.max(1, deadline - Date.now())))
   }
   schedule(CHECK_MS)
