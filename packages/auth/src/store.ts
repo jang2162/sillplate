@@ -41,20 +41,35 @@ export async function inTransaction<T>(pool: pg.Pool, work: (client: pg.PoolClie
 export type Instance = {
   completed: boolean
   adopted: boolean
+  policy: SignInPolicy
   key: { hash: Buffer; expiresAt: Date; expired: boolean } | null
 }
 
-/** `lock`은 첫 설정을 마치는 트랜잭션에서만 쓴다. 동시에 마치려는 둘을 차례로 세운다. */
+/** `lock`은 첫 설정을 마치거나 로그인 방식을 바꾸는 트랜잭션에서 쓴다. 동시에 하려는 둘을 차례로 세운다. */
 export async function readInstance(q: Queryable, opts: { lock?: boolean } = {}): Promise<Instance> {
-  const { rows } = await q.query<{ completed: boolean; adopted: boolean; hash: Buffer | null; expires_at: Date; expired: boolean }>(
-    `SELECT setup_completed_at IS NOT NULL AS completed, adopted_at IS NOT NULL AS adopted,
+  const { rows } = await q.query<
+    Pick<Instance, 'completed' | 'adopted' | 'policy'> & { hash: Buffer | null; expires_at: Date; expired: boolean }
+  >(
+    `SELECT setup_completed_at IS NOT NULL AS completed, adopted_at IS NOT NULL AS adopted, sign_in_policy AS policy,
        setup_key_hash AS hash, setup_key_expires_at AS expires_at, setup_key_expires_at <= now() AS expired
      FROM core.instance${opts.lock ? ' FOR UPDATE' : ''}`,
   )
   const row = rows[0]
   if (!row) throw new Error('core.instance의 줄이 없습니다. 지우면 첫 설정이 다시 열릴 수 있어 시작하지 않습니다.')
   const key = row.hash ? { hash: row.hash, expiresAt: row.expires_at, expired: row.expired } : null
-  return { completed: row.completed, adopted: row.adopted, key }
+  return { completed: row.completed, adopted: row.adopted, policy: row.policy, key }
+}
+
+/**
+ * 수단을 더하거나 빼는 트랜잭션이 **맨 먼저** 부른다. 커밋할 때까지 방식이 바뀌지 않게 붙든다.
+ * 방식을 바꾸는 명령과 엇갈리면, 필수인 서버에 비밀번호만으로 열리는 계정이 남는다. 늘 이 줄을 먼저 잠가야 서로 기다리다 멈추지 않는다.
+ */
+export async function holdPolicy(client: pg.ClientBase): Promise<SignInPolicy> {
+  return (await client.query('SELECT sign_in_policy AS policy FROM core.instance FOR SHARE')).rows[0].policy
+}
+
+export async function setPolicy(q: Queryable, policy: SignInPolicy): Promise<void> {
+  await q.query('UPDATE core.instance SET sign_in_policy = $1', [policy])
 }
 
 /** 앞의 키를 밀어낸다. 첫 설정이 끝났으면 아무것도 하지 않고 false. */
@@ -91,13 +106,48 @@ export async function insertAccount(q: Queryable, { username, role, passwordHash
   return id
 }
 
+/** `user.second_factor`인 계정의 해시 앞에 붙인다. 까닭은 `migrations/0002_second_factor.sql`에 있다. 읽을 때는 이 파일이 뗀다. */
+const LOCKED = 'second-factor:'
+
 /** 비밀번호 수단이 없던 계정이면 만든다. */
 export async function savePassword(q: Queryable, userId: string, hash: string): Promise<void> {
   await q.query(
-    `INSERT INTO core.account (id, user_id, provider_id, account_id, password) VALUES ($1, $2, 'credential', $3, $4)
+    `INSERT INTO core.account (id, user_id, provider_id, account_id, password)
+     SELECT $1, id, 'credential', $3, CASE WHEN second_factor THEN '${LOCKED}' ELSE '' END || $4 FROM core."user" WHERE id = $2
      ON CONFLICT (provider_id, account_id) DO UPDATE SET password = EXCLUDED.password, updated_at = now()`,
     [uuidv7(), userId, userId, hash],
   )
+}
+
+/** 비밀번호만으로 들어올 수 있는 계정인지를 바꾼다. 저장된 해시의 앞글자도 함께 맞춘다. */
+export async function setSecondFactor(q: Queryable, userId: string, on: boolean): Promise<void> {
+  await q.query('UPDATE core."user" SET second_factor = $2, updated_at = now() WHERE id = $1', [userId, on])
+  await q.query(
+    `UPDATE core.account SET password = CASE WHEN $2 THEN '${LOCKED}' ELSE '' END || regexp_replace(password, '^${LOCKED}', '')
+     WHERE user_id = $1 AND provider_id = 'credential'`,
+    [userId, on],
+  )
+}
+
+/** 패스키는 있지만 2단계 인증이 꺼진 계정을 모두 켠다. 지금 주소에서 쓸 수 있는 패스키만 센다. 못 쓰는 것으로 켜면 아무도 들어가지 못한다. */
+export async function turnOnWithPasskeys(client: pg.ClientBase, rpId: string): Promise<void> {
+  const { rows } = await client.query<{ id: string }>(
+    `SELECT id FROM core."user" u WHERE NOT second_factor
+       AND EXISTS (SELECT FROM core.passkey p WHERE p.user_id = u.id AND p.rp_id = $1) ORDER BY id FOR UPDATE`,
+    [rpId],
+  )
+  for (const { id } of rows) await setSecondFactor(client, id, true)
+}
+
+export type AccountFactors = { username: string; secondFactor: boolean; recoveryCodes: number }
+
+export async function listFactors(q: Queryable): Promise<AccountFactors[]> {
+  const { rows } = await q.query<AccountFactors>(
+    `SELECT username, second_factor AS "secondFactor",
+       (SELECT count(*)::int FROM core.recovery_code c WHERE c.user_id = u.id) AS "recoveryCodes"
+     FROM core."user" u ORDER BY username`,
+  )
+  return rows
 }
 
 /** 이미 있으면 이름을 바꾸지 않는다. */
@@ -118,27 +168,37 @@ export async function joinDefaultOrganization(q: Queryable, userId: string, role
   )
 }
 
-export type AccountRow = { id: string; username: string; email: string }
+export type AccountRow = {
+  id: string
+  username: string
+  name: string
+  email: string
+  role: 'admin' | 'user'
+  /** 비밀번호만으로는 들어올 수 없다. */
+  secondFactor: boolean
+  /** 비밀번호를 정하지 않은 계정은 null. */
+  passwordHash: string | null
+}
+
+const ACCOUNTS = `SELECT u.id, u.username, u.name, u.email, u.role, u.second_factor AS "secondFactor",
+    regexp_replace(a.password, '^${LOCKED}', '') AS "passwordHash"
+  FROM core."user" u LEFT JOIN core.account a ON a.user_id = u.id AND a.provider_id = 'credential'`
 
 /** 로그인 입력으로 계정을 찾는다. `@`가 있으면 이메일이다. 이메일은 확인했거나 옮겨 오며 로그인에 쓰던 것만 본다. */
 export async function findByLogin(q: Queryable, login: string): Promise<AccountRow | null> {
-  const where = login.includes('@') ? 'email = $1 AND (email_verified OR email_sign_in)' : 'username = $1'
-  return (await q.query<AccountRow>(`SELECT id, username, email FROM core."user" WHERE ${where}`, [login])).rows[0] ?? null
+  const where = login.includes('@') ? 'u.email = $1 AND (u.email_verified OR u.email_sign_in)' : 'u.username = $1'
+  return (await q.query<AccountRow>(`${ACCOUNTS} WHERE ${where}`, [login])).rows[0] ?? null
 }
 
 /** 계정이 하나뿐인 서버의 그 계정. 없거나 둘 이상이면 null. */
 export async function findOnlyAccount(q: Queryable): Promise<AccountRow | null> {
-  const { rows } = await q.query<AccountRow>('SELECT id, username, email FROM core."user" LIMIT 2')
+  const { rows } = await q.query<AccountRow>(`${ACCOUNTS} LIMIT 2`)
   return rows.length === 1 ? rows[0]! : null
 }
 
-export async function findById(q: Queryable, id: string): Promise<(AccountRow & { passwordHash: string | null }) | null> {
-  const { rows } = await q.query<AccountRow & { passwordHash: string | null }>(
-    `SELECT u.id, u.username, u.email, a.password AS "passwordHash" FROM core."user" u
-     LEFT JOIN core.account a ON a.user_id = u.id AND a.provider_id = 'credential' WHERE u.id = $1`,
-    [id],
-  )
-  return rows[0] ?? null
+/** `lock`은 2단계 인증을 바꾸는 트랜잭션에서 쓴다. 동시에 등록하려는 둘을 차례로 세운다. */
+export async function findById(q: Queryable, id: string, opts: { lock?: boolean } = {}): Promise<AccountRow | null> {
+  return (await q.query<AccountRow>(`${ACCOUNTS} WHERE u.id = $1${opts.lock ? ' FOR UPDATE OF u' : ''}`, [id])).rows[0] ?? null
 }
 
 /** `keep`이 있으면 그 세션만 남긴다. */
@@ -146,21 +206,29 @@ export async function deleteSessions(q: Queryable, userId: string, keep?: string
   await q.query('DELETE FROM core.session WHERE user_id = $1 AND id IS DISTINCT FROM $2::uuid', [userId, keep ?? null])
 }
 
+/** 2단계 인증을 거치지 않은 세션을 모두 끊는다. */
+export async function deleteWeakSessions(q: Queryable): Promise<void> {
+  await q.query('DELETE FROM core.session WHERE NOT second_factor')
+}
+
 /** 그 사람에게 앞에 낸 링크를 밀어낸다. */
-export async function saveRecoveryKey(q: Queryable, userId: string, hash: Buffer): Promise<void> {
+export async function saveRecoveryKey(q: Queryable, userId: string, hash: Buffer, resetSecondFactor: boolean): Promise<void> {
   await q.query(
-    `INSERT INTO core.one_time_link (id, purpose, user_id, key_hash, expires_at) VALUES ($1, 'recovery', $2, $3, now() + ${KEY_LIFETIME})
-     ON CONFLICT (purpose, user_id) DO UPDATE SET key_hash = EXCLUDED.key_hash, expires_at = EXCLUDED.expires_at, created_at = now()`,
-    [uuidv7(), userId, hash],
+    `INSERT INTO core.one_time_link (id, purpose, user_id, key_hash, reset_second_factor, expires_at)
+     VALUES ($1, 'recovery', $2, $3, $4, now() + ${KEY_LIFETIME})
+     ON CONFLICT (purpose, user_id) DO UPDATE SET key_hash = EXCLUDED.key_hash, reset_second_factor = EXCLUDED.reset_second_factor,
+       expires_at = EXCLUDED.expires_at, created_at = now()`,
+    [uuidv7(), userId, hash, resetSecondFactor],
   )
 }
 
-export type RecoveryLink = { userId: string; username: string; expiresAt: Date }
+export type RecoveryLink = { userId: string; username: string; expiresAt: Date; resetsSecondFactor: boolean }
 
 /** 해시로 찾는다. 해시의 앞부분을 골라 만들 수 없어 찾는 시간으로 키를 알아낼 수 없다. */
 export async function findRecovery(q: Queryable, hash: Buffer): Promise<RecoveryLink | null> {
   const { rows } = await q.query<RecoveryLink>(
-    `SELECT l.user_id AS "userId", u.username, l.expires_at AS "expiresAt" FROM core.one_time_link l JOIN core."user" u ON u.id = l.user_id
+    `SELECT l.user_id AS "userId", u.username, l.expires_at AS "expiresAt", l.reset_second_factor AS "resetsSecondFactor"
+     FROM core.one_time_link l JOIN core."user" u ON u.id = l.user_id
      WHERE l.purpose = 'recovery' AND l.key_hash = $1 AND l.expires_at > now()`,
     [hash],
   )
@@ -173,4 +241,118 @@ export async function consumeRecovery(q: Queryable, hash: Buffer): Promise<boole
     (await q.query("DELETE FROM core.one_time_link WHERE purpose = 'recovery' AND key_hash = $1 AND expires_at > now()", [hash]))
       .rowCount === 1
   )
+}
+
+export async function confirmSession(q: Queryable, sessionId: string, at: Date): Promise<void> {
+  await q.query('UPDATE core.session SET confirmed_at = $2 WHERE id = $1', [sessionId, at])
+}
+
+/** 이 세션에서 방금 2단계 인증을 등록했다. 등록하며 가진 것을 보였으므로 거친 세션이 된다. */
+export async function markSecondFactor(q: Queryable, sessionId: string): Promise<void> {
+  await q.query('UPDATE core.session SET second_factor = true WHERE id = $1', [sessionId])
+}
+
+export async function findTotp(q: Queryable, userId: string): Promise<{ secret: string; createdAt: Date } | null> {
+  const { rows } = await q.query('SELECT secret, created_at AS "createdAt" FROM core.totp WHERE user_id = $1', [userId])
+  return rows[0] ?? null
+}
+
+/** 있던 것을 밀어낸다. `step`은 등록하며 확인한 코드다. 그 코드로 바로 로그인하지 못하게 쓴 것으로 적는다. */
+export async function saveTotp(q: Queryable, userId: string, secret: string, step: number): Promise<void> {
+  await q.query(
+    `INSERT INTO core.totp (user_id, secret, last_step) VALUES ($1, $2, $3)
+     ON CONFLICT (user_id) DO UPDATE SET secret = EXCLUDED.secret, last_step = EXCLUDED.last_step, created_at = now()`,
+    [userId, secret, step],
+  )
+}
+
+/** 코드를 쓴 것으로 적는다. 이미 썼거나 더 새 코드를 쓴 뒤면 false. 동시에 둘이 와도 한 명만 된다. */
+export async function useTotpStep(q: Queryable, userId: string, step: number): Promise<boolean> {
+  return (await q.query('UPDATE core.totp SET last_step = $2 WHERE user_id = $1 AND last_step < $2', [userId, step])).rowCount === 1
+}
+
+export async function deleteTotp(q: Queryable, userId: string): Promise<boolean> {
+  return (await q.query('DELETE FROM core.totp WHERE user_id = $1', [userId])).rowCount === 1
+}
+
+/** 앞의 것을 모두 지우고 새로 넣는다. 빈 목록이면 지우기만 한다. */
+export async function replaceRecoveryCodes(q: Queryable, userId: string, hashes: Buffer[]): Promise<void> {
+  await q.query('DELETE FROM core.recovery_code WHERE user_id = $1', [userId])
+  await q.query('INSERT INTO core.recovery_code (user_id, code_hash) SELECT $1, unnest($2::bytea[])', [userId, hashes])
+}
+
+export async function countRecoveryCodes(q: Queryable, userId: string): Promise<number> {
+  return Number((await q.query('SELECT count(*) AS n FROM core.recovery_code WHERE user_id = $1', [userId])).rows[0].n)
+}
+
+/** 지운 사람만 true라 한 번만 쓰인다. */
+export async function consumeRecoveryCode(q: Queryable, userId: string, hash: Buffer): Promise<boolean> {
+  return (await q.query('DELETE FROM core.recovery_code WHERE user_id = $1 AND code_hash = $2', [userId, hash])).rowCount === 1
+}
+
+export type PasskeyRow = {
+  id: string
+  userId: string
+  credentialId: string
+  publicKey: Buffer
+  counter: number
+  transports: string[]
+  name: string
+  createdAt: Date
+  lastUsedAt: Date | null
+}
+
+const PASSKEYS = `SELECT id, user_id AS "userId", credential_id AS "credentialId", public_key AS "publicKey", counter::float8 AS counter,
+    transports, name, created_at AS "createdAt", last_used_at AS "lastUsedAt" FROM core.passkey`
+
+/** 지금 주소에서 쓸 수 있는 것만. */
+export async function listPasskeys(q: Queryable, userId: string, rpId: string): Promise<PasskeyRow[]> {
+  return (await q.query<PasskeyRow>(`${PASSKEYS} WHERE user_id = $1 AND rp_id = $2 ORDER BY created_at, id`, [userId, rpId])).rows
+}
+
+export async function findPasskey(q: Queryable, credentialId: string, rpId: string): Promise<PasskeyRow | null> {
+  return (await q.query<PasskeyRow>(`${PASSKEYS} WHERE credential_id = $1 AND rp_id = $2`, [credentialId, rpId])).rows[0] ?? null
+}
+
+/** 어느 계정이든 이미 등록한 것이면 false. */
+export async function insertPasskey(
+  q: Queryable,
+  key: Pick<PasskeyRow, 'userId' | 'credentialId' | 'counter' | 'transports' | 'name'> & { publicKey: Uint8Array; rpId: string },
+): Promise<boolean> {
+  const { rowCount } = await q.query(
+    `INSERT INTO core.passkey (id, user_id, credential_id, public_key, counter, transports, rp_id, name)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (credential_id) DO NOTHING`,
+    [uuidv7(), key.userId, key.credentialId, Buffer.from(key.publicKey), key.counter, key.transports, key.rpId, key.name],
+  )
+  return rowCount === 1
+}
+
+export async function touchPasskey(q: Queryable, id: string, counter: number): Promise<void> {
+  await q.query('UPDATE core.passkey SET counter = $2, last_used_at = now() WHERE id = $1', [id, counter])
+}
+
+/** `id`가 없으면 그 사람의 것을 모두 지운다. 남의 것은 지우지 못한다. */
+export async function deletePasskeys(q: Queryable, userId: string, id?: string): Promise<number> {
+  return (
+    (await q.query('DELETE FROM core.passkey WHERE user_id = $1 AND ($2::uuid IS NULL OR id = $2)', [userId, id ?? null])).rowCount ?? 0
+  )
+}
+
+/** `here`는 지금 주소에서 쓸 수 있는 패스키가 있는지, `elsewhere`는 다른 주소에서 등록한 것의 수다. */
+export async function summarizePasskeys(q: Queryable, rpId: string): Promise<{ here: boolean; elsewhere: number }> {
+  const { rows } = await q.query(
+    'SELECT EXISTS (SELECT FROM core.passkey WHERE rp_id = $1) AS here, (SELECT count(*) FROM core.passkey WHERE rp_id <> $1)::int AS elsewhere',
+    [rpId],
+  )
+  return rows[0]
+}
+
+/** challenge를 쓴 것으로 적는다. 이미 썼으면 false. */
+export async function useChallenge(q: Queryable, challenge: string, lifetimeMs: number): Promise<boolean> {
+  await q.query('DELETE FROM core.used_challenge WHERE expires_at < now()')
+  const { rowCount } = await q.query(
+    `INSERT INTO core.used_challenge (challenge, expires_at) VALUES ($1, now() + $2 * interval '1 millisecond') ON CONFLICT DO NOTHING`,
+    [challenge, lifetimeMs],
+  )
+  return rowCount === 1
 }

@@ -1,15 +1,17 @@
 {
   "name": "@sillplate/auth",
   "version": "0.1.0",
-  "description": "First setup, password sign-in, sessions, and account recovery for sillplate services",
+  "description": "First setup, sign-in with a second factor, sessions, and account recovery for sillplate services",
   "keywords": [
     "authentication",
     "better-auth",
     "fastify",
     "hono",
+    "passkeys",
     "saas",
     "self-hosted",
-    "sillplate"
+    "sillplate",
+    "totp"
   ],
   "homepage": "https://github.com/jang2162/sillplate/tree/main/packages/auth#readme",
   "bugs": "https://github.com/jang2162/sillplate/issues",
@@ -62,6 +64,7 @@
     "@sillplate/config": "workspace:^",
     "@sillplate/db": "workspace:^",
     "@sillplate/http": "workspace:^",
+    "@simplewebauthn/server": "14.2.1",
     "@types/pg": "^8.23.1",
     "better-auth": "1.7.32",
     "kysely": "^0.29.9",

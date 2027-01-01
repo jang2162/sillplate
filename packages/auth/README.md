@@ -1,6 +1,6 @@
 # @sillplate/auth
 
-First setup, password sign-in, sessions, and account recovery for sillplate services
+First setup, sign-in with a second factor, sessions, and account recovery for sillplate services
 
 ## Overview
 
@@ -8,9 +8,11 @@ A new server prints a one-time link to its log. Whoever opens the link names the
 
 After that, people sign in with a username and a password. A signed cookie is the only way to use a session, so the values stored in the database are not enough to sign in. Wrong passwords are limited by address and account, and a browser that signed in before is counted on its own so that outsiders cannot lock the owner out. An administrator who lost the password gets a one-time link from a command on the server.
 
+A service can also offer a second factor: an authenticator app with one-time recovery codes, and passkeys. Once an account turns it on, no path opens that account with the password alone: not sign-in, not a recovery link, not an old cookie, not a client that sends the password. The first setup can require it for everyone.
+
 The package also moves accounts from a service that already has a login. Old password hashes and old cookies keep working, and you can roll back to the previous release.
 
-Password checks and session cookies use [Better Auth](https://better-auth.com), pinned to an exact version. Only the routes in the contract are open.
+Password checks and session cookies use [Better Auth](https://better-auth.com), and passkey signatures use [SimpleWebAuthn](https://simplewebauthn.dev). Both are pinned to exact versions. Only the routes in the contract are open.
 
 This package is part of [sillplate](https://github.com/jang2162/sillplate/blob/main/README.md), shared TypeScript libraries for SaaS services built on Node.js and PostgreSQL.
 
@@ -47,7 +49,9 @@ Add `authSource` after `coreDbSource` when you run migrations, and pass `authGra
 
 Set `TRUST_PROXY` behind a proxy. Without it everyone shares the address of the proxy. The server warns when it sees this.
 
-`@sillplate/auth/react` holds the state and requests of the setup, sign-in and recovery screens. You draw the screens. It moves a page opened over http to https before you show a password field, and it keeps the key from the link out of the address bar. It pulls in no server code and needs only React, an optional peer dependency.
+Pass `secondFactor: { encryptionKeys: config.SECRET_ENCRYPTION_KEYS }` once your service has the screens for it. From then on the first setup offers "password and second factor", and a person who picks it cannot sign in without the enrolment screen.
+
+`@sillplate/auth/react` holds the state and requests of the setup, sign-in, second-factor, account-security and recovery screens. You draw the screens. It moves a page opened over http to https before you show a password field, and it keeps the key from the link out of the address bar. It pulls in no server code and needs only React, an optional peer dependency.
 
 ```tsx
 const page = useAuthConfig()
@@ -60,6 +64,7 @@ if (page.status === 'ready' && page.config.setup?.required) return <SetupForm co
 - [Service setup guide (Korean)](https://github.com/jang2162/sillplate/blob/main/docs/guides/service-setup.md)
 - [First setup contract (Korean)](https://github.com/jang2162/sillplate/blob/main/docs/guides/setup-contract.md)
 - [First setup and sign-in decisions (Korean)](https://github.com/jang2162/sillplate/blob/main/docs/adr/0011-first-setup-and-sign-in.md)
+- [Second factor and passkey decisions (Korean)](https://github.com/jang2162/sillplate/blob/main/docs/adr/0012-second-factor-and-passkeys.md)
 
 ## License
 

@@ -409,7 +409,7 @@ pnpm why vitest --prod # 아무것도 나오지 않아야 합니다
 5. CLI에 명령을 더합니다. `parseAuthCommand`는 이 패키지의 명령이 아니면 `null`입니다. 사용법에는 `authUsage`를 이어 붙입니다.
 
    ```ts
-   const command = parseAuthCommand(args)
+   const command = parseAuthCommand(args) // `--reset-2fa` 같은 옵션도 읽는다. `parseArgs`보다 먼저 부른다
    if (command) return await runAuthCommand(createAppAuth(config, handle.pool, console.error), command, { out: console.log, err: console.error })
    ```
 
@@ -441,7 +441,7 @@ pnpm why vitest --prod # 아무것도 나오지 않아야 합니다
 `@sillplate/auth/react`가 첫 설정, 로그인, 복구 화면의 상태와 요청을 맡습니다. 모양은 넣지 않았습니다.
 
 ```tsx
-import { createAuthClient, useAuthConfig, useAuthRequest, useSetup } from '@sillplate/auth/react'
+import { createAuthClient, useAuthConfig, useSetup, useSignIn } from '@sillplate/auth/react'
 
 const auth = createAuthClient() // 다른 언어나 말끝을 쓰면 { messages: { … } }
 
@@ -455,17 +455,60 @@ function SetupPage() {
 
 function SetupForm({ config }: { config: AuthPageConfig }) {
   const setup = useSetup({ config, client: auth, onDone: (user) => enter(user), onAlreadyDone: () => navigate('/login') })
-  // setup.step: 'checking' | 'key' | 'expired' | 'form'
+  // setup.step: 'checking' | 'key' | 'expired' | 'form' | 'enroll'
   // setup.asksProof: 옛 관리자 토큰이나 설정 키를 받는 칸도 그린다
   // setup.error?.fields.username, .password: 칸에 붙일 오류. 나머지는 setup.error.message
 }
 
-const signIn = useAuthRequest(auth.signIn, (user) => enter(user)) // { busy, error, submit }
+function SignInForm() {
+  const signIn = useSignIn({ client: auth, onDone: (user) => enter(user) })
+  // signIn.step: 'password' | 'second_factor' | 'recovery_code' | 'enroll' | 'recovery_codes'
+  // signIn.submitPassword({ login, password }), signIn.busy, signIn.error
+}
 ```
 
 - 사람이 입력한 것은 `setup.step`에 따라 사라지지 않는 자리에 두세요. 제출하는 사이에 서버가 다시 떠서 키가 바뀌면 단계가 `key`로 돌아갑니다.
 - `config.methods`, `config.secondFactors`, `setup.signInPolicies`에 있는 것만 그리세요. 나중에 는 것이 저절로 보입니다.
 - 복구 화면은 `useRecovery`, 비밀번호 변경은 `useAuthRequest(auth.changePassword, …)`입니다.
+- 2단계 인증을 내놓지 않는 서비스는 `step`이 `password`에만 머뭅니다.
+
+### 2단계 인증과 패스키
+
+화면을 모두 만든 뒤에 `createAuth`에 `secondFactor`를 주세요. 주는 순간 첫 설정에 「비밀번호와 2단계 인증」이 나오고, 고른 사람은 등록 화면이 없으면 들어오지 못합니다. 무엇이 언제 켜지는지는 [ADR-0012](../adr/0012-second-factor-and-passkeys.md)에 있습니다.
+
+```ts
+createAuth({ …, secondFactor: { encryptionKeys: config.SECRET_ENCRYPTION_KEYS } })
+```
+
+설정 조각에 `encryptionConfig`가 없었다면 함께 더하세요. `SECRET_ENCRYPTION_KEYS`가 새 필수 변수가 되므로, 이미 쓰는 서버는 **올리기 전에** `.env`에 적어야 합니다.
+
+| 화면 | 쓰는 것 |
+| --- | --- |
+| 로그인의 코드 입력, 복구 코드 | `useSignIn`의 `second_factor`, `recovery_code` 단계. `signIn.methods`에 있는 것만 그린다 |
+| 로그인 뒤의 복구 코드 보기 | `useSignIn`의 `recovery_codes` 단계. 코드가 하나도 남지 않은 사람에게 새로 발급한 `signIn.recoveryCodes`를 보이고 `signIn.finish`를 부른다 |
+| 등록(로그인과 첫 설정의 `enroll` 단계) | `useEnrollment({ methods, onDone, onExpired })`. 인증 앱의 QR 코드와 복구 코드 보기까지 |
+| 첫 설정 뒤의 패스키 권유 | `useEnrollment({ methods: ['passkey'], … })`. `auth.supportsPasskeys()`가 참일 때만 |
+| 계정 보안 | `useSecurity`와 `useConfirmation` |
+| 복구 | `useRecovery`의 `resetsSecondFactor`가 참이면 2단계 인증도 지워진다고 알린다 |
+
+계정 보안에서 바꾸는 요청은 `useConfirmation`이 주는 `client`로 보냅니다. 로그인한 지 10분이 지났으면 본인 확인 창이 뜨고, 확인하면 하던 요청이 이어집니다.
+
+```tsx
+const security = useSecurity({ client: auth })
+const confirmation = useConfirmation({ client: auth }) // confirmation.asking이면 비밀번호와 코드를 묻는 창을 그린다
+const turnOff = useAuthRequest(confirmation.client.removeTotp, security.reload)
+const enrollment = useEnrollment({ methods: ['totp', 'passkey'], client: confirmation.client, onDone: security.reload, onExpired: () => navigate('/login') })
+```
+
+- **패스키를 부르는 함수는 버튼을 누른 처리 안에서 바로 부르세요.** 앞에 다른 요청을 기다리면 브라우저가 창을 열지 않을 수 있습니다.
+- 인증 앱의 QR 코드는 앱이 `totp.uri`로 그립니다. 화면 안에서 그리세요. 주소에 비밀값이 들어 있어 바깥의 QR 서비스로 보내면 안 됩니다.
+- 로그인 화면의 패스키 버튼은 `config.methods`에 `passkey`가 있고 `auth.supportsPasskeys()`가 참일 때 그립니다.
+- **첫 설정을 마친 서버의 로그인 방식은 `<서비스> admin sign-in-policy password-and-second-factor`로 바꿉니다.** 다시 켜지 않아도 로그인에는 바로, 이미 있는 세션에는 10초 안에 적용됩니다. 2단계 인증을 거치지 않은 로그인은 모두 끊깁니다. 명령이 보이는 계정은 바로 로그인해 등록하게 하세요. 그 전에는 비밀번호를 아는 사람이 먼저 등록할 수 있습니다.
+- 인증 앱을 빼도 패스키가 남아 있으면 2단계 인증은 켜진 채입니다. 계정 보안 화면은 `overview.enabled`로 알립니다.
+- **비밀번호를 서버에 보내는 CLI는 2단계 인증을 켠 계정으로 로그인하지 못합니다.** 답의 `status`가 `signed_in`이 아니면 웹에서 만든 토큰을 쓰라고 알리세요. 200만 보고 로그인된 것으로 여기면 안 됩니다.
+- `PUBLIC_URL`의 호스트를 바꾸면 등록한 패스키를 쓸 수 없습니다. 서버가 뜰 때 경고합니다.
+- `SECRET_ENCRYPTION_KEYS`를 바꿀 때는 새 키를 앞에 더하고 옛 키를 남기세요. 옛 키를 지우면 인증 앱의 코드가 통하지 않습니다.
+- 켠 계정은 2단계 인증을 모르는 앞 버전으로 되돌리면 로그인되지 않습니다. 다시 올리면 그대로 돌아옵니다.
 
 ### 이미 로그인이 있는 서비스
 
@@ -1245,8 +1288,8 @@ pg_restore --exit-on-error -d notes notes.dump
 
 ADR에는 정해져 있지만 지금 배포된 패키지에는 아직 없는 것입니다. 이것들을 서비스가 먼저 만들면 나중에 core와 갈라집니다.
 
-- 2차 인증(TOTP)과 패스키, 이메일과 외부 계정 로그인, 가입과 초대(ADR-0007).
-- 로그인 화면. 상태와 요청을 맡는 공통 부분도 아직 없습니다.
+- 이메일과 외부 계정 로그인, 가입과 초대(ADR-0007).
+- 로그인 화면의 모양. 상태와 요청은 `@sillplate/auth/react`에 있습니다.
 - 조직 여럿: 표(`core.organization`, `core.member`)는 `@sillplate/auth`에 있지만 만들고 초대하는 기능이 없습니다. 그때까지 기본 조직 하나(`DEFAULT_ORG_ID`, `DEFAULT_ORG_SLUG`)를 쓰고, 주소의 `{orgSlug}`는 `default`만 받습니다(ADR-0010 「기본 조직」).
 - 공통 API 토큰 표(`api-tokens`). 토큰은 서비스가 갖습니다.
 - 권한 확인 `authorize()`와 entitlements `allows()`(ADR-0002).

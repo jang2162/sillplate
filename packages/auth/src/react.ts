@@ -1,16 +1,35 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AuthError, createAuthClient, httpsAddress, looksLikeKey } from './client.ts'
-import type { AuthClient, AuthPageConfig, SetupInput, SetupProof } from './client.ts'
-import type { SessionUser } from './contract.ts'
+import type { AuthClient, AuthPageConfig, SetupInput, SetupProof, TotpSetup } from './client.ts'
+import type { FactorMethod, SecondFactorMethod, SecurityOverview, SessionUser, SignedIn, SignInResult } from './contract.ts'
+import { deviceName } from './webauthn.ts'
 
 /**
- * 첫 설정, 로그인, 복구 화면의 상태. 모양은 앱이 그린다.
+ * 첫 설정, 로그인, 2단계 인증, 복구, 계정 보안 화면의 상태. 모양은 앱이 그린다.
  * 화면이 지킬 것(`http`에서 비밀값 칸을 그리지 않기, 키를 주소창에서 지우기)은 여기서 지킨다(docs/guides/setup-contract.md 「화면이 지킬 것」).
  */
 
 export { AuthError, createAuthClient, httpsAddress, looksLikeKey } from './client.ts'
-export type { AuthClient, AuthClientOptions, AuthErrorKind, AuthPageConfig, SetupInput, SetupProof } from './client.ts'
-export type { PublicAuthConfig, SessionUser, SignInPolicy } from './contract.ts'
+export type {
+  AuthClient,
+  AuthClientOptions,
+  AuthErrorKind,
+  AuthPageConfig,
+  CodeProof,
+  SetupInput,
+  SetupProof,
+  TotpSetup,
+} from './client.ts'
+export type {
+  FactorMethod,
+  PublicAuthConfig,
+  SecondFactorMethod,
+  SecurityOverview,
+  SessionUser,
+  SignedIn,
+  SignInPolicy,
+  SignInResult,
+} from './contract.ts'
 
 const defaultClient = createAuthClient()
 
@@ -115,20 +134,26 @@ function useSending() {
 }
 
 /** 로그인이나 비밀번호 변경처럼 한 번 보내고 끝나는 것. 실패하면 `error`에 담고, 성공하면 `onDone`을 부른다. */
-export function useAuthRequest<Input, Result>(
-  request: (input: Input) => Promise<Result>,
+export function useAuthRequest<Input extends unknown[], Result>(
+  request: (...input: Input) => Promise<Result>,
   onDone: (result: Result) => void,
-): { busy: boolean; error: AuthError | null; submit(input: Input): Promise<void> } {
+): {
+  busy: boolean
+  error: AuthError | null
+  submit(...input: Input): Promise<void>
+  /** 앞의 오류를 지운다. 창을 닫았다가 다시 열 때 쓴다. */
+  clear(): void
+} {
   const { busy, run } = useSending()
   const [error, setError] = useState<AuthError | null>(null)
   const latest = useLatest({ request, onDone })
   const submit = useCallback(
-    (input: Input) =>
+    (...input: Input) =>
       run(async () => {
         setError(null)
         let result: Result
         try {
-          result = await latest.current.request(input)
+          result = await latest.current.request(...input)
         } catch (e) {
           setError(asAuthError(e))
           return
@@ -137,7 +162,7 @@ export function useAuthRequest<Input, Result>(
       }),
     [run, latest],
   )
-  return { busy, error, submit }
+  return { busy, error, submit, clear: useCallback(() => setError(null), []) }
 }
 
 export type SetupStep =
@@ -149,11 +174,15 @@ export type SetupStep =
   | 'expired'
   /** 조직과 관리자 계정을 입력받는다. */
   | 'form'
+  /** 첫 설정은 끝났고, 2단계 인증을 등록해야 로그인된다. `methods`를 `useEnrollment`에 넘긴다. */
+  | 'enroll'
 
 export type SetupState = {
   step: SetupStep
   /** `form`에서 옛 관리자 토큰이나 설정 키를 받는 칸도 그린다(`submit`의 `proof`). 옮겨 온 서버에 링크 없이 들어왔을 때다. */
   asksProof: boolean
+  /** `enroll`에서 등록할 수 있는 것. */
+  methods: FactorMethod[]
   /** 확인하지 못한 키. 입력 칸의 처음 값으로 쓰면 다시 치지 않아도 된다. */
   rejectedKey: string
   busy: boolean
@@ -170,6 +199,7 @@ export type SetupState = {
 export function useSetup(opts: {
   config: AuthPageConfig
   client?: AuthClient
+  /** 로그인까지 됐다. 2단계 인증을 등록해야 하면 부르지 않고 `enroll`로 간다. */
   onDone(user: SessionUser): void
   /** 다른 사람이 먼저 마쳤다. 로그인 화면으로 보낸다. */
   onAlreadyDone(): void
@@ -179,8 +209,9 @@ export function useSetup(opts: {
   const latest = useLatest(opts)
   const { busy, run } = useSending()
   const fromAddress = useKeyFromAddress((key) => void submitKey(key))
-  const [state, setState] = useState<{ step: SetupStep; key: string | null; rejectedKey: string; error: AuthError | null }>({
+  const [state, setState] = useState<Pick<SetupState, 'step' | 'methods' | 'rejectedKey' | 'error'> & { key: string | null }>({
     step: fromAddress ? 'checking' : adopted ? 'form' : 'key',
+    methods: [],
     key: null,
     rejectedKey: '',
     error: null,
@@ -192,7 +223,7 @@ export function useSetup(opts: {
       if (error.kind === 'setup_completed') return latest.current.onAlreadyDone()
       // 옮겨 온 서버는 키 대신 옛 토큰을 넣을 수 있어 막다른 화면을 보이지 않는다.
       const step = adopted ? 'form' : error.kind === 'setup_key_expired' ? 'expired' : 'key'
-      setState({ step, key: null, rejectedKey: key, error })
+      setState({ step, methods: [], key: null, rejectedKey: key, error })
     },
     [adopted, latest],
   )
@@ -201,7 +232,7 @@ export function useSetup(opts: {
     async (key: string, left: () => boolean = () => false) => {
       try {
         await client.checkSetup({ key })
-        if (!left()) setState({ step: 'form', key, rejectedKey: '', error: null })
+        if (!left()) setState({ step: 'form', methods: [], key, rejectedKey: '', error: null })
       } catch (e) {
         if (!left()) failed(e, key)
       }
@@ -224,9 +255,9 @@ export function useSetup(opts: {
         setState((s) => ({ ...s, error: null }))
         const key = state.key ?? (adopted && !looksLikeKey(typed) ? null : typed)
         const proof: SetupProof = key === null ? { previousToken: typed.trim() } : { key }
-        let user: SessionUser
+        let result: SignInResult
         try {
-          user = await client.finishSetup(proof, input)
+          result = await client.finishSetup(proof, input)
         } catch (e) {
           const error = asAuthError(e)
           const ofProof = ['setup_key_invalid', 'setup_key_expired', 'previous_token_invalid', 'setup_completed'].includes(error.kind)
@@ -234,13 +265,16 @@ export function useSetup(opts: {
           else setState((s) => ({ ...s, error }))
           return
         }
-        latest.current.onDone(user)
+        if (result.status === 'signed_in') return latest.current.onDone(result.user)
+        // 방금 만든 계정이라 이미 켜져 있을 수는 없다.
+        const methods = result.status === 'second_factor_setup_required' ? result.methods : []
+        setState({ step: 'enroll', methods, key: null, rejectedKey: '', error: null })
       }),
     [run, state.key, adopted, client, failed, latest],
   )
 
-  const { step, key, rejectedKey, error } = state
-  return { step, asksProof: step === 'form' && key === null, rejectedKey, busy, error, submitKey, submit }
+  const { step, methods, key, rejectedKey, error } = state
+  return { step, asksProof: step === 'form' && key === null, methods, rejectedKey, busy, error, submitKey, submit }
 }
 
 export type RecoveryState = {
@@ -248,6 +282,8 @@ export type RecoveryState = {
   step: 'checking' | 'key' | 'form'
   /** `form`에서 누구의 비밀번호인지 보인다. */
   username: string
+  /** `form`에서 알린다. 비밀번호를 정하면 인증 앱, 복구 코드, 패스키가 모두 지워진다. */
+  resetsSecondFactor: boolean
   rejectedKey: string
   busy: boolean
   error: AuthError | null
@@ -261,9 +297,12 @@ export function useRecovery(opts: { client?: AuthClient; onDone(username: string
   const latest = useLatest(opts)
   const { busy, run } = useSending()
   const fromAddress = useKeyFromAddress((key) => void submitKey(key))
-  const [state, setState] = useState<Pick<RecoveryState, 'step' | 'username' | 'rejectedKey' | 'error'> & { key: string }>({
+  const [state, setState] = useState<
+    Pick<RecoveryState, 'step' | 'username' | 'resetsSecondFactor' | 'rejectedKey' | 'error'> & { key: string }
+  >({
     step: fromAddress ? 'checking' : 'key',
     username: '',
+    resetsSecondFactor: false,
     key: '',
     rejectedKey: '',
     error: null,
@@ -272,10 +311,10 @@ export function useRecovery(opts: { client?: AuthClient; onDone(username: string
   const check = useCallback(
     async (key: string, left: () => boolean = () => false) => {
       try {
-        const { username } = await client.checkRecovery(key)
-        if (!left()) setState({ step: 'form', username, key, rejectedKey: '', error: null })
+        const { username, resetsSecondFactor } = await client.checkRecovery(key)
+        if (!left()) setState({ step: 'form', username, resetsSecondFactor, key, rejectedKey: '', error: null })
       } catch (e) {
-        if (!left()) setState({ step: 'key', username: '', key: '', rejectedKey: key, error: asAuthError(e) })
+        if (!left()) setState({ step: 'key', username: '', resetsSecondFactor: false, key: '', rejectedKey: key, error: asAuthError(e) })
       }
     },
     [client],
@@ -299,7 +338,7 @@ export function useRecovery(opts: { client?: AuthClient; onDone(username: string
         } catch (e) {
           const error = asAuthError(e)
           if (error.kind === 'recovery_key_invalid') {
-            setState({ step: 'key', username: '', key: '', rejectedKey: state.key, error })
+            setState({ step: 'key', username: '', resetsSecondFactor: false, key: '', rejectedKey: state.key, error })
           } else {
             setState((s) => ({ ...s, error }))
           }
@@ -310,6 +349,300 @@ export function useRecovery(opts: { client?: AuthClient; onDone(username: string
     [run, client, state.key, state.username, latest],
   )
 
-  const { step, username, rejectedKey, error } = state
-  return { step, username, rejectedKey, busy, error, submitKey, submit }
+  const { step, username, resetsSecondFactor, rejectedKey, error } = state
+  return { step, username, resetsSecondFactor, rejectedKey, busy, error, submitKey, submit }
+}
+
+/** 이 브라우저에서 쓸 수 없는 패스키는 권하지 않는다. 그것밖에 없으면 남긴다. 누르면 까닭을 알린다. */
+function usable<M extends string>(client: AuthClient, methods: readonly M[]): M[] {
+  const rest = methods.filter((m) => m !== 'passkey' || client.supportsPasskeys())
+  return rest.length > 0 ? rest : [...methods]
+}
+
+export type SignInStep =
+  /** 사용자 이름과 비밀번호. */
+  | 'password'
+  /** 켜 둔 2단계 인증. `methods`에 있는 것만 그린다. */
+  | 'second_factor'
+  /** 복구 코드를 입력받는다. */
+  | 'recovery_code'
+  /** 2단계 인증을 등록해야 로그인된다. `enrollable`을 `useEnrollment`에 넘긴다. */
+  | 'enroll'
+  /** 로그인은 됐지만 복구 코드가 하나도 없어 새로 발급했다. `recoveryCodes`를 보이고 `finish`를 부른다. */
+  | 'recovery_codes'
+
+export type SignInState = {
+  step: SignInStep
+  methods: SecondFactorMethod[]
+  enrollable: FactorMethod[]
+  recoveryCodes: string[]
+  busy: boolean
+  error: AuthError | null
+  submitPassword(input: { login?: string; password: string }): Promise<void>
+  submitCode(code: string): Promise<void>
+  submitRecoveryCode(code: string): Promise<void>
+  /** 누른 처리 안에서 바로 부른다. 늦으면 브라우저가 창을 열지 않는다. */
+  signInWithPasskey(): Promise<void>
+  /** 코드와 복구 코드의 화면을 오간다. */
+  show(step: 'second_factor' | 'recovery_code'): void
+  /** 비밀번호부터 다시. `error`는 그 화면에 보인다. */
+  startOver(error?: AuthError): void
+  /** 복구 코드를 보관했다. */
+  finish(): void
+}
+
+/** 로그인. 로그인이 끝났을 때만 `onDone`을 부른다. 복구 코드로 들어왔으면 남은 수를 함께 준다. 하나도 안 남았으면 새로 발급해 먼저 보인다. */
+export function useSignIn(opts: {
+  client?: AuthClient
+  onDone(user: SessionUser, more: { recoveryCodesLeft: number | null }): void
+}): SignInState {
+  const { client = defaultClient } = opts
+  const latest = useLatest(opts)
+  const { busy, run } = useSending()
+  const [state, setState] = useState<
+    Pick<SignInState, 'step' | 'methods' | 'enrollable' | 'recoveryCodes' | 'error'> & { user: SessionUser | null }
+  >(AT_PASSWORD)
+
+  const startOver = useCallback((error: AuthError | null = null) => setState({ ...AT_PASSWORD, error }), [])
+
+  const send = useCallback(
+    (request: () => Promise<SignInResult>, withRecoveryCode = false) =>
+      run(async () => {
+        setState((s) => ({ ...s, error: null }))
+        let result: SignInResult
+        try {
+          result = await request()
+        } catch (e) {
+          const error = asAuthError(e)
+          if (error.kind === 'sign_in_expired') startOver(error)
+          else setState((s) => ({ ...s, error }))
+          return
+        }
+        if (result.status === 'signed_in') {
+          const { user, recoveryCodesLeft: left } = result
+          if (left === 0) {
+            // 이미 로그인됐다. 코드를 만들지 못해도 막지 않는다. 다음 로그인이나 계정 보안에서 다시 만든다.
+            const recoveryCodes = await client.newRecoveryCodes().catch(() => null)
+            if (recoveryCodes) return setState({ ...AT_PASSWORD, step: 'recovery_codes', recoveryCodes, user })
+          }
+          return latest.current.onDone(user, { recoveryCodesLeft: withRecoveryCode || left === 0 ? (left ?? null) : null })
+        }
+        setState(
+          result.status === 'second_factor_required'
+            ? { ...AT_PASSWORD, step: 'second_factor', methods: usable(client, result.methods) }
+            : { ...AT_PASSWORD, step: 'enroll', enrollable: result.methods },
+        )
+      }),
+    [run, client, latest, startOver],
+  )
+
+  const { user, ...shown } = state
+  return {
+    ...shown,
+    busy,
+    submitPassword: useCallback((input) => send(() => client.signIn(input)), [send, client]),
+    submitCode: useCallback((code) => send(() => client.secondStep({ code })), [send, client]),
+    submitRecoveryCode: useCallback((recoveryCode) => send(() => client.secondStep({ recoveryCode }), true), [send, client]),
+    signInWithPasskey: useCallback(() => send(() => client.signInWithPasskey()), [send, client]),
+    show: useCallback((step) => setState((s) => ({ ...s, step, error: null })), []),
+    startOver,
+    finish: useCallback(() => user && latest.current.onDone(user, { recoveryCodesLeft: null }), [user, latest]),
+  }
+}
+
+const AT_PASSWORD = { step: 'password' as const, methods: [], enrollable: [], recoveryCodes: [], user: null, error: null }
+
+export type EnrollmentStep =
+  /** `methods` 가운데 고른다. */
+  | 'choose'
+  /** 인증 앱에 `totp`를 넣고 코드로 확인한다. */
+  | 'totp'
+  /** 복구 코드를 보인다. 지금만 볼 수 있다. */
+  | 'recovery_codes'
+
+export type EnrollmentState = {
+  step: EnrollmentStep
+  methods: FactorMethod[]
+  /** `uri`를 QR 코드로 그리고, `secret`은 직접 입력할 수 있게 글자로 보인다. */
+  totp: Pick<TotpSetup, 'secret' | 'uri'> | null
+  recoveryCodes: string[]
+  busy: boolean
+  error: AuthError | null
+  startTotp(): Promise<void>
+  submitCode(code: string): Promise<void>
+  /** 누른 처리 안에서 바로 부른다. 이름을 주지 않으면 기기의 종류로 짓는다. */
+  addPasskey(name?: string): Promise<void>
+  back(): void
+  /** 복구 코드를 보관했다. */
+  finish(): void
+}
+
+/**
+ * 2단계 인증이나 패스키의 등록. 로그인과 첫 설정의 `enroll`, 첫 설정 뒤의 패스키 권유, 계정 보안에서 함께 쓴다.
+ * 복구 코드가 나오면 `finish`까지 `onDone`을 미룬다. 이미 로그인된 것이라 화면을 닫아도 로그인은 남지만 코드는 다시 볼 수 없다.
+ */
+export function useEnrollment(opts: {
+  methods: readonly FactorMethod[]
+  /** 계정 보안에서는 `useConfirmation`의 것을 준다. */
+  client?: AuthClient
+  onDone(user: SessionUser): void
+  /** 등록하는 동안 로그인이 끝났다. 로그인 화면으로 보낸다(`useSignIn`의 `startOver`). */
+  onExpired(error: AuthError): void
+}): EnrollmentState {
+  const { client = defaultClient } = opts
+  const latest = useLatest(opts)
+  const { busy, run } = useSending()
+  const [state, setState] = useState<{ step: EnrollmentStep; totp: TotpSetup | null; done: SignedIn | null; error: AuthError | null }>(
+    AT_CHOICE,
+  )
+
+  const send = useCallback(
+    (work: () => Promise<void>) =>
+      run(async () => {
+        setState((s) => ({ ...s, error: null }))
+        try {
+          await work()
+        } catch (e) {
+          const error = asAuthError(e)
+          if (error.kind === 'unauthenticated') latest.current.onExpired(error)
+          else if (error.kind === 'setup_expired') setState({ ...AT_CHOICE, error })
+          else setState((s) => ({ ...s, error }))
+        }
+      }),
+    [run, latest],
+  )
+
+  const added = useCallback(
+    (result: SignedIn) => {
+      if (result.recoveryCodes?.length) setState({ step: 'recovery_codes', totp: null, done: result, error: null })
+      else latest.current.onDone(result.user)
+    },
+    [latest],
+  )
+
+  const { step, totp, done, error } = state
+  return {
+    step,
+    methods: usable(client, opts.methods),
+    totp,
+    recoveryCodes: done?.recoveryCodes ?? [],
+    busy,
+    error,
+    startTotp: useCallback(
+      () =>
+        send(async () => {
+          const setup = await client.startTotp()
+          setState({ step: 'totp', totp: setup, done: null, error: null })
+        }),
+      [send, client],
+    ),
+    submitCode: useCallback(
+      (code) => send(async () => added(await client.addTotp({ state: totp?.state ?? '', code }))),
+      [send, added, client, totp],
+    ),
+    addPasskey: useCallback((name = deviceName()) => send(async () => added(await client.addPasskey(name))), [send, added, client]),
+    back: useCallback(() => setState(AT_CHOICE), []),
+    finish: useCallback(() => done && latest.current.onDone(done.user), [done, latest]),
+  }
+}
+
+const AT_CHOICE = { step: 'choose' as const, totp: null, done: null, error: null }
+
+type ConfirmationProof = Parameters<AuthClient['confirm']>[0]
+
+export type ConfirmationState = {
+  /** 바꾸는 요청을 이것으로 보낸다. 본인 확인이 필요하면 `asking`이 되고, 확인하면 하던 요청을 마저 한다. */
+  client: AuthClient
+  /** 본인 확인 창을 그린다. */
+  asking: boolean
+  busy: boolean
+  error: AuthError | null
+  /** 2단계 인증이 켜진 계정이면 코드나 복구 코드도 함께 보낸다. */
+  submit(proof: ConfirmationProof): Promise<void>
+  submitPasskey(): Promise<void>
+  /** 그만둔다. 하던 요청은 `confirmation_required`로 실패한다. */
+  cancel(): void
+}
+
+/** 계정 보안을 바꿀 때의 본인 확인. 로그인한 지 10분이 안 됐으면 묻지 않는다. */
+export function useConfirmation(opts: { client?: AuthClient } = {}): ConfirmationState {
+  const { client = defaultClient } = opts
+  const waiting = useRef<{ proceed(): void; giveUp(): void } | null>(null)
+  const [asking, setAsking] = useState(false)
+  const end = useCallback((how: 'proceed' | 'giveUp') => {
+    const current = waiting.current
+    waiting.current = null
+    setAsking(false)
+    current?.[how]()
+  }, [])
+  useEffect(() => () => waiting.current?.giveUp(), [])
+
+  const guarded = useMemo<AuthClient>(() => {
+    const ask = (required: AuthError) =>
+      new Promise<void>((resolve, reject) => {
+        waiting.current?.giveUp()
+        waiting.current = { proceed: resolve, giveUp: () => reject(required) }
+        setAsking(true)
+      })
+    const guard =
+      <A extends unknown[], R>(method: (...args: A) => Promise<R>) =>
+      async (...args: A): Promise<R> => {
+        try {
+          return await method(...args)
+        } catch (e) {
+          if (!(e instanceof AuthError) || e.kind !== 'confirmation_required') throw e
+          await ask(e)
+          return method(...args)
+        }
+      }
+    return {
+      ...client,
+      supportsPasskeys: () => client.supportsPasskeys(),
+      startTotp: guard(() => client.startTotp()),
+      addTotp: guard((input) => client.addTotp(input)),
+      removeTotp: guard(() => client.removeTotp()),
+      addPasskey: guard((name) => client.addPasskey(name)),
+      removePasskey: guard((id) => client.removePasskey(id)),
+      newRecoveryCodes: guard(() => client.newRecoveryCodes()),
+    }
+  }, [client])
+
+  const { busy, error, submit, clear } = useAuthRequest(
+    (proof: ConfirmationProof | 'passkey') => (proof === 'passkey' ? client.confirmWithPasskey() : client.confirm(proof)),
+    () => end('proceed'),
+  )
+  const cancel = () => {
+    clear()
+    end('giveUp')
+  }
+  return { client: guarded, asking, busy, error, submit, submitPasskey: () => submit('passkey'), cancel }
+}
+
+/** 로그인한 사람의 보안 설정. 무엇을 바꾼 뒤에는 `reload`를 부른다. */
+export function useSecurity(opts: { client?: AuthClient } = {}): {
+  /** 처음 불러오는 동안은 null. 다시 불러오는 동안과 실패했을 때는 앞의 것이 남는다. */
+  overview: SecurityOverview | null
+  error: AuthError | null
+  reload(): Promise<void>
+} {
+  const { client = defaultClient } = opts
+  const [state, setState] = useState<{ overview: SecurityOverview | null; error: AuthError | null }>({ overview: null, error: null })
+  const load = useCallback(
+    async (left: () => boolean = () => false) => {
+      try {
+        const overview = await client.security()
+        if (!left()) setState({ overview, error: null })
+      } catch (e) {
+        const error = asAuthError(e)
+        if (!left()) setState((s) => ({ ...s, error }))
+      }
+    },
+    [client],
+  )
+  useEffect(() => {
+    let left = false
+    void load(() => left)
+    return () => void (left = true)
+  }, [load])
+  return { ...state, reload: useCallback(() => load(), [load]) }
 }

@@ -1,11 +1,14 @@
 import { mountCore } from '@sillplate/http/hono'
 import { startPostgres } from '@sillplate/testing'
 import { Hono } from 'hono'
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { Auth, AuthOptions } from '../src/auth.ts'
 import { AuthError, createAuthClient, httpsAddress, looksLikeKey } from '../src/client.ts'
+import type { AuthClientOptions } from '../src/client.ts'
 import { mountAuth } from '../src/hono.ts'
-import { jar, PASSWORD, PUBLIC_URL, rolesDatabase, SETUP, startAuth } from './helpers.ts'
+import { deviceName } from '../src/webauthn.ts'
+import { browserCredentials, SoftwarePasskey } from './authenticator.ts'
+import { authenticatorClock, jar, PASSWORD, PUBLIC_URL, rolesDatabase, SECOND_FACTOR, SETUP, startAuth } from './helpers.ts'
 import type { TestDb } from './helpers.ts'
 
 /** 실패한 것을 돌려준다. 성공하면 시험이 떨어진다. */
@@ -36,12 +39,13 @@ describe('the client and the routes of the server agree', () => {
   })
 
   /** 브라우저 하나. 쿠키를 들고 있고 같은 화면에서 보낸 머리말을 붙인다. */
-  function browser(auth: Auth) {
+  function browser(auth: Auth, more: AuthClientOptions = {}) {
     const app = new Hono()
     mountCore(app, { publicConfig: async () => ({ publicUrl: PUBLIC_URL, ...(await auth.publicConfig()) }), readiness: [] })
     mountAuth(app, auth)
     let sets: string[][] = []
     const client = createAuthClient({
+      ...more,
       fetch: async (input, init) => {
         const headers = new Headers(init?.headers)
         headers.set('origin', PUBLIC_URL)
@@ -82,7 +86,10 @@ describe('the client and the routes of the server agree', () => {
     })
 
     const input = { ...SETUP, signInPolicy: 'password' as const }
-    expect(await page.finishSetup({ key: key() }, input)).toMatchObject({ username: 'owner.one', role: 'admin', email: null })
+    expect(await page.finishSetup({ key: key() }, input)).toMatchObject({
+      status: 'signed_in',
+      user: { username: 'owner.one', role: 'admin', email: null },
+    })
     expect(await page.session()).toMatchObject({ username: 'owner.one' })
     expect((await page.config()).setup).toEqual({ required: false })
     expect((await failure(page.finishSetup({ key: key() }, input))).kind).toBe('setup_completed')
@@ -98,7 +105,10 @@ describe('the client and the routes of the server agree', () => {
     expect((await failure(page.changePassword({ currentPassword: 'a', newPassword: 'b' }))).kind).toBe('unauthenticated')
 
     expect((await failure(page.signIn({ login: 'owner.one', password: PASSWORD }))).kind).toBe('invalid_credentials')
-    expect(await page.signIn({ login: 'Owner.One', password: 'another good password' })).toMatchObject({ username: 'owner.one' })
+    expect(await page.signIn({ login: 'Owner.One', password: 'another good password' })).toMatchObject({
+      status: 'signed_in',
+      user: { username: 'owner.one' },
+    })
 
     const link = await auth.createRecoveryLink('owner.one')
     expect(await page.checkRecovery(link.key)).toMatchObject({ username: 'owner.one' })
@@ -116,7 +126,56 @@ describe('the client and the routes of the server agree', () => {
     expect(wrong).toMatchObject({ kind: 'previous_token_invalid', status: 401 })
     expect(wrong.message).toContain('관리자 토큰이 올바르지 않습니다')
     expect((await failure(page.checkSetup({ key: 'AAAAA-AAAAA-AAAAA-AAAAA' }))).kind).toBe('setup_key_invalid')
-    expect(await page.finishSetup({ previousToken: 'right' }, { ...SETUP, signInPolicy: 'password' })).toMatchObject({ role: 'admin' })
+    expect(await page.finishSetup({ previousToken: 'right' }, { ...SETUP, signInPolicy: 'password' })).toMatchObject({
+      user: { role: 'admin' },
+    })
+  })
+
+  it('through a second factor: the app, the recovery codes and a passkey', async () => {
+    const clock = authenticatorClock()
+    const { auth, key } = await start({ secondFactor: SECOND_FACTOR })
+    const device = new SoftwarePasskey(PUBLIC_URL)
+    const page = browser(auth, { credentials: browserCredentials(device) })
+    const login = { login: 'owner.one', password: PASSWORD }
+
+    const setup = await page.finishSetup({ key: key() }, { ...SETUP, signInPolicy: 'password_and_second_factor' })
+    expect(setup).toEqual({ status: 'second_factor_setup_required', methods: ['totp', 'passkey'] })
+    expect(await page.session()).toBeNull()
+    const app = await page.startTotp()
+    expect(app.uri).toContain(app.secret)
+    expect((await failure(page.addTotp({ state: app.state, code: '000000' }))).kind).toBe('second_factor_invalid')
+    const added = await page.addTotp({ state: app.state, code: clock.next(app.secret) })
+    expect(added).toMatchObject({ status: 'signed_in', user: { username: 'owner.one' } })
+    expect(added.recoveryCodes).toHaveLength(10)
+
+    expect((await page.addPasskey('MacBook')).recoveryCodes).toBeNull()
+    expect((await failure(page.addPasskey('again'))).kind).toBe('passkey_taken')
+    const overview = await page.security()
+    expect(overview).toMatchObject({
+      required: true,
+      confirmed: true,
+      recoveryCodesLeft: 10,
+      passkeys: [{ name: 'MacBook', lastUsedAt: null }],
+    })
+    expect(new Date(overview.totp!.createdAt).getTime()).toBeGreaterThan(0)
+    await page.signOut()
+
+    expect(await page.signIn(login)).toEqual({ status: 'second_factor_required', methods: ['totp', 'recovery_code', 'passkey'] })
+    expect((await failure(page.secondStep({ code: '000000' }))).kind).toBe('second_factor_invalid')
+    expect(await page.secondStep({ recoveryCode: added.recoveryCodes![0]! })).toMatchObject({ status: 'signed_in', recoveryCodesLeft: 9 })
+    await page.signOut()
+    expect((await failure(page.secondStep({ code: '000000' }))).kind).toBe('sign_in_expired')
+    expect(await page.signInWithPasskey()).toMatchObject({ status: 'signed_in', user: { username: 'owner.one' } })
+
+    clock.advance(11 * 60_000)
+    expect((await page.security()).confirmed).toBe(false)
+    expect((await failure(page.newRecoveryCodes())).kind).toBe('confirmation_required')
+    await page.confirm({ password: PASSWORD, code: clock.next(app.secret) })
+    expect(await page.newRecoveryCodes()).toHaveLength(10)
+    clock.advance(11 * 60_000)
+    await page.confirmWithPasskey()
+    await page.removeTotp()
+    expect((await failure(page.removePasskey(overview.passkeys[0]!.id))).kind).toBe('last_second_factor')
   })
 })
 
@@ -151,9 +210,17 @@ describe('what a person is told', () => {
   })
 
   it('nothing is taken for a sign-in unless the server says so', async () => {
-    for (const body of ['{}', '<html></html>', problem({ status: 'second_factor_required', user: { id: 'u1' } })]) {
+    for (const body of [
+      '{}',
+      '<html></html>',
+      problem({ status: 'signed_in' }),
+      problem({ status: 'something_new', user: { id: 'u1' } }),
+    ]) {
       expect((await failure(answering(200, body).signIn({ login: 'a', password: 'b' }))).kind, body).toBe('unexpected')
     }
+    // 둘째 단계가 끝났는데 또 둘째 단계라고 하면 로그인이 아니다.
+    const again = problem({ status: 'second_factor_required', methods: ['totp'] })
+    expect((await failure(answering(200, again).secondStep({ code: '123456' }))).kind).toBe('unexpected')
     expect((await failure(answering(200, '{}').config())).kind).toBe('unexpected')
   })
 
@@ -169,6 +236,52 @@ describe('what a person is told', () => {
     const e = await failure(answering(500, 'secret echo: hunter2').signIn({ login: 'a', password: 'hunter2' }))
     expect(`${e.message} ${JSON.stringify(e)} ${String(e.cause)}`).not.toContain('hunter2')
   })
+})
+
+describe('a passkey in the browser', () => {
+  const state = 'state'
+  const signInOptions = { challenge: 'AAAA', rpId: 'stamp.example.com', userVerification: 'required' }
+  const creation = { challenge: 'AAAA', rp: { name: 'x' }, user: { id: 'dTE', name: 'mina', displayName: 'mina' }, pubKeyCredParams: [] }
+  const refusing = (e: unknown, options: object = signInOptions) =>
+    createAuthClient({
+      fetch: async () => new Response(JSON.stringify({ options, state })),
+      credentials: { create: () => Promise.reject(e), get: () => Promise.reject(e) },
+    })
+
+  it('tells a cancelled prompt from a browser that cannot do it', async () => {
+    const error = (name: string) => new DOMException('The operation failed.', name)
+    for (const name of ['NotAllowedError', 'AbortError']) {
+      expect((await failure(refusing(error(name)).signInWithPasskey())).kind, name).toBe('passkey_cancelled')
+    }
+    // 다른 주소로 연 화면이거나 지원하지 않는 기기다.
+    for (const name of ['SecurityError', 'NotSupportedError']) {
+      expect((await failure(refusing(error(name)).signInWithPasskey())).kind, name).toBe('passkey_unavailable')
+    }
+    expect((await failure(refusing(error('InvalidStateError'), creation).addPasskey('x'))).kind).toBe('passkey_taken')
+    await expect(refusing(new TypeError('bug')).signInWithPasskey()).rejects.toThrow('bug')
+  })
+
+  it('says so before it asks the server when the browser has none, as on an http page', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>()
+    const e = await failure(createAuthClient({ fetch }).signInWithPasskey())
+    expect(e).toMatchObject({ kind: 'passkey_unavailable', status: null })
+    expect(fetch).not.toHaveBeenCalled()
+  })
+})
+
+it('deviceName names the place where the passkey was made', () => {
+  const mac = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15'
+  for (const [userAgent, touch, name] of [
+    ['Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X)', 5, 'iPhone'],
+    [mac, 0, 'Mac'],
+    [mac, 5, 'iPad'], // iPadOS는 Mac이라고 답한다.
+    ['Mozilla/5.0 (Linux; Android 16; Pixel 9)', 5, 'Android'],
+    ['Mozilla/5.0 (Windows NT 10.0; Win64; x64)', 10, 'Windows'],
+    ['Mozilla/5.0 (X11; Linux x86_64)', 0, 'Linux'],
+    ['something', 0, '패스키'],
+  ] as const) {
+    expect(deviceName({ userAgent, maxTouchPoints: touch }), userAgent).toBe(name)
+  }
 })
 
 describe('httpsAddress', () => {

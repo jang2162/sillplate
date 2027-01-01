@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { KeyLimiter, LoginLimiter } from '../src/limits.ts'
+import { CodeLimiter, KeyLimiter, LoginLimiter } from '../src/limits.ts'
 
 const MINUTE = 60_000
 function clock() {
@@ -89,5 +89,47 @@ describe('KeyLimiter', () => {
     const l = new KeyLimiter(clock().now)
     for (let i = 0; i < 100; i++) expect(l.wrong('172.18.0.5')).toBe(0)
     expect(l.wrong('172.18.0.5')).toBeGreaterThan(0)
+  })
+})
+
+describe('CodeLimiter', () => {
+  const PUBLIC = '203.0.113.9'
+  const fail = (l: CodeLimiter, n: number, attempt: { account: string; address?: string; browser?: string }) =>
+    Array.from({ length: n }, () => l.begin({ address: PUBLIC, ...attempt }).ok)
+
+  it('stops an address after ten wrong codes', () => {
+    const t = clock()
+    const l = new CodeLimiter(t.now)
+    expect(fail(l, 11, { account: 'a' })).toEqual([...Array(10).fill(true), false])
+    expect(fail(l, 1, { account: 'b' })).toEqual([true])
+    t.advance(15 * MINUTE)
+    expect(fail(l, 1, { account: 'a' })).toEqual([true])
+  })
+
+  it('adds up all strangers for a day, so that changing the address does not help', () => {
+    const t = clock()
+    const l = new CodeLimiter(t.now)
+    for (let i = 0; i < 30; i++) expect(l.begin({ account: 'a', address: `198.51.100.${i}` }).ok).toBe(true)
+    const stopped = l.begin({ account: 'a', address: '192.0.2.1' })
+    expect(stopped).toEqual({ ok: false, retryAfterMs: 24 * 60 * MINUTE })
+    t.advance(24 * 60 * MINUTE)
+    expect(l.begin({ account: 'a', address: '192.0.2.1' }).ok).toBe(true)
+  })
+
+  it('counts a browser that signed in before on its own', () => {
+    const l = new CodeLimiter(clock().now)
+    for (let i = 0; i < 30; i++) l.begin({ account: 'a', address: `198.51.100.${i}` })
+    expect(fail(l, 11, { account: 'a', browser: 'mine' })).toEqual([...Array(10).fill(true), false])
+  })
+
+  it('reserves the attempt first and gives back only its own slot', () => {
+    const l = new CodeLimiter(clock().now)
+    expect(fail(l, 9, { account: 'a' }).every(Boolean)).toBe(true)
+    for (let i = 0; i < 40; i++) {
+      const a = l.begin({ account: 'a', address: PUBLIC })
+      if (!a.ok) throw new Error('blocked')
+      a.release()
+    }
+    expect(fail(l, 2, { account: 'a' })).toEqual([true, false])
   })
 })

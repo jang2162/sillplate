@@ -78,7 +78,7 @@ describe('reference-app server', () => {
       deploymentMode: 'selfhost',
       publicUrl: 'https://ref.example.test',
       greeting: 'hello',
-      auth: { setup: { required: false }, methods: ['password'], secondFactors: [], singleAccount: false },
+      auth: { setup: { required: false }, methods: ['password'], secondFactors: ['totp', 'passkey'], singleAccount: false },
     })
   })
 

@@ -6,6 +6,7 @@ import { HttpProblem, toProblemBody } from '@sillplate/http'
 import pg from 'pg'
 import { onTestFinished, vi } from 'vitest'
 import { createAuth } from '../src/auth.ts'
+import { totpCode } from '../src/totp.ts'
 import type { Auth, AuthEvent, AuthOptions } from '../src/auth.ts'
 import type { PasswordFormat } from '../src/types.ts'
 import type { AuthRequest } from '../src/request.ts'
@@ -130,6 +131,16 @@ export type TestAuth = {
   key(): string
 }
 
+/** 포트를 잡았지만 `announceSetup`을 아직 부르지 않은 서버. */
+export const silentAuth = (db: TestDb, extra: Partial<AuthOptions> = {}, config: Partial<AuthOptions['config']> = {}): Auth =>
+  createAuth({
+    pool: db.pool,
+    config: { PUBLIC_URL, DEPLOYMENT_MODE: 'selfhost', AUTH_SECRET: SECRET, ...config },
+    service: { name: 'mintage-stamp', command: 'mintage-server' },
+    previous: { password: FAST },
+    ...extra,
+  })
+
 /** 서버 하나를 띄운 것과 같다. 로그에 나온 마지막 키를 `key()`로 읽는다. */
 export async function startAuth(
   db: TestDb,
@@ -139,15 +150,11 @@ export async function startAuth(
   const log: string[] = []
   const warnings: string[] = []
   const events: AuthEvent[] = []
-  const auth = createAuth({
-    pool: db.pool,
-    config: { PUBLIC_URL, DEPLOYMENT_MODE: 'selfhost', AUTH_SECRET: SECRET, ...config },
-    service: { name: 'mintage-stamp', command: 'mintage-server' },
-    previous: { password: FAST },
-    onWarning: (message) => warnings.push(message),
-    onEvent: (event) => void events.push(event),
-    ...extra,
-  })
+  const auth = silentAuth(
+    db,
+    { onWarning: (message) => warnings.push(message), onEvent: (event) => void events.push(event), ...extra },
+    config,
+  )
   await auth.announceSetup((line) => log.push(line))
   const key = () => [...log.join('\n').matchAll(/\/setup#([0-9A-Z-]{23})$/gm)].at(-1)?.[1] ?? 'no-key-in-log'
   return { auth, log, warnings, events, call: client(auth), key }
@@ -171,4 +178,41 @@ export function recordQueries(): () => string[] {
     spy.mock.calls.map(([query, values]) =>
       JSON.stringify([(query as { text?: string }).text ?? query, (query as { values?: unknown }).values ?? values]),
     )
+}
+
+export const SECOND_FACTOR = { encryptionKeys: `k1:${Buffer.alloc(32, 7).toString('base64')}` }
+
+/** 시계를 30초씩 밀며 인증 앱의 다음 코드를 낸다. 쓴 코드는 다시 받지 않으므로 시험마다 새 코드가 필요하다. */
+export function authenticatorClock() {
+  vi.useFakeTimers({ toFake: ['Date'], now: Date.now() })
+  onTestFinished(() => void vi.useRealTimers())
+  const advance = (ms: number) => void vi.setSystemTime(Date.now() + ms)
+  return {
+    advance,
+    /** `secret`은 `totp/setup`이 준 base32 글자다. */
+    next(secret: string): string {
+      advance(30_000)
+      return totpCode(fromBase32(secret), Math.floor(Date.now() / 30_000))
+    },
+  }
+}
+
+function fromBase32(text: string): Buffer {
+  const bits = Array.from(text, (c) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(c).toString(2).padStart(5, '0')).join('')
+  return Buffer.from((bits.match(/.{8}/g) ?? []).map((byte) => Number.parseInt(byte, 2)))
+}
+
+/** 첫 설정을 마치고 인증 앱까지 켠 서버. */
+export async function secondFactorAuth(db: TestDb, extra: Partial<AuthOptions> = {}) {
+  const clock = authenticatorClock()
+  const started = await completedAuth(db, { secondFactor: SECOND_FACTOR, ...extra })
+  const { body } = await started.call.post('/api/auth/totp/setup', {}, { cookie: started.cookie })
+  const turnedOn = await started.call.post(
+    '/api/auth/totp',
+    { state: body.state, code: clock.next(body.secret) },
+    { cookie: started.cookie },
+  )
+  if (turnedOn.status !== 200) throw new Error(`totp failed: ${JSON.stringify(turnedOn.body)}`)
+  const secret: string = body.secret
+  return { ...started, clock, secret, recoveryCodes: turnedOn.body.recoveryCodes as string[], code: () => clock.next(secret) }
 }

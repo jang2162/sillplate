@@ -1,3 +1,5 @@
+import { createHmac } from 'node:crypto'
+
 /**
  * 떠 있는 서버를 밖에서 두드려 docs/guides/setup-contract.md 「첫 설정 계약」을 지키는지 본다.
  * HTTP와 로그와 명령만 쓰므로 서버의 언어를 가리지 않는다.
@@ -109,6 +111,8 @@ export async function checkSetupContract(target: SetupContractTarget): Promise<s
   let firstKey = ''
   let key = ''
   let cookie = ''
+  /** 복구를 마친 브라우저의 쿠키. */
+  let browser = ''
 
   await step('공개 설정이 첫 설정이 필요하다고 알린다', async () => {
     const { json } = await send('GET', '/api/config')
@@ -283,17 +287,113 @@ export async function checkSetupContract(target: SetupContractTarget): Promise<s
     expectStatus(await session(jar(recovered.cookies)), 401)
     expect((await post('/api/auth/recover', { key: recoveryKey, password: PASSWORDS[1] })).status !== 204, '복구 키를 두 번 쓸 수 있습니다')
     // 막혀 있던 이 브라우저도 복구를 마치면 들어온다.
-    const back = await signIn(PASSWORDS[2], jar(recovered.cookies))
+    browser = jar(recovered.cookies)
+    const back = await signIn(PASSWORDS[2], browser)
     expectStatus(back, 200)
     const out = await post('/api/auth/sign-out', undefined, jar(back.cookies))
     expectStatus(out, 204)
     expectStatus(await session(jar(back.cookies)), 401)
   })
 
+  const secrets: string[] = []
+  const { json: config } = await send('GET', '/api/config')
+  // 2단계 인증은 내놓는 서버만 본다.
+  if (config.auth?.secondFactors?.includes('totp')) {
+    const secondStep = (body: Json, from: Reply) => post('/api/auth/sign-in/second-factor', body, jar([...from.cookies]))
+    const expectSecondStep = async (reply: Reply) => {
+      expect(reply.status === 200 && reply.json.status === 'second_factor_required', `둘째 단계를 묻지 않습니다: ${reply.text}`)
+      expect(reply.json.user === undefined, '로그인하지 않은 답에 계정이 있습니다')
+      expectProblem(await session(jar(reply.cookies)), 401, 'unauthenticated')
+      for (const path of protectedPaths) {
+        expectProblem(await send('GET', path, { cookie: jar(reply.cookies) }), 401, 'unauthenticated')
+      }
+    }
+    let secret = ''
+    let codes: string[] = []
+    let known = ''
+
+    await step('인증 앱은 코드로 확인해야 켜진다', async () => {
+      // 복구를 마친 브라우저의 표시가 있어야 앞에서 다 쓴 한도에 막히지 않는다.
+      const signedIn = await signIn(PASSWORDS[2], browser)
+      known = jar([...signedIn.cookies])
+      const setup = await post('/api/auth/totp/setup', undefined, known)
+      expectStatus(setup, 200)
+      secret = setup.json.secret
+      expect(
+        setup.json.uri?.startsWith('otpauth://totp/') && setup.json.uri.includes(secret),
+        'uri가 secret을 담은 otpauth 주소가 아닙니다',
+      )
+      const { state } = setup.json
+      const wrong = await post('/api/auth/totp', { state, code: otherCode(secret) }, known)
+      expectProblem(wrong, 401, 'unauthenticated', 'second_factor_invalid')
+      const on = await post('/api/auth/totp', { state, code: totp(secret, -1) }, known)
+      expectStatus(on, 200)
+      codes = on.json.recoveryCodes ?? []
+      expect(codes.length >= 8 && new Set(codes).size === codes.length, '복구 코드가 여덟 개가 안 되거나 겹칩니다')
+      secrets.push(secret, ...codes)
+    })
+
+    await step('2단계 인증을 켜면 비밀번호만으로 열리지 않는다', async () => {
+      const reply = await signIn(PASSWORDS[2], known)
+      await expectSecondStep(reply)
+      expectProblem(await secondStep({ code: otherCode(secret) }, reply), 401, 'unauthenticated', 'second_factor_invalid')
+      const done = await secondStep({ code: totp(secret, 0) }, reply)
+      expect(done.status === 200 && done.json.status === 'signed_in', `맞는 코드로 로그인되지 않습니다: ${done.text}`)
+      expectStatus(await session(jar(done.cookies)), 200)
+    })
+
+    await step('코드와 복구 코드는 한 번만 통한다', async () => {
+      const reply = await signIn(PASSWORDS[2], known)
+      expectProblem(await secondStep({ code: totp(secret, 0) }, reply), 401, 'unauthenticated', 'second_factor_invalid')
+      expectStatus(await secondStep({ recoveryCode: codes[0] }, reply), 200)
+      expectProblem(await secondStep({ recoveryCode: codes[0] }, reply), 401, 'unauthenticated', 'second_factor_invalid')
+    })
+
+    await step('틀린 비밀번호는 2단계 인증이 켜졌는지 알리지 않는다', async () => {
+      expectProblem(await signIn(PASSWORDS[0], known), 401, 'unauthenticated', 'invalid_credentials')
+    })
+
+    await step('복구 링크는 --reset-2fa일 때만 2단계 인증을 지운다', async () => {
+      const name = singleAccount ? [] : ['contract-owner']
+      const recoverWith = async (...flags: string[]) => {
+        const recoveryKey = keyIn(await target.run(['admin', 'reset-link', ...name, ...flags]), 'recover')
+        const checked = await post('/api/auth/recover/check', { key: recoveryKey })
+        expect(checked.json.resetsSecondFactor === flags.length > 0, 'resetsSecondFactor가 다릅니다')
+        const recovered = await post('/api/auth/recover', { key: recoveryKey, password: PASSWORDS[2] })
+        expectStatus(recovered, 204)
+        expectStatus(await session(jar(recovered.cookies)), 401)
+        return signIn(PASSWORDS[2], jar(recovered.cookies))
+      }
+      await expectSecondStep(await recoverWith())
+      const reply = await recoverWith('--reset-2fa')
+      expect(reply.json.status === 'signed_in', `2단계 인증이 지워지지 않았습니다: ${reply.text}`)
+      known = jar(reply.cookies)
+    })
+
+    await step('로그인 방식을 바꾸면 도는 서버가 따른다', async () => {
+      const policy = (...args: string[]) => target.run(['admin', 'sign-in-policy', ...args])
+      const shown = await policy('password-and-second-factor')
+      expect(singleAccount || shown.includes('contract-owner'), '아직 등록하지 않은 계정의 이름을 보이지 않습니다')
+      const until = Date.now() + 10_000
+      let status = 200
+      while (status !== 401 && Date.now() < until) {
+        status = (await session(known)).status
+        if (status !== 401) await new Promise((resolve) => setTimeout(resolve, 250))
+      }
+      expect(status === 401, '2단계 인증을 거치지 않은 세션이 10초 뒤에도 통합니다')
+      const reply = await signIn(PASSWORDS[2], known)
+      expect(reply.json.status === 'second_factor_setup_required', `등록을 요구하지 않습니다: ${reply.text}`)
+      expectProblem(await session(jar(reply.cookies)), 401, 'unauthenticated')
+      await policy('password')
+      const back = await signIn(PASSWORDS[2], known)
+      expect(back.json.status === 'signed_in', `비밀번호만으로 로그인되지 않습니다: ${back.text}`)
+    })
+  }
+
   await step('로그에는 안내의 키 말고 비밀값이 없다', async () => {
     const log = await target.readLog()
     expect(log.split(firstKey).length === 3, '설정 키가 안내의 두 줄 말고 다른 곳에도 있습니다')
-    for (const secret of [key, ...PASSWORDS, ...PASSWORDS.map((p) => p.normalize('NFD'))])
+    for (const secret of [key, ...secrets, ...PASSWORDS, ...PASSWORDS.map((p) => p.normalize('NFD'))])
       expect(!log.includes(secret), '로그에 키나 비밀번호가 있습니다')
   })
 
@@ -312,4 +412,20 @@ function jar(lines: string[]): string {
 function tamper(pair: string): string {
   const at = pair.indexOf('=') + 5
   return pair.slice(0, at) + (pair[at] === 'A' ? 'B' : 'A') + pair.slice(at + 1)
+}
+
+/** RFC 6238의 여섯 자리 코드. `offset`은 지금에서 30초씩 민 것이다. 서버가 앞뒤 한 칸을 받으므로 기다리지 않고 셋을 쓸 수 있다. */
+function totp(secret: string, offset: number): string {
+  const bits = Array.from(secret, (c) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(c).toString(2).padStart(5, '0')).join('')
+  const key = Buffer.from((bits.match(/.{8}/g) ?? []).map((byte) => Number.parseInt(byte, 2)))
+  const counter = Buffer.alloc(8)
+  counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30_000) + offset))
+  const mac = createHmac('sha1', key).update(counter).digest()
+  return String((mac.readUInt32BE(mac.at(-1)! & 15) & 0x7fffffff) % 1_000_000).padStart(6, '0')
+}
+
+/** 지금 통하지 않는 코드. */
+function otherCode(secret: string): string {
+  const good = new Set([-2, -1, 0, 1, 2].map((offset) => totp(secret, offset)))
+  return ['000000', '111111', '222222', '333333', '444444', '555555'].find((code) => !good.has(code))!
 }

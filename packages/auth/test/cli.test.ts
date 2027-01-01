@@ -4,7 +4,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import { askNewPassword, authUsage, parseAuthCommand, runAuthCommand } from '../src/cli.ts'
 import type { Auth } from '../src/auth.ts'
-import { completedAuth, PASSWORD, rolesDatabase, SETUP, startAuth } from './helpers.ts'
+import { SoftwarePasskey } from './authenticator.ts'
+import { completedAuth, PASSWORD, PUBLIC_URL, rolesDatabase, SECOND_FACTOR, secondFactorAuth, SETUP, startAuth } from './helpers.ts'
 import type { TestDb } from './helpers.ts'
 
 let server: Awaited<ReturnType<typeof startPostgres>>
@@ -46,9 +47,15 @@ describe('parseAuthCommand', () => {
       'admin list',
       'admin reset-link',
       'admin reset-link owner',
+      'admin reset-link --reset-2fa',
+      'admin reset-link owner --reset-2fa',
+      'admin reset-link --reset-2fa owner',
       'admin create owner',
       'admin create owner 우리팀',
       'admin grant owner',
+      'admin sign-in-policy',
+      'admin sign-in-policy password',
+      'admin sign-in-policy password-and-second-factor',
     ]) {
       expect(parseAuthCommand(args.split(' ')), args).not.toBeNull()
     }
@@ -63,11 +70,19 @@ describe('parseAuthCommand', () => {
       'admin list x',
       'admin drop owner',
       'admin reset-link a b',
+      'admin reset-link owner --reset-2f',
+      'admin reset-link --reset-2fa a b',
+      'admin grant owner --reset-2fa',
+      'admin sign-in-policy password_and_second_factor',
+      'admin sign-in-policy required',
+      'admin sign-in-policy password x',
+      'admin create --reset-2fa owner',
+      'setup key --reset-2fa',
     ]) {
       expect(parseAuthCommand(args.split(' ')), args).toBeNull()
     }
     const usage = authUsage.join('\n')
-    for (const command of ['setup key', 'admin create', 'admin list', 'admin grant', 'admin reset-link'])
+    for (const command of ['setup key', 'admin create', 'admin list', 'admin grant', 'admin reset-link', 'admin sign-in-policy'])
       expect(usage).toContain(`  ${command} `)
   })
 })
@@ -121,6 +136,60 @@ describe('commands', () => {
     const key = /\/recover#([0-9A-Z-]{23})$/m.exec(printed.out)![1]!
     expect((await call.post('/api/auth/recover', { key, password: 'a brand new passphrase' })).status).toBe(204)
     expect(await run(auth, ['admin', 'reset-link'])).toMatchObject({ code: 1, err: expect.stringContaining('사용자 이름을 입력하세요') })
+  })
+
+  it('reset-link keeps the second factor unless it is told to drop it, and says which', async () => {
+    const { auth, call } = await secondFactorAuth(await database())
+    const keyOf = (out: string) => /\/recover#([0-9A-Z-]{23})$/m.exec(out)![1]!
+    const plain = (await run(auth, ['admin', 'reset-link', 'owner.one'])).out
+    expect(plain).toContain('2단계 인증은 그대로입니다')
+    expect(plain).toContain('--reset-2fa')
+    const signIn = () => call.post('/api/auth/sign-in', { login: 'owner.one', password: 'a brand new passphrase' })
+    await call.post('/api/auth/recover', { key: keyOf(plain), password: 'a brand new passphrase' })
+    expect((await signIn()).body.status).toBe('second_factor_required')
+
+    const reset = (await run(auth, ['admin', 'reset-link', '--reset-2fa', 'owner.one'])).out
+    expect(reset).toContain('인증 앱, 복구 코드, 패스키가 모두 지워집니다')
+    await call.post('/api/auth/recover', { key: keyOf(reset), password: 'a brand new passphrase' })
+    expect((await signIn()).body.status).toBe('signed_in')
+  })
+
+  it('reset-link does not talk about a second factor to an account without one', async () => {
+    const { auth } = await completedAuth(await database())
+    expect((await run(auth, ['admin', 'reset-link'])).out).not.toContain('2단계')
+  })
+
+  it('sign-in-policy names the accounts that must act now', async () => {
+    const { auth, call, cookie } = await completedAuth(await database(), { secondFactor: SECOND_FACTOR })
+    await run(auth, ['admin', 'create', 'second'])
+    const { options, state } = (await call.post('/api/auth/passkeys/options', {}, { cookie })).body
+    const response = new SoftwarePasskey(PUBLIC_URL).register(options)
+    await call.post('/api/auth/passkeys', { state, response, name: 'MacBook' }, { cookie })
+    expect((await run(auth, ['admin', 'sign-in-policy'])).out).toBe('로그인 방식: 비밀번호 (password)')
+
+    const on = (await run(auth, ['admin', 'sign-in-policy', 'password-and-second-factor'])).out
+    expect(on).toContain('실행 중인 서버에는 10초 안에')
+    expect(on).toMatch(/등록하지 않은 계정: second\n.*먼저 등록할 수 있습니다.*바로 로그인해/)
+    expect(on).toMatch(/복구 코드가 없는 계정: owner\.one\n/)
+    // 다시 쳐도 남은 일을 보인다.
+    for (const args of [[], ['password-and-second-factor']]) {
+      const again = (await run(auth, ['admin', 'sign-in-policy', ...args])).out
+      expect(again).toContain('비밀번호와 2단계 인증 (password-and-second-factor)')
+      expect(again).toContain('등록하지 않은 계정: second')
+      expect(again).not.toContain('바꿨습니다')
+    }
+    const off = (await run(auth, ['admin', 'sign-in-policy', 'password'])).out
+    expect(off).toMatch(/2단계 인증을 켠 계정은 그대로.*: owner\.one/)
+    expect(off).not.toContain('second,')
+  })
+
+  it('sign-in-policy says why it cannot require what the service does not offer', async () => {
+    const { auth } = await completedAuth(await database())
+    expect(await run(auth, ['admin', 'sign-in-policy', 'password-and-second-factor'])).toMatchObject({
+      code: 1,
+      out: '',
+      err: expect.stringContaining('화면이 없'),
+    })
   })
 
   it('reset-link needs no name on a single-account server, which refuses a second account', async () => {

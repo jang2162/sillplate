@@ -29,10 +29,11 @@ describe('reference-app cli', () => {
     const env = validEnv(await createTestDatabase(server.url))
     const before = captureIo()
     expect(await runCli(['migrate', 'status'], env, before.io)).toBe(0)
-    expect(before.out).toContain('남은 파일 3건:')
+    expect(before.out).toContain('남은 파일 4건:')
     expect(before.out).toContain('  - @sillplate/db 0001_core_foundation.sql')
     expect(before.out).toContain('  - @sillplate/db 0002_service_adoption.sql')
     expect(before.out).toContain('  - @sillplate/auth 0001_auth.sql')
+    expect(before.out).toContain('  - @sillplate/auth 0002_second_factor.sql')
 
     const migrate = captureIo()
     expect(await runCli(['migrate'], env, migrate.io)).toBe(0)
@@ -41,7 +42,7 @@ describe('reference-app cli', () => {
     const after = captureIo()
     expect(await runCli(['migrate', 'status'], env, after.io)).toBe(0)
     // Testcontainers 사용자는 슈퍼유저라 역할을 만들 수 있다.
-    expect(after.out).toEqual(['DB 모드: roles', '적용: 3건', '남은 파일: 없음'])
+    expect(after.out).toEqual(['DB 모드: roles', '적용: 4건', '남은 파일: 없음'])
   })
 
   it('config check reports the DB mode when the DB is reachable', async () => {
@@ -170,6 +171,10 @@ describe('reference-app cli', () => {
     const askNewPassword = async () => 'correct horse battery staple'
     expect(await runCli(['admin', 'create', 'boss'], env, { ...io, askNewPassword }), err.join()).toBe(0)
     expect(out.join()).not.toContain('correct horse')
+    const reset = captureIo()
+    expect(await runCli(['admin', 'reset-link', '--reset-2fa', 'boss'], env, reset.io)).toBe(0)
+    expect(reset.out.join('\n')).toContain('패스키가 모두 지워집니다')
+    expect(await runCli(['admin', 'grant', '--reset-2fa', 'boss'], env, captureIo().io)).toBe(2)
     const list = captureIo()
     expect(await runCli(['admin', 'list'], env, list.io)).toBe(0)
     expect(list.out).toEqual(['boss  admin'])

@@ -5,6 +5,8 @@ import { BlockList, isIP, isIPv4, isIPv6 } from 'node:net'
 const WINDOW_MS = 15 * 60 * 1000
 const LOGIN = { perPair: 10, perAddress: 50 }
 const KEY = { perAddress: 10, total: 100 }
+const CODE = { perPair: 10, perAccount: 30 }
+const DAY_MS = 24 * 60 * 60 * 1000
 const MAX_KEYS = 10_000
 
 /** 열쇠마다 창 안의 시도 시각. 프로세스의 메모리에 있어 서버마다 따로 센다. */
@@ -12,14 +14,16 @@ class AttemptLog {
   readonly #entries = new Map<string, number[]>()
   readonly #limit: number
   readonly #maxKeys: number
+  readonly #window: number
 
-  constructor(limit: number, maxKeys = MAX_KEYS) {
+  constructor(limit: number, { maxKeys = MAX_KEYS, window = WINDOW_MS }: { maxKeys?: number; window?: number } = {}) {
     this.#limit = limit
     this.#maxKeys = maxKeys
+    this.#window = window
   }
 
   #live(key: string, now: number): number[] {
-    const stamps = (this.#entries.get(key) ?? []).filter((t) => t > now - WINDOW_MS)
+    const stamps = (this.#entries.get(key) ?? []).filter((t) => t > now - this.#window)
     if (stamps.length === 0) this.#entries.delete(key)
     else this.#entries.set(key, stamps)
     return stamps
@@ -29,7 +33,7 @@ class AttemptLog {
   blockedFor(key: string, now: number): number {
     const stamps = this.#live(key, now)
     const oldest = stamps[stamps.length - this.#limit]
-    return oldest === undefined ? 0 : oldest + WINDOW_MS - now
+    return oldest === undefined ? 0 : oldest + this.#window - now
   }
 
   add(key: string, now: number): void {
@@ -80,8 +84,8 @@ export class LoginLimiter {
 
   constructor(now: () => number = Date.now, opts: { maxKeys?: number } = {}) {
     this.#now = now
-    this.#pairs = new AttemptLog(LOGIN.perPair, opts.maxKeys)
-    this.#addresses = new AttemptLog(LOGIN.perAddress, opts.maxKeys)
+    this.#pairs = new AttemptLog(LOGIN.perPair, opts)
+    this.#addresses = new AttemptLog(LOGIN.perAddress, opts)
   }
 
   /** 비밀번호를 견주기 **전에** 부른다. 받아 주면 자리를 먼저 잡는다. 나중에 세면 동시에 보낸 요청이 모두 통과한다. */
@@ -139,6 +143,41 @@ export class KeyLimiter {
   wrong(address: string | undefined): number {
     const attempt = this.begin(address)
     return attempt.ok ? 0 : attempt.retryAfterMs
+  }
+}
+
+/**
+ * 인증 앱의 6자리 코드. 비밀번호를 맞힌 사람만 여기에 온다.
+ *
+ * 6자리는 주소를 바꿔 가며 맞힐 수 있을 만큼 좁다. 그래서 처음 보는 브라우저는 모두 합쳐 계정마다 하루 30번까지만 받는다.
+ * 비밀번호를 아는 남이 이것으로 주인을 막을 수 있지만, 전에 로그인한 브라우저는 따로 세고 복구 코드와 패스키는 막히지 않는다.
+ * 비밀번호를 바꾸면 `account`가 달라져 처음부터 다시 센다.
+ */
+export class CodeLimiter {
+  readonly #pairs = new AttemptLog(CODE.perPair)
+  readonly #accounts = new AttemptLog(CODE.perAccount, { window: DAY_MS })
+  readonly #now: () => number
+
+  constructor(now: () => number = Date.now) {
+    this.#now = now
+  }
+
+  /** 코드를 견주기 **전에** 부른다. 까닭은 `LoginLimiter.begin`과 같다. */
+  begin({ account, address, browser }: { account: string; address?: string; browser?: string }): Admission {
+    const now = this.#now()
+    const pair = browser === undefined ? `${account}\n${addressKey(address)}` : `${account}\nbrowser ${browser}`
+    const stranger = browser === undefined
+    const wait = this.#pairs.blockedFor(pair, now) || (stranger ? this.#accounts.blockedFor(account, now) : 0)
+    if (wait > 0) return { ok: false, retryAfterMs: wait }
+    this.#pairs.add(pair, now)
+    if (stranger) this.#accounts.add(account, now)
+    return {
+      ok: true,
+      release: () => {
+        this.#pairs.removeOne(pair, now)
+        if (stranger) this.#accounts.removeOne(account, now)
+      },
+    }
   }
 }
 

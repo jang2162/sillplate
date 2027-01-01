@@ -16,7 +16,20 @@ afterAll(async () => {
   await server?.stop()
 })
 
-const TABLES = ['account', 'instance', 'member', 'one_time_link', 'organization', 'session', 'user', 'verification']
+const TABLES = [
+  'account',
+  'instance',
+  'member',
+  'one_time_link',
+  'organization',
+  'passkey',
+  'recovery_code',
+  'session',
+  'totp',
+  'used_challenge',
+  'user',
+  'verification',
+]
 
 describe.each([
   ['roles', rolesDatabase],
