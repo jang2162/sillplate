@@ -1,6 +1,6 @@
 # 첫 설정 계약
 
-직접 설치하는 서버가 첫 설정, 비밀번호 로그인, 계정 복구에서 지키는 약속입니다. `@sillplate/auth`가 이 계약을 지키고, 다른 언어로 쓴 서버도 같은 계약을 지킵니다. 왜 이렇게 정했는지는 [ADR-0011](../adr/0011-first-setup-and-sign-in.md)에 있습니다.
+직접 설치하는 서버가 첫 설정, 비밀번호 로그인, 계정 복구에서 지키는 약속입니다. `@sillplate/auth`가 이 계약을 지키고, 다른 언어로 쓴 서버도 같은 계약을 지킵니다. 왜 이렇게 정했는지는 [ADR-0011](../adr/0011-first-setup-and-sign-in.md)에, 2단계 인증과 패스키는 [ADR-0012](../adr/0012-second-factor-and-passkeys.md)에 있습니다.
 
 `<서비스>`는 서버의 실행 파일 이름입니다. 오류의 형식은 [ADR-0006](../adr/0006-api-and-errors.md) 「오류 형식」을 따릅니다.
 
@@ -63,6 +63,8 @@ mintage-stamp의 초기 설정이 필요합니다.
 - `setup.required`가 `false`면 `setup`에 다른 필드가 없습니다. `cloud`에서는 `setup`이 `null`입니다.
 - `signInPolicies`는 첫 설정에서 고를 수 있는 로그인 방식입니다. `password`, 또는 `password_and_second_factor`입니다. 화면은 이 목록에 있는 것만 보입니다.
 - `previousToken`이 `true`면 키 대신 옛 관리자 토큰으로도 첫 설정을 할 수 있습니다.
+- `methods`는 로그인 화면에 그릴 수단입니다. `password`, 그리고 이 서버에 등록한 패스키가 있으면 `passkey`입니다.
+- `secondFactors`는 이 서버에서 등록할 수 있는 2단계 인증입니다. `totp`, `passkey`입니다. 비어 있으면 「2단계 인증과 패스키」의 등록 주소가 없습니다.
 - `singleAccount`가 `true`면 화면이 조직 이름과 사용자 이름을 묻지 않습니다.
 
 ### 첫 설정
@@ -70,7 +72,7 @@ mintage-stamp의 초기 설정이 필요합니다.
 | 요청 | 본문 | 성공 |
 | --- | --- | --- |
 | `POST /api/auth/setup/check` | `{ "key" }` | 200 `{ "expiresAt" }` |
-| `POST /api/auth/setup` | `{ "key", "organizationName", "signInPolicy", "username", "password", "options" }` | 200 `{ "status": "signed_in", "user" }`와 세션 쿠키 |
+| `POST /api/auth/setup` | `{ "key", "organizationName", "signInPolicy", "username", "password", "options" }` | 200 `{ "status": "signed_in", "user" }`와 세션 쿠키. `password_and_second_factor`를 골랐으면 `second_factor_setup_required` |
 
 - `key` 대신 `previousToken`을 보낼 수 있습니다. 둘 가운데 하나만 보냅니다.
 - `options`는 서비스가 더하는 답입니다. 없어도 됩니다. 빠진 답은 안전한 쪽(닫힌 쪽)으로 봅니다.
@@ -81,23 +83,63 @@ mintage-stamp의 초기 설정이 필요합니다.
 
 | 요청 | 본문 | 성공 |
 | --- | --- | --- |
-| `POST /api/auth/sign-in` | `{ "login", "password" }` | 200 `{ "status": "signed_in", "user" }`와 세션 쿠키 |
+| `POST /api/auth/sign-in` | `{ "login", "password" }` | 200 `{ "status": "signed_in", "user" }`와 세션 쿠키. 2단계 인증이 필요하면 세션 없이 다른 `status` |
 | `POST /api/auth/sign-out` | 없음 | 204. 세션을 지우고 쿠키를 비운다 |
 | `GET /api/auth/session` | | 200 `{ "user", "expiresAt" }` |
 | `POST /api/auth/change-password` | `{ "currentPassword", "newPassword" }` | 204. 다른 세션이 모두 끊긴다 |
 
 - `login`은 사용자 이름이나 이메일입니다. 이메일은 확인된 것과, 옮겨 온 계정이 로그인에 쓰던 것만 됩니다. `singleAccount` 서버는 `login`이 없어도 됩니다.
-- **화면은 `status`가 `signed_in`일 때만 로그인된 것으로 봅니다.** 2차 인증이 나오면 다른 값이 생깁니다.
+- **화면과 CLI는 `status`가 `signed_in`일 때만 로그인된 것으로 봅니다.** 200이어도 아직 로그인하지 않은 답이 있습니다(「2단계 인증과 패스키」).
 - `user`는 `{ "id", "username", "name", "email", "role" }`입니다. 이메일이 없으면 `null`이고, `role`은 `admin`이나 `user`입니다.
 
 ### 계정 복구
 
 | 요청 | 본문 | 성공 |
 | --- | --- | --- |
-| `POST /api/auth/recover/check` | `{ "key" }` | 200 `{ "username", "expiresAt" }` |
+| `POST /api/auth/recover/check` | `{ "key" }` | 200 `{ "username", "expiresAt", "resetsSecondFactor" }` |
 | `POST /api/auth/recover` | `{ "key", "password" }` | 204. 그 사람의 세션이 모두 끊긴다. 로그인시키지 않는다 |
 
-복구 링크는 `<PUBLIC_URL>/recover#<키>`입니다.
+복구 링크는 `<PUBLIC_URL>/recover#<키>`입니다. `resetsSecondFactor`가 `true`면 비밀번호를 정할 때 인증 앱, 복구 코드, 패스키가 모두 지워집니다. 화면이 미리 알립니다. 2단계 인증이 없는 서버는 이 필드를 빼도 됩니다.
+
+### 2단계 인증과 패스키
+
+내놓지 않는 서버는 `secondFactors`를 비우고 이 절을 건너뜁니다.
+
+**비밀번호가 맞아도 그것만으로 들어올 수 없는 계정이면 세션을 주지 않습니다.** 200과 함께 다음에 할 일을 답합니다.
+
+| `status` | 뜻 | `methods` |
+| --- | --- | --- |
+| `second_factor_required` | 켜 둔 2단계 인증으로 이어 간다 | 낼 수 있는 것: `totp`, `recovery_code`, `passkey` |
+| `second_factor_setup_required` | 필수인 서버인데 아직 없다. 등록하면 로그인된다 | 등록할 수 있는 것: `totp`, `passkey` |
+
+누구인지는 15분짜리 쿠키로 잇습니다. `HttpOnly`, `SameSite=Strict`, `Path=/api/auth`입니다. 이 쿠키로는 아래의 둘째 단계와, 아직 아무것도 없는 계정의 등록만 됩니다.
+
+| 요청 | 본문 | 성공 |
+| --- | --- | --- |
+| `POST /api/auth/sign-in/second-factor` | `{ "code" }` 또는 `{ "recoveryCode" }` | 200 `{ "status": "signed_in", "user" }`와 세션 쿠키. 복구 코드였으면 `recoveryCodesLeft`도 |
+| `POST /api/auth/passkeys/sign-in/options` | 없음 | 200 `{ "options", "state" }`. 누구에게나 같은 답이다 |
+| `POST /api/auth/passkeys/sign-in` | `{ "state", "response" }` | 200 `{ "status": "signed_in", "user" }`와 세션 쿠키. 비밀번호 없이도, 둘째 단계에서도 쓴다 |
+
+로그인한 사람의 보안 설정입니다.
+
+| 요청 | 본문 | 성공 |
+| --- | --- | --- |
+| `GET /api/auth/security` | | 200 `{ "required", "confirmed", "addable", "totp", "recoveryCodesLeft", "passkeys" }` |
+| `POST /api/auth/confirm` | `{ "password" }`에, 2단계 인증을 켰으면 `code`나 `recoveryCode`. 또는 `{ "passkey": { "state", "response" } }` | 204. 10분 동안 아래를 할 수 있다 |
+| `POST /api/auth/totp/setup` | 없음 | 200 `{ "secret", "uri", "state", "expiresAt" }`. 아직 켜지지 않았다 |
+| `POST /api/auth/totp` | `{ "state", "code" }` | 200 `{ "status": "signed_in", "user", "recoveryCodes" }`. 있던 인증 앱은 바뀐다 |
+| `POST /api/auth/totp/remove` | 없음 | 204 |
+| `POST /api/auth/passkeys/options` | 없음 | 200 `{ "options", "state" }` |
+| `POST /api/auth/passkeys` | `{ "state", "response", "name" }` | 200 `{ "status": "signed_in", "user", "recoveryCodes" }` |
+| `POST /api/auth/passkeys/remove` | `{ "id" }` | 204 |
+| `POST /api/auth/recovery-codes` | 없음 | 200 `{ "recoveryCodes" }`. 앞의 코드는 모두 못 쓴다 |
+
+- **`recoveryCodes`는 2단계 인증이 켜질 때만 오고 다시 볼 수 없습니다.** 이미 켜져 있었거나 켜지지 않았으면 `null`입니다. 화면은 이것을 보이기 전에 다른 곳으로 넘어가지 않습니다.
+- `state`는 서버가 만든 글자입니다. 화면은 읽지 않고 그대로 돌려보냅니다. 인증 앱 등록은 30분, 패스키는 5분 동안 통합니다.
+- `options`와 `response`는 WebAuthn의 JSON 꼴입니다. 바이트는 base64url입니다.
+- 복구 코드는 키와 같은 글자 15개(75비트)를 5글자씩 `-`로 이은 것입니다. 받을 때 맞추는 법과 저장하는 법도 키와 같습니다.
+- 인증 앱은 SHA-1, 6자리, 30초입니다. 앞뒤 한 칸까지 받고, 같은 코드는 한 번만 받습니다.
+- 수단을 더하거나, 빼거나, 바꾸면 그 사람의 다른 세션이 끊깁니다. 이미 켜진 계정에 패스키를 더할 때만 끊지 않습니다.
 
 ### 화면이 지킬 것
 
@@ -128,11 +170,19 @@ React로 그리는 화면은 `@sillplate/auth/react`가 이 셋을 지킵니다.
 | 401 | `unauthenticated` | `setup_key_invalid`, `setup_key_expired` | 틀린 키, 맞지만 24시간이 지난 키 |
 | 401 | `unauthenticated` | `recovery_key_invalid` | 틀렸거나, 이미 썼거나, 24시간이 지난 키 |
 | 401 | `unauthenticated` | `invalid_credentials` | 틀린 비밀번호, 없는 계정, 로그인에 쓸 수 없는 이메일. 셋을 구별하지 않는다 |
+| 401 | `unauthenticated` | `second_factor_invalid` | 틀렸거나 이미 쓴 코드, 복구 코드 |
+| 401 | `unauthenticated` | `sign_in_expired` | 비밀번호를 맞힌 지 15분이 지났거나 그사이 비밀번호가 바뀌었다. 비밀번호부터 다시 |
+| 401 | `unauthenticated` | `passkey_invalid` | 등록하지 않은 패스키, 확인되지 않는 서명, 두 번째로 보낸 서명 |
+| 401 | `unauthenticated` | `setup_expired` | `state`의 기한이 지났다. 등록을 처음부터 다시 |
 | 401 | `unauthenticated` | | 로그인하지 않은 요청. 첫 설정 전의 모든 API |
+| 403 | `permission_denied` | `confirmation_required` | 본인 확인을 한 지 10분이 지났다. `POST /api/auth/confirm` 뒤에 다시 |
 | 403 | `permission_denied` | `https_required` | `PUBLIC_URL`이 `https`인데 `http`로 온 요청 |
 | 403 | `permission_denied` | `cross_origin` | 다른 화면이 시킨 요청 |
 | 404 | `not_found` | | `cloud`의 첫 설정 |
 | 409 | `conflict` | `setup_completed` | 이미 끝난 첫 설정 |
+| 409 | `conflict` | `last_second_factor` | 2단계 인증이 필수인 서버에서 마지막 수단을 빼려 했다 |
+| 409 | `conflict` | `passkey_taken` | 이미 등록한 패스키 |
+| 409 | `conflict` | `second_factor_off` | 2단계 인증을 켜지 않은 계정의 복구 코드 발급 |
 | 429 | `rate_limited` | `too_many_attempts` | 시도 제한. `Retry-After`에 초를 싣는다. 맞는 키에는 이 답이 오지 않는다 |
 
 첫 설정이 끝났으면 어떤 키든 409입니다. 끝나지 않았으면 키를 먼저 보고, 키가 맞을 때만 다른 필드의 오류를 알립니다.
@@ -157,8 +207,10 @@ React로 그리는 화면은 `@sillplate/auth/react`가 이 셋을 지킵니다.
 | 비밀번호: 주소와 계정마다 | 10 |
 | 비밀번호: 주소마다 | 50 |
 | 비밀번호: 전에 로그인한 브라우저마다 | 10. 위의 둘과 따로 센다 |
+| 인증 앱의 코드와 복구 코드: 주소와 계정마다, 전에 로그인한 브라우저마다 | 10 |
+| 인증 앱의 코드와 복구 코드: 처음 보는 브라우저를 모두 합쳐 계정마다 | **24시간**에 30 |
 
-- **맞는 키는 한도를 넘은 뒤에도 통합니다.** 틀린 키에만 429로 답합니다. 키는 100비트라 횟수를 막지 않아도 맞힐 수 없고, 맞는 키까지 막으면 바깥 사람이 첫 설정과 복구를 막을 수 있습니다. 사람이 정한 값일 수 있는 `previousToken`은 한도를 넘으면 견주지 않고 거절합니다.
+- **맞는 키는 한도를 넘은 뒤에도 통합니다.** 틀린 키에만 429로 답합니다. 키는 100비트라 횟수를 막지 않아도 맞힐 수 없고, 맞는 키까지 막으면 바깥 사람이 첫 설정과 복구를 막을 수 있습니다. 복구 코드도 그렇습니다. 사람이 정한 값일 수 있는 `previousToken`과 6자리인 인증 앱의 코드는 한도를 넘으면 견주지 않고 거절합니다.
 - **남이 틀려서 주인이 막히면 안 됩니다.** 로그인에 성공한 브라우저에 누구의 것인지 서명한 쿠키를 주고, 그 쿠키가 있는 로그인은 그 브라우저의 횟수로만 셉니다. 복구로 비밀번호를 정한 브라우저에도 줍니다. 이 쿠키는 로그인을 대신하지 않습니다.
 - 사설 주소는 「주소마다」로 세지 않습니다. 프록시를 믿도록 설정하지 않은 서버에서는 모든 사람이 프록시의 사설 주소 하나로 보입니다.
 - IPv6는 앞 64비트를 한 주소로 봅니다.
@@ -167,7 +219,7 @@ React로 그리는 화면은 `@sillplate/auth/react`가 이 셋을 지킵니다.
 ### 요청이 온 곳
 
 - 상태를 바꾸는 요청은 `Sec-Fetch-Site`가 `same-origin`이나 `none`이 아니면 거절합니다. 이 머리말이 없으면 `Origin`의 호스트를 `Host`, `X-Forwarded-Host`, 공개 주소의 호스트와 견줍니다. 둘 다 없으면 브라우저가 아니므로 받습니다.
-- 공개 주소가 `https`면 첫 설정, 로그인, 비밀번호 변경, 복구는 `https`로 온 것만 받습니다. `Origin`이 있으면 그 스킴으로 봅니다. 없으면 TLS 연결이거나, 믿도록 설정한 프록시가 보낸 `X-Forwarded-Proto`의 마지막 값이 `https`여야 합니다. 믿지 않는 상대가 보낸 `X-Forwarded-Proto`는 읽지 않습니다.
+- 공개 주소가 `https`면 첫 설정, 로그인, 비밀번호 변경, 복구, 2단계 인증과 패스키는 `https`로 온 것만 받습니다. `Origin`이 있으면 그 스킴으로 봅니다. 없으면 TLS 연결이거나, 믿도록 설정한 프록시가 보낸 `X-Forwarded-Proto`의 마지막 값이 `https`여야 합니다. 믿지 않는 상대가 보낸 `X-Forwarded-Proto`는 읽지 않습니다.
 
 ### 세션
 
@@ -183,10 +235,10 @@ React로 그리는 화면은 `@sillplate/auth/react`가 이 셋을 지킵니다.
 | `<서비스> admin create <사용자 이름> [조직 이름]` | 관리자를 만든다. 비밀번호는 터미널에서 묻고, 터미널이 아니면 표준 입력의 첫 줄에서 읽는다. 첫 설정 전이면 첫 설정이 끝난다. 조직 이름을 빼면 서비스 이름을 쓴다 |
 | `<서비스> admin list` | 계정의 이름과 역할을 보인다. 관리자가 먼저다 |
 | `<서비스> admin grant <사용자 이름>` | 있는 계정을 관리자로 한다 |
-| `<서비스> admin reset-link <사용자 이름>` | 복구 링크를 출력한다. 앞에 낸 링크는 무효가 된다 |
+| `<서비스> admin reset-link <사용자 이름> [--reset-2fa]` | 복구 링크를 출력한다. 앞에 낸 링크는 무효가 된다. `--reset-2fa`면 그 링크를 **쓸 때** 인증 앱, 복구 코드, 패스키를 모두 지운다 |
 
 계정이 하나뿐인 서버는 `setup key`와 사용자 이름 없는 `admin reset-link`만 있으면 됩니다.
 
 ## 확인하는 법
 
-`@sillplate/testing/setup-contract`의 `checkSetupContract`가 떠 있는 서버를 밖에서 두드려 이 계약을 확인합니다. 서버의 주소, 로그를 읽는 함수, 명령을 실행하는 함수만 받으므로 서버의 언어를 가리지 않습니다. **빈 서버에만 쓰세요.** 첫 설정을 마치고 관리자를 만듭니다.
+`@sillplate/testing/setup-contract`의 `checkSetupContract`가 떠 있는 서버를 밖에서 두드려 이 계약을 확인합니다. 서버의 주소, 로그를 읽는 함수, 명령을 실행하는 함수만 받으므로 서버의 언어를 가리지 않습니다. 2단계 인증은 `secondFactors`에 `totp`가 있을 때만 봅니다. 패스키는 브라우저와 기기가 있어야 하므로 보지 않습니다. **빈 서버에만 쓰세요.** 첫 설정을 마치고 관리자를 만듭니다.

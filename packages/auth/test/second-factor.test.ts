@@ -2,6 +2,7 @@ import { startPostgres } from '@sillplate/testing'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import {
   authenticatorClock,
+  client,
   completedAuth,
   jar,
   PASSWORD,
@@ -10,6 +11,7 @@ import {
   SECOND_FACTOR,
   secondFactorAuth,
   SETUP,
+  silentAuth,
   startAuth,
 } from './helpers.ts'
 import type { Reply, TestDb } from './helpers.ts'
@@ -80,7 +82,7 @@ describe('turning on an authenticator app', () => {
     expect(new Set(done.body.recoveryCodes).size).toBe(10)
     expect((await call.get(SESSION, { cookie })).status).toBe(200)
     expect((await call.get(SESSION, { cookie: other })).status).toBe(401)
-    expect(events.at(-1)).toMatchObject({ action: 'auth.totp_added', user: { username: 'owner.one' } })
+    expect(events.at(-1)).toMatchObject({ action: 'auth.mfa_enrolled', user: { username: 'owner.one' } })
     expect((await call.get(SECURITY, { cookie })).body).toMatchObject({ required: false, recoveryCodesLeft: 10, passkeys: [] })
   })
 
@@ -125,7 +127,7 @@ describe('an account with a second factor never opens with the password alone', 
     expect(reply.body).toEqual({ status: 'second_factor_required', methods: ['totp', 'recovery_code'] })
     expect(queries().filter((q) => /insert into "?core"?\."?session/i.test(q))).toEqual([])
     expect(await sessionCount(db)).toBe(before)
-    expect(events.at(-1)).toMatchObject({ action: 'auth.second_factor_requested', user: { username: 'owner.one' } })
+    expect(events.at(-1)).toMatchObject({ action: 'auth.mfa_requested', user: { username: 'owner.one' } })
     // 앞 단계의 쿠키로는 아무것도 열리지 않는다.
     const step = jar(reply.cookies)
     expect(step).not.toBe('')
@@ -244,6 +246,13 @@ describe('the second step', () => {
     expect((await call.post(SECOND, { code: now }, { cookie: jar(again.cookies) })).body.reason).toBe('second_factor_invalid')
   })
 
+  it('does not open with the code that turned it on', async () => {
+    const { call, clock, secret } = await secondFactorAuth(await database())
+    const cookie = jar((await call.post(SIGN_IN, owner)).cookies)
+    expect((await call.post(SECOND, { code: clockless(clock, secret) }, { cookie })).status).toBe(401)
+    expect((await call.post(SECOND, { code: clock.next(secret) }, { cookie })).status).toBe(200)
+  })
+
   it('lets one of two requests with the same code in', async () => {
     const { call, code } = await secondFactorAuth(await database())
     const cookie = jar((await call.post(SIGN_IN, owner)).cookies)
@@ -272,7 +281,7 @@ describe('the second step', () => {
       expect((await call.post(SECOND, { code: '000000' }, { cookie })).status).toBe(401)
       expect((await call.post(SECOND, wrong, { cookie })).status).toBe(401)
     }
-    expect(events.filter((e) => e.action === 'auth.second_factor_failed')).toHaveLength(10)
+    expect(events.filter((e) => e.action === 'auth.mfa_failed')).toHaveLength(10)
     const stopped = await call.post(SECOND, { code: code() }, { cookie })
     expect(stopped).toMatchObject({ status: 429, body: { reason: 'too_many_attempts' } })
     expect(Number(stopped.headers['Retry-After'])).toBeGreaterThan(0)
@@ -385,7 +394,7 @@ describe('a server that requires a second factor', () => {
     expect(done.body).toMatchObject({ status: 'signed_in', user: { username: 'owner.one' } })
     expect(done.body.recoveryCodes).toHaveLength(10)
     expect((await call.get(SESSION, { cookie: jar(done.cookies) })).status).toBe(200)
-    expect(events.map((e) => e.action).slice(-2)).toEqual(['auth.totp_added', 'auth.login_succeeded'])
+    expect(events.map((e) => e.action).slice(-2)).toEqual(['auth.mfa_enrolled', 'auth.login_succeeded'])
   })
 
   it('does not let the password replace a second factor that is already there', async () => {
@@ -422,6 +431,15 @@ describe('a server that requires a second factor', () => {
     const cookie = jar((await call.post(TOTP, { state, code: clock.next(secret) }, { cookie: step })).cookies)
     expect(await call.post(TOTP_REMOVE, {}, { cookie })).toMatchObject({ status: 409, body: { reason: 'last_second_factor' } })
     expectNotSignedIn(await call.post(SIGN_IN, owner))
+  })
+
+  it('asks for it from the very first request after a restart', async () => {
+    const db = await database()
+    await completedAuth(db, { secondFactor: SECOND_FACTOR })
+    await db.owner.pool.query(`UPDATE core.instance SET sign_in_policy = 'password_and_second_factor'`)
+    const reply = await client(silentAuth(db, { secondFactor: SECOND_FACTOR })).post(SIGN_IN, owner)
+    expectNotSignedIn(reply)
+    expect(reply.body.status).toBe('second_factor_setup_required')
   })
 
   it('does not accept a session from before, or an old cookie, for a person who has none', async () => {
@@ -476,6 +494,19 @@ describe('changing second factors', () => {
     expect((await call.post(CONFIRM, { password: PASSWORD, code: code() }, { cookie })).status).toBe(429)
   })
 
+  it('does not count an answer that could not be checked', async () => {
+    let broken = false
+    const password = {
+      ...fast.password,
+      verify: async (h: string, p: string) => (broken ? Promise.reject(new Error('down')) : fast.password.verify(h, p)),
+    }
+    const { call, cookie } = await completedAuth(await database(), { secondFactor: SECOND_FACTOR, previous: { password } })
+    broken = true
+    for (let i = 0; i < 12; i++) await expect(call.post(CONFIRM, { password: PASSWORD }, { cookie })).rejects.toThrow('down')
+    broken = false
+    expect((await call.post(CONFIRM, { password: PASSWORD }, { cookie })).status).toBe(204)
+  })
+
   it('asks for the password only when there is no second factor yet', async () => {
     const clock = authenticatorClock()
     const { call, cookie } = await completedAuth(await database(), { secondFactor: SECOND_FACTOR })
@@ -523,11 +554,18 @@ describe('changing second factors', () => {
     expect((await call.post(SECOND, { recoveryCode: recoveryCodes[0] }, { cookie: again })).status).toBe(200)
   })
 
+  it('does not let somebody who was in the second step add their own after it is turned off', async () => {
+    const { call, cookie } = await secondFactorAuth(await database())
+    const step = jar((await call.post(SIGN_IN, owner)).cookies)
+    expect((await call.post(TOTP_REMOVE, {}, { cookie })).status).toBe(204)
+    expect((await call.post(TOTP_SETUP, {}, { cookie: step })).status).toBe(401)
+  })
+
   it('goes back to the password alone when it is turned off', async () => {
     const db = await database()
     const { call, cookie, recoveryCodes, events } = await secondFactorAuth(db)
     expect((await call.post(TOTP_REMOVE, {}, { cookie })).status).toBe(204)
-    expect(events.at(-1)).toMatchObject({ action: 'auth.totp_removed' })
+    expect(events.at(-1)).toMatchObject({ action: 'auth.mfa_removed' })
     expect((await call.get(SESSION, { cookie })).status).toBe(200)
     expect((await call.post(SIGN_IN, owner)).body.status).toBe('signed_in')
     const { rows } = await db.pool.query('SELECT password FROM core.account')

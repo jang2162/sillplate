@@ -173,6 +173,7 @@ describe('a passkey', () => {
     expect((await call.post(REMOVE, { id }, { cookie: second })).status).toBe(404)
     expect((await call.post(REMOVE, { id: 'x' }, { cookie })).status).toBe(400)
     const started = jar((await signIn(call, key)).cookies)
+    expect((await call.get(SESSION, { cookie: started })).status).toBe(200)
     expect((await call.post(REMOVE, { id }, { cookie })).status).toBe(204)
     // 잃어버린 기기일 수 있다. 그 기기에서 로그인한 세션도 끊는다.
     expect((await call.get(SESSION, { cookie: started })).status).toBe(401)

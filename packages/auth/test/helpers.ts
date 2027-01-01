@@ -131,6 +131,16 @@ export type TestAuth = {
   key(): string
 }
 
+/** 포트를 잡았지만 `announceSetup`을 아직 부르지 않은 서버. */
+export const silentAuth = (db: TestDb, extra: Partial<AuthOptions> = {}, config: Partial<AuthOptions['config']> = {}): Auth =>
+  createAuth({
+    pool: db.pool,
+    config: { PUBLIC_URL, DEPLOYMENT_MODE: 'selfhost', AUTH_SECRET: SECRET, ...config },
+    service: { name: 'mintage-stamp', command: 'mintage-server' },
+    previous: { password: FAST },
+    ...extra,
+  })
+
 /** 서버 하나를 띄운 것과 같다. 로그에 나온 마지막 키를 `key()`로 읽는다. */
 export async function startAuth(
   db: TestDb,
@@ -140,15 +150,11 @@ export async function startAuth(
   const log: string[] = []
   const warnings: string[] = []
   const events: AuthEvent[] = []
-  const auth = createAuth({
-    pool: db.pool,
-    config: { PUBLIC_URL, DEPLOYMENT_MODE: 'selfhost', AUTH_SECRET: SECRET, ...config },
-    service: { name: 'mintage-stamp', command: 'mintage-server' },
-    previous: { password: FAST },
-    onWarning: (message) => warnings.push(message),
-    onEvent: (event) => void events.push(event),
-    ...extra,
-  })
+  const auth = silentAuth(
+    db,
+    { onWarning: (message) => warnings.push(message), onEvent: (event) => void events.push(event), ...extra },
+    config,
+  )
   await auth.announceSetup((line) => log.push(line))
   const key = () => [...log.join('\n').matchAll(/\/setup#([0-9A-Z-]{23})$/gm)].at(-1)?.[1] ?? 'no-key-in-log'
   return { auth, log, warnings, events, call: client(auth), key }

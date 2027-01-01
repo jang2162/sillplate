@@ -65,7 +65,7 @@ export class SoftwarePasskey {
   }
 
   register(options: { challenge: string; rp: { id?: string }; user: { id: string } }, t: Tampering = {}) {
-    this.#userHandle = options.user.id
+    this.#userHandle ??= options.user.id // 남의 계정에 다시 등록해도 기기가 기억하는 주인은 처음 사람이다.
     const length = Buffer.from([0, this.id.length])
     const attested = Buffer.concat([Buffer.alloc(16), length, this.id, cbor(this.#publicKey)])
     const authData = this.#authenticatorData(t.rpId ?? options.rp.id!, t.verified ?? true, t.counter ?? this.#counter, attested)

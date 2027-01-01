@@ -58,10 +58,10 @@ export type AuthEvent = {
     | 'auth.recovery_link_created'
     | 'auth.account_recovered'
     /** 비밀번호가 맞았다. 이 뒤에 로그인이 이어지지 않으면 비밀번호가 새어 나간 것일 수 있다. */
-    | 'auth.second_factor_requested'
-    | 'auth.second_factor_failed'
-    | 'auth.totp_added'
-    | 'auth.totp_removed'
+    | 'auth.mfa_requested'
+    | 'auth.mfa_failed'
+    | 'auth.mfa_enrolled'
+    | 'auth.mfa_removed'
     | 'auth.passkey_added'
     | 'auth.passkey_removed'
     | 'auth.recovery_codes_replaced'
@@ -407,6 +407,7 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
       throw invalidCredentials()
     }
     attempt.release()
+    await instanceState() // 서버가 막 떠서 정책을 아직 읽지 않았을 수 있다.
     return second.needs(account) ? second.nextStep(request, account) : complete(request, account, 'password')
   }
 
@@ -426,7 +427,7 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
   async function currentSession(request: AuthRequest): Promise<WithCookies<StoredSession | null>> {
     const client = clientOf(request)
     const found = await engine.readSession(client)
-    await instanceState() // 서버가 막 떠서 정책을 아직 읽지 않았을 수 있다.
+    await instanceState() // `signIn`과 같은 까닭.
     // 만드는 곳뿐 아니라 읽는 곳에서도 본다. 앞 버전으로 되돌린 동안 비밀번호만으로 만들어진 세션이 살아남지 않게 한다.
     if (found.value && (found.value.needsSecondFactor || requiresSecondFactor()) && !found.value.secondFactor)
       return { value: null, cookies: [] }
@@ -468,8 +469,16 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
     const { id, username } = session.user
     const attempt = logins.begin({ login: username, address: clientOf(request).address, browser: `session ${session.id}` })
     if (!attempt.ok) throw tooMany(attempt.retryAfterMs)
-    const account = await store.findById(pool, id)
-    if (!account?.passwordHash || !(await engine.passwords.verify(account.passwordHash, password))) throw invalidCredentials()
+    let account: store.AccountRow | null
+    let matches: boolean
+    try {
+      account = await store.findById(pool, id)
+      matches = account?.passwordHash != null && (await engine.passwords.verify(account.passwordHash, password))
+    } catch (e) {
+      attempt.release() // 견주지 못한 것은 맞혀 본 것이 아니다.
+      throw e
+    }
+    if (!matches || !account) throw invalidCredentials()
     attempt.release()
     return account
   }

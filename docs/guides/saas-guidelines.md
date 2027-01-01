@@ -459,7 +459,7 @@ flowchart LR
 
 | 영역 | 후보 | 비고 |
 |---|---|---|
-| 인증 라이브러리 | Better Auth | organization / SSO(SAML·OIDC) / SCIM / 2FA / 패스키 플러그인. 셀프서비스 SSO 설정 범위 확인 필요 |
+| 인증 라이브러리 | Better Auth | organization / SSO(SAML·OIDC) / SCIM 플러그인. 2FA와 패스키는 core가 만든다(ADR-0012). 셀프서비스 SSO 설정 범위 확인 필요 |
 | SAML·SCIM 브리지 | Ory Polis (구 BoxyHQ Jackson) | 언어 무관, 별도 서비스로 운영 |
 | 독립 IdP | Keycloak / Zitadel / Authentik | 앱 간 SSO가 필요할 때 |
 | 결제 | Polar / Paddle (MoR), Stripe Billing, 국내 PG | seat 기반 상품 지원 여부 확인 |
@@ -590,7 +590,7 @@ github.com/<운영 계정>/platform      (비공개)
 
 | 패키지 | 내용 |
 |---|---|
-| `auth` | 첫 설정과 계정 복구, 기본 수단(사용자명·이메일 + 비밀번호, TOTP 2FA·복구 코드, 패스키), 확장 수단 등록 구조(매직 링크·소셜 등), 세션, 비밀번호 정책, `setup`·`admin` CLI. 내장 모드 / 외부 OIDC 모드 지원 (ADR-0007, ADR-0011) |
+| `auth` | 첫 설정과 계정 복구, 기본 수단(사용자명·이메일 + 비밀번호, TOTP 2FA·복구 코드, 패스키), 확장 수단 등록 구조(매직 링크·소셜 등), 세션, 비밀번호 정책, `setup`·`admin` CLI. 내장 모드 / 외부 OIDC 모드 지원 (ADR-0007, ADR-0011, ADR-0012) |
 | `auth-enterprise` | SAML·OIDC SSO, SCIM 2.0, 도메인 검증, SSO 강제, break-glass 계정 |
 | `org` | 조직·멤버·초대·역할(RBAC)·소유권 이전, 개인 조직(seat 1), 조직 보안 정책(2FA 강제, 세션 만료, IP 허용 목록) |
 | `api-tokens` | 개인 토큰, 서비스 계정, 스코프 |

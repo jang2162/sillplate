@@ -134,13 +134,13 @@ function useSending() {
 }
 
 /** 로그인이나 비밀번호 변경처럼 한 번 보내고 끝나는 것. 실패하면 `error`에 담고, 성공하면 `onDone`을 부른다. */
-export function useAuthRequest<Input, Result>(
-  request: (input: Input) => Promise<Result>,
+export function useAuthRequest<Input extends unknown[], Result>(
+  request: (...input: Input) => Promise<Result>,
   onDone: (result: Result) => void,
 ): {
   busy: boolean
   error: AuthError | null
-  submit(input: Input): Promise<void>
+  submit(...input: Input): Promise<void>
   /** 앞의 오류를 지운다. 창을 닫았다가 다시 열 때 쓴다. */
   clear(): void
 } {
@@ -148,12 +148,12 @@ export function useAuthRequest<Input, Result>(
   const [error, setError] = useState<AuthError | null>(null)
   const latest = useLatest({ request, onDone })
   const submit = useCallback(
-    (input: Input) =>
+    (...input: Input) =>
       run(async () => {
         setError(null)
         let result: Result
         try {
-          result = await latest.current.request(input)
+          result = await latest.current.request(...input)
         } catch (e) {
           setError(asAuthError(e))
           return

@@ -15,7 +15,8 @@
 | 릴리스 워크플로, npm 인증, 배포물(`exports`·메타데이터)을 바꿀 때 | `docs/adr/0009-npm-publishing.md` |
 | 이미 데이터나 로그인이 있는 서비스가 core를 들이는 길, 기본 조직, 앱 전용 DB 로그인, 덤프 복원과 데이터 가져오기 규칙, 다른 DB에서 옮겨 오는 규칙, 폴더 잠금을 다룰 때 | `docs/adr/0010-adopting-existing-services.md` |
 | 첫 설정, 로그인과 세션, 시도 제한, 계정 복구, `setup`·`admin` 명령, 관리자 토큰을 쓰던 서버 옮기기, Better Auth의 판을 다룰 때 | `docs/adr/0011-first-setup-and-sign-in.md` |
-| 첫 설정·로그인·복구의 주소, 응답, 로그의 글, 한도를 바꾸거나 다른 언어의 서버를 맞출 때 | `docs/guides/setup-contract.md` |
+| 2단계 인증, 인증 앱, 복구 코드, 패스키, 세션을 만드는 길, 보안 설정의 본인 확인을 다룰 때 | `docs/adr/0012-second-factor-and-passkeys.md` |
+| 첫 설정·로그인·복구·2단계 인증의 주소, 응답, 로그의 글, 한도를 바꾸거나 다른 언어의 서버를 맞출 때 | `docs/guides/setup-contract.md` |
 | 과금·요금제, 저장소 구성, 공개와 `platform`의 배치, 인프라, 구현 순서를 정하거나 확인할 때 | `docs/guides/saas-guidelines.md` |
 | 패키지의 공개 export·CLI 명령·`templates/`를 바꿀 때(가이드의 코드 조각과 설명도 함께 고친다) | `docs/guides/service-setup.md` |
 | core 공통 환경 변수를 더하거나 바꿀 때(`pnpm gen`이 만드는 생성물이라 직접 고치지 않고 설정 스키마를 고친다) | `docs/guides/configuration.md` |

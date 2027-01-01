@@ -105,7 +105,7 @@ export function createSecondFactor(deps: Deps) {
       if (passkeys.length > 0) methods.push('passkey')
     }
     const ticket = signed.sign('step', { userId: account.id, epoch: epoch(account) }, STEP_MS)
-    await deps.emit('auth.second_factor_requested', who(account), request)
+    await deps.emit('auth.mfa_requested', who(account), request)
     return {
       status: 200,
       headers: NO_STORE,
@@ -164,7 +164,7 @@ export function createSecondFactor(deps: Deps) {
       attempt.release() // 견주지 못한 것은 맞혀 본 것이 아니다.
       throw e
     }
-    await deps.emit('auth.second_factor_failed', who(account), request, { outcome: 'failure' })
+    await deps.emit('auth.mfa_failed', who(account), request, { outcome: 'failure' })
     throw invalidCode()
   }
 
@@ -267,7 +267,7 @@ export function createSecondFactor(deps: Deps) {
       if (session) await store.markSecondFactor(client, session.id)
       return { account: { ...locked, secondFactor: true }, recoveryCodes: fresh?.map((c) => c.text) ?? null }
     })
-    await deps.emit(method === 'totp' ? 'auth.totp_added' : 'auth.passkey_added', who(account), request)
+    await deps.emit(method === 'totp' ? 'auth.mfa_enrolled' : 'auth.passkey_added', who(account), request)
     if (!session) return deps.complete(request, account, method, { recoveryCodes })
     return { status: 200, headers: NO_STORE, cookies: actor.cookies, body: { status: 'signed_in', user: session.user, recoveryCodes } }
   }
@@ -291,7 +291,7 @@ export function createSecondFactor(deps: Deps) {
       // 잃어버린 기기라 빼는 것일 수 있다. 그 기기에서 로그인한 세션도 끊는다.
       await deps.endSessions(client, userId, session.id)
     })
-    await deps.emit(method === 'totp' ? 'auth.totp_removed' : 'auth.passkey_removed', session.user, request)
+    await deps.emit(method === 'totp' ? 'auth.mfa_removed' : 'auth.passkey_removed', session.user, request)
     return { status: 204, headers: NO_STORE, cookies }
   }
 

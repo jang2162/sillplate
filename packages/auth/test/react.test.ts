@@ -279,7 +279,7 @@ describe('useAuthRequest', () => {
 
   it('does not hide a mistake in the code', async () => {
     const { result } = renderHook(() => useAuthRequest(() => Promise.reject(new TypeError('bug')), vi.fn()))
-    await act(async () => void (await expect(result.current.submit(undefined)).rejects.toThrow('bug')))
+    await act(async () => void (await expect(result.current.submit()).rejects.toThrow('bug')))
     expect(result.current.busy).toBe(false)
   })
 })
@@ -455,11 +455,11 @@ describe('useConfirmation', () => {
       const confirmation = useConfirmation({ client })
       return { confirmation, remove: useAuthRequest(confirmation.client.removeTotp, onDone) }
     })
-    await act(() => result.current.remove.submit(undefined))
+    await act(() => result.current.remove.submit())
     expect(onDone).toHaveBeenCalledOnce()
     expect(result.current.confirmation.asking).toBe(false)
 
-    await act(async () => void result.current.remove.submit(undefined))
+    await act(async () => void result.current.remove.submit())
     expect(result.current).toMatchObject({ confirmation: { asking: true }, remove: { busy: true } })
     await act(() => result.current.confirmation.submit({ password: 'x' }))
     expect(result.current.confirmation).toMatchObject({ asking: true, error: { kind: 'invalid_credentials' } })
