@@ -192,3 +192,20 @@ describe('fastify adapter', () => {
     await bare.close()
   })
 })
+
+it('GET /api/config awaits an async publicConfig and maps its failure', async () => {
+  let fail = false
+  const app = Fastify({ ...fastifyRequestIdOptions })
+  await registerCore(app, {
+    publicConfig: async () => {
+      if (fail) throw new Error('timeout exceeded when trying to connect')
+      return { ready: true }
+    },
+    readiness: [],
+    mapError,
+  })
+  expect((await app.inject('/api/config')).json()).toEqual({ ready: true })
+  fail = true
+  expect((await app.inject('/api/config')).statusCode).toBe(503)
+  await app.close()
+})

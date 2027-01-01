@@ -4,7 +4,7 @@ import { validator } from 'hono/validator'
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import { problems } from '../src/index.ts'
-import { checkRoutes, mountCore } from '../src/hono.ts'
+import { checkRoutes, coreHandler, mountCore } from '../src/hono.ts'
 import { cases, mapError, readinessState, throwingRoutes } from './adapter-cases.ts'
 
 const coreOptions = {
@@ -161,4 +161,16 @@ describe('hono adapter', () => {
     other.get('/svc/ok', (c) => c.text('x'))
     expect(() => checkRoutes(other)).not.toThrow()
   })
+})
+
+it('lets another core package register a reserved path through coreHandler', () => {
+  const app = new Hono()
+  mountCore(app, coreOptions)
+  app.post(
+    '/api/auth/sign-in',
+    coreHandler((c) => c.text('ok')),
+  )
+  expect(() => checkRoutes(app)).not.toThrow()
+  app.post('/api/auth/other', (c) => c.text('no'))
+  expect(() => checkRoutes(app)).toThrow('/api/auth/other')
 })

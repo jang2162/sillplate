@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { startPostgres } from '@sillplate/testing'
 import { sql } from 'kysely'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
-import { withAllOrgs, withSystem, withSystemClient, withTenant, withTenantClient } from '../src/index.ts'
+import { enterTenantClient, withAllOrgs, withSystem, withSystemClient, withTenant, withTenantClient } from '../src/index.ts'
 import { asAdmin, rolesDatabase, singleDatabase } from './helpers.ts'
 import type { Migrated } from './helpers.ts'
 
@@ -53,6 +53,24 @@ describe.each([
 
     const after = await h.pool.query(`${state}, coalesce(current_setting('app.org_id', true), '') AS org`)
     expect(after.rows).toEqual([{ role: 'none', system: '', org: '' }])
+  })
+
+  it('enterTenantClient narrows an open transaction to one org, and refuses or hides rows outside one', async () => {
+    const h = await withDocs(await create(server.url, 1))
+    const client = await h.pool.connect()
+    const seen = async () => (await client.query('SELECT org_id FROM doc')).rows
+    try {
+      await client.query('BEGIN')
+      await enterTenantClient(client, orgA, h.mode)
+      expect(await seen()).toEqual([{ org_id: orgA }])
+      await client.query('COMMIT')
+      // 트랜잭션 밖에서는 SET LOCAL이 듣지 않는다. roles의 슈퍼유저 로그인은 거절되고, single은 아무 행도 보지 못한다.
+      const outside = enterTenantClient(client, orgA, h.mode).then(seen)
+      if (name === 'roles') await expect(outside).rejects.toThrow('RLS를 우회')
+      else expect(await outside).toEqual([])
+    } finally {
+      client.release()
+    }
   })
 
   it('withSystemClient sees every org, and a thrown error rolls back', async () => {

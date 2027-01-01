@@ -3,7 +3,7 @@ import { serve } from '@hono/node-server'
 import Fastify from 'fastify'
 import { Hono } from 'hono'
 import { describe, expect, it } from 'vitest'
-import { clientAddress } from '../src/index.ts'
+import { clientAddress, trustsProxy } from '../src/index.ts'
 import { clientIp } from '../src/hono.ts'
 
 const requests: { name: string; trust?: string; remoteAddress: string; forwarded?: string; expected: string }[] = [
@@ -66,5 +66,17 @@ describe('clientIp', () => {
 
   it('is undefined without a socket', async () => {
     expect(await (await app.request('/', { headers: { 'x-forwarded-for': '1.2.3.4' } })).json()).toEqual({ ip: null })
+  })
+})
+
+describe('trustsProxy', () => {
+  it('tells whether the peer itself is a trusted proxy', () => {
+    const trusts = trustsProxy('10.0.0.0/8, loopback')
+    expect([trusts('10.1.2.3'), trusts('127.0.0.1'), trusts('::ffff:10.1.2.3')]).toEqual([true, true, true])
+    expect([trusts('192.168.0.1'), trusts('203.0.113.9'), trusts(undefined), trusts('not-an-ip')]).toEqual([false, false, false, false])
+  })
+
+  it('trusts nobody without TRUST_PROXY', () => {
+    expect([trustsProxy(undefined)('127.0.0.1'), trustsProxy('')('127.0.0.1')]).toEqual([false, false])
   })
 })

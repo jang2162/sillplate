@@ -1,6 +1,6 @@
 export { HttpProblem, problems, toProblemBody } from './problem.ts'
 export type { FieldError, HttpProblemInit, ProblemBody, ProblemExtra } from './problem.ts'
-export { clientAddress } from './client-address.ts'
+export { clientAddress, trustsProxy } from './client-address.ts'
 export type { AddressOf, AddressSource } from './client-address.ts'
 export { resolveRequestId } from './request-id.ts'
 export { assertNoReservedConflict, isReservedPath, ORG_RESOURCES_PREFIX, RESERVED_ORG_RESOURCES, RESERVED_PATHS } from './reserved.ts'

@@ -108,7 +108,7 @@ export async function registerCore(app: FastifyInstance, opts: FastifyCoreOption
   const config: CoreRouteConfig = { sillplateCore: true }
   app.get(CORE_PATHS[0], { config }, async (_req, reply) => send(reply, handlers.health()))
   app.get(CORE_PATHS[1], { config }, async (req, reply) => send(reply, await handlers.ready({ requestId: req.id, typeBaseUrl })))
-  app.get(CORE_PATHS[2], { config }, async (_req, reply) => send(reply, handlers.config()))
+  app.get(CORE_PATHS[2], { config }, async (_req, reply) => send(reply, await handlers.config()))
 
   app.setErrorHandler((err, req, reply) => {
     const mapped = applyMapError(err, opts.mapError)

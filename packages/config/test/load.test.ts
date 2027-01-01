@@ -106,7 +106,7 @@ test('unrelated variables do not warn, onWarning receives warnings', () => {
   loadConfig({
     core: [coreBase],
     service: svc,
-    env: { PUBLIC_URL: base.PUBLIC_URL, PATH: '/bin', REFAPP_ZZZZZZZZZZ: 'x' },
+    env: { PUBLIC_URL: base.PUBLIC_URL, TRUST_PROXY: '10.0.0.0/8', PATH: '/bin', REFAPP_ZZZZZZZZZZ: 'x' },
     onWarning: (m) => seen.push(m),
   })
   expect(seen).toEqual(['REFAPP_ZZZZZZZZZZ은(는) 알 수 없는 변수입니다.'])

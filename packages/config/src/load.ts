@@ -16,6 +16,11 @@ export type LoadOptions<S extends ConfigFragment = ConfigFragment> = {
    * 새 이름이 시크릿이면 옛 이름의 `_FILE`도 함께 본다.
    */
   renamed?: Record<string, string>
+  /**
+   * 새 이름 없이 없어진 변수(이름 → 대신 할 일을 적은 문장). 값이 있어도 뜨고 경고만 한다(ADR-0004 「없어진 이름은 경고만 한다」).
+   * `_FILE`도 함께 본다. 경고에는 값을 쓰지 않는다.
+   */
+  retired?: Record<string, string>
   /** 알 수 없는 변수로 경고하지 않을 이름. compose나 CLI만 읽는 변수에 쓴다. */
   ignore?: string[]
   /** 조직 기능이 없는 앱. `DEPLOYMENT_MODE=cloud`를 거절한다. */
@@ -139,6 +144,23 @@ export function checkConfig<S extends ConfigFragment = ConfigFragment>(opts: Loa
     // 새 이름이 비어서 나는 「필수입니다」는 같은 일을 두 번 시키는 말이다.
     const schemaKey = newKey in merged.shape ? newKey : newKey.replace(/_FILE$/, '')
     if (!(schemaKey in input)) failedKeys.add(schemaKey)
+  }
+
+  for (const [name, instead] of Object.entries(opts.retired ?? {})) {
+    if (name in merged.shape) throw new Error(`retired의 이름이 아직 스키마에 있습니다: ${name}`)
+    for (const key of [name, `${name}_FILE`]) {
+      known.add(key)
+      // 스키마에 없어 시크릿인지 알 수 없다. 이름만 쓴다.
+      if (present(source[key]) !== undefined) warnings.push(`${key}은(는) 더 이상 쓰지 않습니다. ${instead}`)
+    }
+  }
+
+  // 이 서버들은 스스로 TLS를 받지 않는다. 공개 주소가 https면 앞에 프록시가 있다.
+  const behindProxy = input.PUBLIC_URL?.startsWith('https:') && 'TRUST_PROXY' in merged.shape
+  if (behindProxy && !('TRUST_PROXY' in input) && !skipped.includes('TRUST_PROXY')) {
+    warnings.push(
+      'PUBLIC_URL이 https인데 TRUST_PROXY가 없습니다. 모든 사람이 프록시의 주소 하나로 보여 시도 제한과 기록이 사람을 가르지 못합니다. 프록시의 주소나 대역을 적으세요. 예) TRUST_PROXY=172.16.0.0/12',
+    )
   }
 
   // DEPLOYMENT_MODE를 뺀 조각만 검증하는 명령에서도 막는다.

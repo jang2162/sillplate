@@ -3,7 +3,8 @@ import { problems, toProblemBody } from './problem.ts'
 export type ReadinessCheck = { name: string; check(): Promise<void> }
 
 export type CoreHttpOptions = {
-  publicConfig: () => Record<string, unknown>
+  /** 첫 설정이 끝났는지처럼 DB를 읽어야 하는 값이 있으면 `async`로 준다. */
+  publicConfig: () => Record<string, unknown> | Promise<Record<string, unknown>>
   readiness: ReadinessCheck[]
   /** 기본 2000 */
   readinessTimeoutMs?: number
@@ -35,7 +36,7 @@ async function runCheck(c: ReadinessCheck, timeoutMs: number): Promise<CheckResu
 export function createCoreHandlers(opts: CoreHttpOptions): {
   health(): CoreResponse
   ready(ctx?: { requestId?: string; typeBaseUrl?: string }): Promise<CoreResponse>
-  config(): CoreResponse
+  config(): Promise<CoreResponse>
 } {
   const timeoutMs = opts.readinessTimeoutMs ?? 2000
   return {
@@ -56,6 +57,6 @@ export function createCoreHandlers(opts: CoreHttpOptions): {
       return { status, headers: { ...PROBLEM_HEADERS }, body: { ...body, checks } }
     },
 
-    config: () => ({ status: 200, headers: { ...JSON_HEADERS, 'Cache-Control': 'no-store' }, body: opts.publicConfig() }),
+    config: async () => ({ status: 200, headers: { ...JSON_HEADERS, 'Cache-Control': 'no-store' }, body: await opts.publicConfig() }),
   }
 }

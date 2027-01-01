@@ -29,7 +29,7 @@ describe('extendFragment', () => {
   const check = (env: Record<string, string>) => checkConfig({ core: [base], env })
 
   it('accepts the old name with a warning', () => {
-    const r = check({ NOTES_PUBLIC_URL: 'https://n.example.com/' })
+    const r = check({ NOTES_PUBLIC_URL: 'https://n.example.com/', TRUST_PROXY: '10.0.0.0/8' })
     expect(r).toMatchObject({ ok: true, values: { PUBLIC_URL: 'https://n.example.com' } })
     expect(r.warnings).toEqual([expect.stringContaining('NOTES_PUBLIC_URL')])
   })
