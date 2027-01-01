@@ -386,6 +386,15 @@ describe('a server that only had an admin token', () => {
     expect((await call.post(FINISH, { key: key(), ...SETUP })).status).toBe(200)
   })
 
+  it('reserves the attempt before comparing, so guesses sent at once do not slip through', async () => {
+    let compared = 0
+    const slow = { verifyPreviousToken: async () => (compared++, new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 20))) }
+    const { call } = await startAuth(await upgraded(colon, []), { setup: slow })
+    const all = await Promise.all(Array.from({ length: 40 }, (_, i) => call.post(FINISH, { previousToken: `guess${i}`, ...SETUP })))
+    expect(compared).toBe(10)
+    expect(all.filter((r) => r.status === 429)).toHaveLength(30)
+  })
+
   it('is not asked for a token on a new server', async () => {
     const db = await rolesDatabase(server.url)
     open.push(db)

@@ -118,19 +118,27 @@ export class KeyLimiter {
     this.#now = now
   }
 
-  blockedFor(address: string | undefined): number {
+  /** 사람이 정한 값(옛 관리자 토큰)을 견주기 **전에** 부른다. 까닭은 `LoginLimiter.begin`과 같다. */
+  begin(address: string | undefined): Admission {
     const now = this.#now()
-    return this.#total.blockedFor('', now) || (isPrivateAddress(address) ? 0 : this.#addresses.blockedFor(addressKey(address), now))
+    const group = isPrivateAddress(address) ? undefined : addressKey(address)
+    const wait = this.#total.blockedFor('', now) || (group === undefined ? 0 : this.#addresses.blockedFor(group, now))
+    if (wait > 0) return { ok: false, retryAfterMs: wait }
+    this.#total.add('', now)
+    if (group !== undefined) this.#addresses.add(group, now)
+    return {
+      ok: true,
+      release: () => {
+        this.#total.removeOne('', now)
+        if (group !== undefined) this.#addresses.removeOne(group, now)
+      },
+    }
   }
 
-  /** 틀린 시도 하나를 적는다. 이미 한도에 닿았으면 적지 않고 남은 ms를 돌려준다. */
+  /** 이미 틀린 것으로 밝혀진 키 하나를 적는다. 한도에 닿아 있으면 적지 않고 남은 ms를 돌려준다. */
   wrong(address: string | undefined): number {
-    const wait = this.blockedFor(address)
-    if (wait > 0) return wait
-    const now = this.#now()
-    this.#total.add('', now)
-    if (!isPrivateAddress(address)) this.#addresses.add(addressKey(address), now)
-    return 0
+    const attempt = this.begin(address)
+    return attempt.ok ? 0 : attempt.retryAfterMs
   }
 }
 

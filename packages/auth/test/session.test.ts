@@ -105,6 +105,12 @@ describe('sign-in', () => {
     }
   })
 
+  it('does not shut people out when the service fails to record an event', async () => {
+    const { call, warnings } = await completedAuth(await database(), { onEvent: () => Promise.reject(new Error('audit table is full')) })
+    expect((await call.post(SIGN_IN, owner)).status).toBe(200)
+    expect(warnings.at(-1)).toContain('audit table is full')
+  })
+
   it('refuses http and other sites', async () => {
     const { call } = await completedAuth(await database())
     expect((await call.post(SIGN_IN, owner, { headers: { origin: 'http://stamp.example.com' } })).body.reason).toBe('https_required')

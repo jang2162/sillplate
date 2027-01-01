@@ -80,7 +80,7 @@ describe('KeyLimiter', () => {
     expect(l.wrong('203.0.113.9')).toBe(15 * MINUTE)
     for (let i = 0; i < 90; i++) expect(l.wrong(`198.51.100.${i}`)).toBe(0)
     expect(l.wrong('192.0.2.1')).toBe(15 * MINUTE)
-    expect(l.blockedFor('192.0.2.1')).toBe(15 * MINUTE)
+    expect(l.begin('192.0.2.1')).toEqual({ ok: false, retryAfterMs: 15 * MINUTE })
     t.advance(15 * MINUTE)
     expect(l.wrong('203.0.113.9')).toBe(0)
   })

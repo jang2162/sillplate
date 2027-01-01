@@ -31,14 +31,14 @@ export type PreviousLogin = {
   /** 옛 꼴의 비밀번호. 주면 새로 정하는 비밀번호도 이 꼴로 만든다. 앞 버전으로 되돌렸을 때 읽을 수 있어야 한다. */
   password?: PasswordFormat
   /** 비밀번호가 바뀔 때 같은 트랜잭션에서 옛 표에도 쓴다. */
-  savePassword?(client: pg.ClientBase, change: { userId: string; hash: string }): Promise<void>
+  savePassword?(client: pg.ClientBase, change: { userId: string; hash: string }): Promise<unknown>
   sessions?: {
     /** 옛 쿠키의 주인. 없거나 만료됐으면 null. */
     find(request: AuthRequest): Promise<string | null>
     /** 로그아웃한 옛 세션을 지운다. 옛 쿠키를 비울 `Set-Cookie`를 돌려준다. 지우지 않으면 다음 요청이 옛 쿠키로 다시 로그인한다. */
     revoke(request: AuthRequest): Promise<string[]>
     /** 비밀번호가 바뀐 사람의 옛 세션을 모두 지운다. */
-    revokeAll(client: pg.ClientBase, userId: string): Promise<void>
+    revokeAll(client: pg.ClientBase, userId: string): Promise<unknown>
   }
 }
 
@@ -76,13 +76,13 @@ export type AuthOptions<S extends z.ZodType = z.ZodType> = {
     /** 첫 설정에서 함께 묻는 것. 모두 기본값이 있어야 하고, 기본값은 닫힌 쪽이어야 한다. CLI로 만들면 기본값을 쓴다. */
     options?: S
     /** 계정과 조직을 만든 트랜잭션에서, 그 조직으로 좁힌 채(`withTenant`와 같다) 불린다. 던지면 첫 설정이 없던 일이 된다. */
-    save?(client: pg.ClientBase, answer: SetupAnswer<z.output<S>>): Promise<void>
+    save?(client: pg.ClientBase, answer: SetupAnswer<z.output<S>>): Promise<unknown>
     /** 옮겨 온 서버(`adoptInstance`)에서 키 대신 받을 옛 관리자 토큰을 확인한다. */
     verifyPreviousToken?(token: string): Promise<boolean>
   }
   previous?: PreviousLogin
   /** 감사 기록에 남길 일. 커밋한 뒤 부른다. 비밀값은 들어 있지 않다. */
-  onEvent?(event: AuthEvent): void | Promise<void>
+  onEvent?(event: AuthEvent): unknown
   /** 기본은 `console.warn`. */
   onWarning?(message: string): void
 }
@@ -190,7 +190,12 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
     outcome: AuthEvent['outcome'] = 'success',
   ) => {
     const { address, userAgent } = request ? clientOf(request) : {}
-    await opts.onEvent?.({ action, outcome, user, address, userAgent })
+    try {
+      await opts.onEvent?.({ action, outcome, user, address, userAgent })
+    } catch (e) {
+      // 일은 이미 끝났다. 여기서 실패로 답하면 기록이 고장 난 서버에 아무도 들어가지 못한다.
+      warn(`${action}을 기록하지 못했습니다: ${e instanceof Error ? e.message : String(e)}`)
+    }
   }
 
   const names = (username: string) => [username, service.name]
@@ -228,11 +233,11 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
     const { key, previousToken } = parse(proofBody, request.body)
 
     if (previousToken !== undefined) {
-      const { address } = clientOf(request)
       // 사람이 정한 값일 수 있어 키와 달리 한도를 넘으면 견주지 않는다.
-      const wait = keys.blockedFor(address)
-      if (wait > 0) throw tooMany(wait)
-      if (!instance.adopted || !(await opts.setup?.verifyPreviousToken?.(previousToken))) throw wrongKey(request, invalidSetupKey())
+      const attempt = keys.begin(clientOf(request).address)
+      if (!attempt.ok) throw tooMany(attempt.retryAfterMs)
+      if (!instance.adopted || !(await opts.setup?.verifyPreviousToken?.(previousToken))) throw invalidSetupKey()
+      attempt.release()
       return { expiresAt: null, holds: () => true }
     }
 
@@ -254,7 +259,7 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
     await store.joinDefaultOrganization(client, userId, 'owner')
     await store.completeSetup(client, input.policy)
     if (opts.setup?.save) {
-      const mode = await getDbMode(client as unknown as pg.Pool)
+      const mode = await getDbMode(client)
       if (!mode) throw new Error('core.db_mode가 없습니다. core 마이그레이션을 먼저 실행하세요.')
       // 마지막에 부른다. 여기부터 커밋까지는 조직의 역할이라 core의 표를 읽지 못한다.
       await enterTenantClient(client, DEFAULT_ORG_ID, mode)
