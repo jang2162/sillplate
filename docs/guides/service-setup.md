@@ -325,6 +325,36 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
 > [!NOTE]
 > `@sillplate/auth`는 아직 npm에 없습니다. 첫 배포 전까지는 이 저장소의 기준 앱에서만 씁니다.
 
+### 설치하기
+
+저장소 루트에 `.pnpmfile.cjs`를 먼저 두고 설치하세요. Better Auth는 선택적 peer가 많습니다. 이 파일이 없으면 pnpm이 개발 의존성에서 그것들을 찾아 운영 의존성으로 넣고, 이미지에 vitest와 react-dom 같은 것이 들어갑니다.
+
+```js
+// Better Auth의 선택적 peer 가운데 여기 적은 둘만 쓴다. 나머지를 두면 pnpm이 개발 의존성을 운영 의존성으로 넣는다.
+const USED = ['@opentelemetry/api', 'kysely']
+
+module.exports = {
+  hooks: {
+    readPackage(pkg) {
+      if (pkg.name !== 'better-auth' && !pkg.name?.startsWith('@better-auth/')) return pkg
+      for (const name of Object.keys(pkg.peerDependenciesMeta ?? {})) {
+        if (USED.includes(name)) continue
+        delete pkg.peerDependencies[name]
+        delete pkg.peerDependenciesMeta[name]
+      }
+      return pkg
+    },
+  },
+}
+```
+
+```bash
+pnpm add @sillplate/auth
+pnpm why vitest --prod # 아무것도 나오지 않아야 합니다
+```
+
+`Dockerfile`에서 의존성을 설치하기 전에 이 파일도 복사하세요. lockfile이 이 파일의 해시를 갖고 있어, 없으면 `--frozen-lockfile` 설치가 실패합니다.
+
 ### 붙이기
 
 1. 설정 조각에 `authConfig`를 더합니다. 배포 전 검사가 Better Auth를 불러오지 않게 서브패스에서 가져옵니다.
@@ -1072,7 +1102,7 @@ pnpm test
 FROM node:24-slim AS build
 RUN npm install -g pnpm@10.33.0
 WORKDIR /app
-COPY package.json pnpm-lock.yaml ./
+COPY package.json pnpm-lock.yaml .pnpmfile.cjs ./
 RUN pnpm install --frozen-lockfile
 COPY tsconfig.json ./
 COPY src ./src

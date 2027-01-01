@@ -5,7 +5,7 @@ ENV TURBO_TELEMETRY_DISABLED=1
 RUN npm install -g pnpm@10.0.0
 WORKDIR /repo
 # lockfile만으로 의존성을 먼저 받아 두어 소스가 바뀌어도 이 층은 캐시를 쓴다.
-COPY pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY pnpm-lock.yaml pnpm-workspace.yaml .pnpmfile.cjs ./
 RUN pnpm fetch
 COPY . .
 RUN pnpm install --offline --frozen-lockfile
