@@ -163,7 +163,7 @@ ADR-0007은 `twoFactor`와 `passkey` 플러그인을 쓰기로 했다. 1.7.32의
 
 - ADR-0007: 「2차 인증과 패스키」의 플러그인, 자동 완성, `--reset-2fa`를 이 문서에 맞게 고쳤다.
 - ADR-0011: 첫 설정에서 「비밀번호와 2차 인증」을 고를 수 있다.
-- `SECRET_ENCRYPTION_KEYS`는 이미 필수라 새 변수가 없다.
+- 2단계 인증을 내놓는 서비스에는 `SECRET_ENCRYPTION_KEYS`(설정 조각 `encryptionConfig`)가 필요하다. 그 조각을 넣지 않았던 서비스에는 새 필수 변수다. 이미 쓰는 서버는 올리기 전에 한 줄을 더해야 하므로 배포 전 검사(ADR-0004 「검증」)로 잡는다.
 - 표 `core.totp`, `core.recovery_code`, `core.passkey`, `core.used_challenge`와 `user`, `session`, `one_time_link`의 열이 는다. 권한은 ADR-0011의 표와 같다.
 - `@sillplate/auth/react`의 `signIn`이 사람 대신 로그인의 결과를 돌려준다. 둘째 단계를 그리지 않는 화면이 로그인된 것으로 잘못 보지 않게 한다.
 

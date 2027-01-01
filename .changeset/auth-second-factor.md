@@ -5,7 +5,7 @@
 
 Second factor and passkeys. Services that do not pass `secondFactor` keep working as before.
 
-- `createAuth({ secondFactor: { encryptionKeys } })` lets people add an authenticator app (with ten one-time recovery codes) and passkeys. The first setup then offers `password_and_second_factor`, which requires it for everyone.
+- `createAuth({ secondFactor: { encryptionKeys } })` lets people add an authenticator app (with ten one-time recovery codes) and passkeys. `encryptionKeys` is `SECRET_ENCRYPTION_KEYS` from `encryptionConfig`, a new required variable for services that did not use that fragment. The first setup then offers `password_and_second_factor`, which requires it for everyone.
 - An account with a second factor never opens with the password alone: not at sign-in, after a recovery link or a password change, with an old cookie, or from a client that sends the password.
 - `admin reset-link <username> --reset-2fa` prints a link that also drops the second factor when it is used.
 - `admin sign-in-policy [password|password-and-second-factor]` shows or changes what the first setup chose. Running servers follow without a restart: new sign-ins at once, existing sessions within ten seconds. It names the accounts that have no second factor yet.

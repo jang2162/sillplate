@@ -480,6 +480,8 @@ function SignInForm() {
 createAuth({ …, secondFactor: { encryptionKeys: config.SECRET_ENCRYPTION_KEYS } })
 ```
 
+설정 조각에 `encryptionConfig`가 없었다면 함께 더하세요. `SECRET_ENCRYPTION_KEYS`가 새 필수 변수가 되므로, 이미 쓰는 서버는 **올리기 전에** `.env`에 적어야 합니다.
+
 | 화면 | 쓰는 것 |
 | --- | --- |
 | 로그인의 코드 입력, 복구 코드 | `useSignIn`의 `second_factor`, `recovery_code` 단계. `signIn.methods`에 있는 것만 그린다 |
