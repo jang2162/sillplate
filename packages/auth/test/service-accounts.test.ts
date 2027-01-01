@@ -11,10 +11,14 @@ import type { TestDb } from './helpers.ts'
 
 let server: Awaited<ReturnType<typeof startPostgres>>
 let open: TestDb[] = []
+/** 시험이 가운데서 떨어져도 놓아야 하는 연결. 쥐고 있으면 DB를 닫는 것이 끝나지 않는다. */
+const held = new Set<pg.PoolClient>()
 beforeAll(async () => {
   server = await startPostgres()
 }, 180_000)
 afterEach(async () => {
+  for (const client of held) client.release(true)
+  held.clear()
   for (const db of open) await db.close()
   open = []
 })
@@ -33,11 +37,13 @@ const SIGN_IN = '/api/auth/sign-in'
 /** 서비스가 여는 트랜잭션. `end`를 부를 때까지 열려 있다. */
 async function begin(db: TestDb) {
   const client = await db.pool.connect()
+  held.add(client)
   await client.query('BEGIN')
   return {
     client,
     async end(how: 'COMMIT' | 'ROLLBACK') {
       await client.query(how)
+      held.delete(client)
       client.release()
     },
   }
@@ -256,11 +262,17 @@ describe('saveAccount', () => {
   async function withPeople(make = rolesDatabase) {
     const db = await database(make)
     await db.owner.pool.query(TABLE)
+    await db.owner.pool.query('CREATE TABLE public.old_login (user_id uuid PRIMARY KEY, hash text NOT NULL)')
+    await db.owner.pool.query('GRANT INSERT ON public.old_login TO PUBLIC')
+    await db.owner.pool.query('REVOKE ALL ON public.old_login FROM app_user').catch(() => undefined) // single 모드에는 없는 역할이다.
     await db.owner.pool.query(`SELECT core.enable_tenant_rls('public.person')`)
     const saved: CreatedAccount[] = []
     const saveAccount: AuthOptions['saveAccount'] = async (client, account) => {
       saved.push(account)
       if (account.username === 'taken') throw problems.conflict({ reason: 'handle_taken', detail: 'The handle is taken.' })
+      // 조직별이 아닌 표에 먼저 쓰고, 조직으로 좁혀 나머지를 쓴다.
+      await client.query('INSERT INTO old_login (user_id, hash) VALUES ($1, $2)', [account.id, account.passwordHash ?? 'none'])
+      await enterTenantClient(client, account.orgId!, (await getDbMode(db.pool))!)
       await client.query('INSERT INTO person (org_id, user_id, handle, role) VALUES ($1, $2, $3, $4)', [
         account.orgId,
         account.id,
@@ -307,6 +319,28 @@ describe('saveAccount', () => {
         { handle: 'second', role: 'admin' },
       ])
     }
+  })
+
+  it('may save the answers of the first setup in the same organization afterwards', async () => {
+    for (const make of [rolesDatabase, singleDatabase]) {
+      const { db, saveAccount, rows } = await withPeople(make)
+      await completedAuth(db, {
+        saveAccount,
+        setup: { save: (client, { orgId }) => client.query(`UPDATE person SET handle = 'renamed' WHERE org_id = $1`, [orgId]) },
+      })
+      expect(await rows()).toEqual([{ handle: 'renamed', role: 'owner' }])
+    }
+  })
+
+  it('gets the hash only while the service still writes its old tables', async () => {
+    const { db, saveAccount, saved } = await withPeople()
+    const moving = await completedAuth(db, { saveAccount, previous: { savePassword: async () => undefined } })
+    await moving.auth.createAdmin({ username: 'second', password: PASSWORD })
+    const { rows } = await db.owner.pool.query('SELECT hash, password FROM old_login JOIN core.account USING (user_id)')
+    expect(rows).toHaveLength(2)
+    for (const { hash, password } of rows) expect(hash).toBe(password)
+    await silentAuth(db, { saveAccount }).createAdmin({ username: 'third', password: PASSWORD })
+    expect(saved.at(-1)).not.toHaveProperty('passwordHash')
   })
 
   it('is told when a command finishes the first setup', async () => {

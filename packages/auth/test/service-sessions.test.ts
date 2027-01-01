@@ -8,6 +8,7 @@ import { fromIncoming, readCookie } from '../src/request.ts'
 import type { AuthRequest } from '../src/request.ts'
 import type { AuthOptions, PreviousLogin } from '../src/auth.ts'
 import {
+  authenticatorClock,
   completedAuth,
   jar,
   PASSWORD,
@@ -101,6 +102,14 @@ describe('peekSession, where no cookie can be set', () => {
     await silentAuth(db, { secondFactor: SECOND_FACTOR }).setSignInPolicy('password_and_second_factor') // 다른 프로세스의 명령
     expect(await required.auth.peekSession(handshake('old=v2'))).toBeNull()
     expect(await required.auth.peekSession(handshake(required.cookie))).toBeNull()
+  })
+
+  it('does not accept a session that is no longer enough', async () => {
+    const db = await database()
+    const { auth, cookie } = await secondFactorAuth(db)
+    expect(await auth.peekSession(handshake(cookie))).not.toBeNull()
+    await db.owner.pool.query('UPDATE core.session SET second_factor = false') // 앞 버전이 비밀번호만으로 만든 세션과 같다.
+    expect(await auth.peekSession(handshake(cookie))).toBeNull()
   })
 
   it('refuses a page of another site, with or without an upgrade header', async () => {
@@ -205,7 +214,18 @@ describe('onSessionsEnded', () => {
     expect(ended).toHaveBeenCalledTimes(1)
   })
 
-  it('names the sessions a new or removed second factor ends', async () => {
+  it('names the sessions that end when the second factor is turned on', async () => {
+    const { call, cookie, ended, ids } = await twoDevices(completedAuth)
+    const [mine] = await ids()
+    await call.post(SIGN_IN, owner)
+    const other = (await ids()).find((id) => id !== mine)
+    const clock = authenticatorClock()
+    const { secret, state } = (await call.post('/api/auth/totp/setup', {}, { cookie })).body
+    expect((await call.post('/api/auth/totp', { state, code: clock.next(secret) }, { cookie })).status).toBe(200)
+    expect(ended.mock.calls).toEqual([[[other]]])
+  })
+
+  it('names the sessions a removed second factor ends', async () => {
     const { call, cookie, ended, ids, code, recoveryCodes, db } = await twoDevices(secondFactorAuth)
     const [mine] = await ids()
     const step = await call.post(SIGN_IN, owner)

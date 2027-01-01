@@ -54,6 +54,8 @@ export type CreatedAccount = {
   /** 기본 조직. 없는 서버(cloud, 자기 조직을 옮겨 온 서버)에서는 null이다. 어느 조직에 넣을지 서비스가 정한다. */
   orgId: string | null
   organizationRole: 'owner' | 'admin' | null
+  /** `NewlyCreated`의 것과 같다. */
+  passwordHash?: string
 }
 
 /** 로그인을 막는 까닭. `userMessage`는 비밀번호를 맞힌 사람에게 그대로 보인다. 없으면 기본 문구를 쓴다. */
@@ -173,7 +175,8 @@ export type AuthOptions<S extends z.ZodType = z.ZodType> = {
   blockSignIn?(account: { id: string; username: string }): Promise<SignInBlock | null>
   /**
    * 첫 관리자와 `admin create`로 만든 계정을 서비스의 표에도 넣는다. 계정을 만드는 트랜잭션에서 불리고, 던지면 계정도 없던 일이 된다.
-   * `orgId`가 있으면 그 조직으로 좁힌 채다(`withTenant`와 같다). `createAccount`로 만든 계정에는 부르지 않는다.
+   * **조직으로 좁히지 않은 채 불린다.** 조직별 표에는 `enterTenantClient`로 좁힌 뒤 넣는다. 여기서 좁히면 서비스가 조직별이 아닌
+   * 자기 표에 쓸 수 없다. `createAccount`로 만든 계정에는 부르지 않는다.
    */
   saveAccount?(client: pg.ClientBase, account: CreatedAccount): Promise<unknown>
   /**
@@ -454,24 +457,25 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
     await store.insertDefaultOrganization(client, input.organizationName)
     await store.joinDefaultOrganization(client, userId, 'owner')
     await store.completeSetup(client, input.policy)
-    if (opts.saveAccount || opts.setup?.save) await enterDefaultOrganization(client)
+    // 서비스의 함수는 마지막에 부른다. 조직으로 좁히면 커밋까지 core의 표를 읽지 못한다.
+    const mode = opts.setup?.save && (await getDbMode(client))
     await opts.saveAccount?.(client, {
       id: userId,
       username: input.username,
       role: 'admin',
       orgId: DEFAULT_ORG_ID,
       organizationRole: 'owner',
+      ...hashForOldTables(input.passwordHash),
     })
-    await opts.setup?.save?.(client, { orgId: DEFAULT_ORG_ID, userId, options: input.options })
+    if (opts.setup?.save) {
+      if (!mode) throw new Error('core.db_mode가 없습니다. core 마이그레이션을 먼저 실행하세요.')
+      await enterTenantClient(client, DEFAULT_ORG_ID, mode)
+      await opts.setup.save(client, { orgId: DEFAULT_ORG_ID, userId, options: input.options })
+    }
     return userId
   }
 
-  /** 서비스의 함수를 부르기 바로 앞에 부른다. 여기부터 커밋까지는 조직의 역할이라 core의 표를 읽지 못한다. */
-  async function enterDefaultOrganization(client: pg.ClientBase): Promise<void> {
-    const mode = await getDbMode(client)
-    if (!mode) throw new Error('core.db_mode가 없습니다. core 마이그레이션을 먼저 실행하세요.')
-    await enterTenantClient(client, DEFAULT_ORG_ID, mode)
-  }
+  const hashForOldTables = (passwordHash: string) => (opts.previous?.savePassword ? { passwordHash } : {})
 
   const defaultAnswers = () => (optionsSchema ? optionsSchema.parse({}) : {}) as z.output<S>
 
@@ -908,7 +912,7 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
         if ('id' in made) {
           if (input.organizations) for (const to of input.organizations) await store.joinOrganization(client, made.id, to)
           else await store.joinDefaultOrganization(client, made.id, role === 'admin' ? 'admin' : 'member')
-          return { id: made.id, username, ...(opts.previous?.savePassword && { passwordHash }) }
+          return { id: made.id, username, ...hashForOldTables(passwordHash) }
         }
         if (made.taken === 'email' || chosen !== null) throw taken(made.taken)
         used.add(username) // 그사이 다른 사람이 가져갔다.
@@ -963,11 +967,8 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
         const id = await store.insertAccount(client, { username, role: 'admin', passwordHash })
         if (!id) throw taken('username')
         const joined = await store.joinDefaultOrganization(client, id, 'admin')
-        if (opts.saveAccount) {
-          if (joined) await enterDefaultOrganization(client)
-          const where = joined ? { orgId: DEFAULT_ORG_ID, organizationRole: 'admin' as const } : { orgId: null, organizationRole: null }
-          await opts.saveAccount(client, { id, username, role: 'admin', ...where })
-        }
+        const where = joined ? { orgId: DEFAULT_ORG_ID, organizationRole: 'admin' as const } : { orgId: null, organizationRole: null }
+        await opts.saveAccount?.(client, { id, username, role: 'admin', ...where, ...hashForOldTables(passwordHash) })
         return id
       })
       await emit('auth.account_created', { id: userId, username })

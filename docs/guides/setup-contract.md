@@ -89,7 +89,7 @@ mintage-stamp의 초기 설정이 필요합니다.
 | `GET /api/auth/session` | | 200 `{ "user", "expiresAt" }` |
 | `POST /api/auth/change-password` | `{ "currentPassword", "newPassword" }` | 204. 다른 세션이 모두 끊긴다 |
 
-- `login`은 사용자 이름이나 이메일입니다. 이메일은 확인된 것과, 옮겨 온 계정이 로그인에 쓰던 것만 됩니다. `singleAccount` 서버는 `login`이 없어도 됩니다.
+- `login`은 사용자 이름이나 이메일입니다. 이메일은 확인된 것과, 옮겨 온 계정이 로그인에 쓰던 것, 서비스가 계정을 만들며 넣은 것만 됩니다. `singleAccount` 서버는 `login`이 없어도 됩니다.
 - **화면과 CLI는 `status`가 `signed_in`일 때만 로그인된 것으로 봅니다.** 200이어도 아직 로그인하지 않은 답이 있습니다(「2단계 인증과 패스키」).
 - `user`는 `{ "id", "username", "name", "email", "role" }`입니다. 이메일이 없으면 `null`이고, `role`은 `admin`이나 `user`입니다.
 
@@ -180,6 +180,7 @@ React로 그리는 화면은 `@sillplate/auth/react`가 이 셋을 지킵니다.
 | 401 | `unauthenticated` | `setup_expired` | `state`의 기한이 지났다. 등록을 처음부터 다시 |
 | 401 | `unauthenticated` | | 로그인하지 않은 요청. 첫 설정 전의 모든 API |
 | 403 | `permission_denied` | `confirmation_required` | 본인 확인을 한 지 10분이 지났다. `POST /api/auth/confirm` 뒤에 다시 |
+| 403 | `permission_denied` | `account_blocked` | 서비스가 막은 계정. 비밀번호, 패스키, 복구 키가 **맞은 뒤에만** 온다. `userMessage`를 그대로 보인다 |
 | 403 | `permission_denied` | `https_required` | `PUBLIC_URL`이 `https`인데 `http`로 온 요청 |
 | 403 | `permission_denied` | `cross_origin` | 다른 화면이 시킨 요청 |
 | 404 | `not_found` | | `cloud`의 첫 설정 |
@@ -241,6 +242,7 @@ React로 그리는 화면은 `@sillplate/auth/react`가 이 셋을 지킵니다.
 | `<서비스> admin grant <사용자 이름>` | 있는 계정을 관리자로 한다 |
 | `<서비스> admin reset-link <사용자 이름> [--reset-2fa]` | 복구 링크를 출력한다. 앞에 낸 링크는 무효가 된다. `--reset-2fa`면 그 링크를 **쓸 때** 인증 앱, 복구 코드, 패스키를 모두 지운다 |
 | `<서비스> admin sign-in-policy [password\|password-and-second-factor]` | 로그인 방식을 보이거나 바꾼다. 필수인 서버에서는 아직 등록하지 않은 계정과 복구 코드가 없는 계정의 이름도 보인다. `secondFactors`가 빈 서버에는 없어도 된다 |
+| `<서비스> secrets renew` | 인증 앱의 비밀값을 `SECRET_ENCRYPTION_KEYS`의 첫 키로 다시 암호화한다. 옛 키가 필요한 것이 남으면 키마다 몇 개인지 보이고 실패한다. `secondFactors`가 빈 서버에는 없어도 된다 |
 
 **로그인 방식을 바꾸면 도는 서버가 다시 켜지 않아도 따릅니다.** 로그인에는 바로, 이미 있는 세션에는 10초 안에 적용됩니다. 서버가 여러 대여도 같습니다. 필수로 바꾸면 2단계 인증을 거치지 않은 세션을 받지 않습니다. 비밀번호로 바꿔도 이미 켠 계정은 계속 두 단계를 거칩니다.
 
