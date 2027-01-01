@@ -26,6 +26,8 @@ import type { AuthRequest } from './request.ts'
 import { createSecondFactor, REQUIRED } from './second-factor.ts'
 import type { Proof } from './second-factor.ts'
 import * as store from './store.ts'
+import { textsOf } from './texts.ts'
+import type { AuthLanguage } from './texts.ts'
 import type { PasswordFormat, SecondFactorOptions, Session, WithCookies } from './types.ts'
 
 export type SetupAnswer<Options = unknown> = { orgId: string; userId: string; options: Options }
@@ -88,6 +90,8 @@ export type AuthOptions<S extends z.ZodType = z.ZodType> = {
    * `command`는 안내에 보일 명령의 앞부분이다. 예: `docker compose exec mintage mintage-server`.
    */
   service: { name: string; command: string }
+  /** 서버가 내는 글의 언어: 설정 안내, 명령의 출력, 입력 칸의 오류, 경고. 기본은 `ko`. 화면의 글은 `createAuthClient({ messages })`로 바꾼다. */
+  language?: AuthLanguage
   /** 기간은 옛 로그인이 쓰던 값을 그대로 준다. 기본은 30일, 하루에 한 번 늘린다. */
   session?: { days?: number; refreshAfterHours?: number }
   /** 혼자 쓰는 서비스. 조직 이름과 사용자 이름을 묻지 않고 계정이 하나뿐이다. */
@@ -144,6 +148,8 @@ export type SignInPolicyReport = {
 }
 
 export type Auth = {
+  /** `createAuth`에 준 언어. 명령이 이 언어로 출력한다. */
+  readonly language: AuthLanguage
   /** 어댑터가 다는 `/api/auth/*`. */
   routes: AuthRoute[]
   /**
@@ -187,7 +193,8 @@ export type Auth = {
 }
 
 export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>): Auth {
-  const { pool, service, config } = opts
+  const { pool, service, config, language = 'ko' } = opts
+  const texts = textsOf(language)
   const publicUrl = config.PUBLIC_URL
   const cloud = config.DEPLOYMENT_MODE === 'cloud'
   const secure = publicUrl.startsWith('https:')
@@ -245,7 +252,7 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
       await opts.onEvent?.({ action, outcome: 'success', user, address, userAgent, ...more })
     } catch (e) {
       // 일은 이미 끝났다. 여기서 실패로 답하면 기록이 고장 난 서버에 아무도 들어가지 못한다.
-      warn(`${action}을 기록하지 못했습니다: ${e instanceof Error ? e.message : String(e)}`)
+      warn(texts.eventNotRecorded(action, e instanceof Error ? e.message : String(e)))
     }
   }
 
@@ -339,13 +346,13 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
     const answers = optionsSchema?.safeParse(body.options ?? {})
     assertValid([
       organizationName === ''
-        ? { path: 'organizationName', code: 'required', message: 'Required.', userMessage: '조직 이름을 입력하세요.' }
+        ? { path: 'organizationName', code: 'required', message: 'Required.', userMessage: texts.organizationRequired }
         : organizationName.length > 100
           ? {
               path: 'organizationName',
               code: 'too_long',
               message: 'Must be at most 100 characters.',
-              userMessage: '조직 이름은 100자를 넘을 수 없습니다.',
+              userMessage: texts.organizationTooLong,
             }
           : null,
       chosen
@@ -354,10 +361,10 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
             path: 'signInPolicy',
             code: 'not_allowed',
             message: 'This server does not offer this policy.',
-            userMessage: '이 서버에서 사용할 수 없는 로그인 방식입니다.',
+            userMessage: texts.policyNotAllowed,
           },
-      usernameProblem(username),
-      passwordProblem(body.password, names(username)),
+      usernameProblem(username, texts),
+      passwordProblem(body.password, names(username), texts),
       ...(answers && !answers.success ? zodErrors(answers.error.issues, ['options']) : []),
     ])
 
@@ -518,7 +525,7 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
     const { currentPassword, newPassword } = parse(z.object({ currentPassword: text, newPassword: text }), request.body)
     const { user } = session
     await checkPassword(request, session, currentPassword)
-    const problem = passwordProblem(newPassword, names(user.username))
+    const problem = passwordProblem(newPassword, names(user.username), texts)
     assertValid([problem && { ...problem, path: 'newPassword' }])
     const hash = await engine.passwords.hash(newPassword)
     await store.inTransaction(pool, (client) => replacePassword(client, user.id, hash, session.id))
@@ -537,7 +544,7 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
   async function recover(request: AuthRequest): Promise<AuthResponse> {
     const { hash: key, link } = await proveRecovery(request)
     const { password } = parse(z.object({ password: text }), request.body)
-    assertValid([passwordProblem(password, names(link.username))])
+    assertValid([passwordProblem(password, names(link.username), texts)])
     const hash = await engine.passwords.hash(password)
     await store.inTransaction(pool, async (client) => {
       if (!(await store.consumeRecovery(client, key))) throw invalidRecoveryKey()
@@ -559,6 +566,7 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
     authSecret: config.AUTH_SECRET,
     cookie: { name: `${secure ? '__Secure-' : ''}${cookiePrefix}.sign_in_step`, secure },
     options: opts.secondFactor,
+    texts,
     warn,
     assertSafeTransport,
     clientOf,
@@ -607,9 +615,7 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
     if (warnedAboutProxy || !remoteAddress || request.headers['x-forwarded-for'] === undefined) return
     if (trusts(remoteAddress) || !isPrivateAddress(remoteAddress)) return
     warnedAboutProxy = true
-    warn(
-      `프록시(${remoteAddress})가 X-Forwarded-For를 보내지만 TRUST_PROXY에 없습니다. 모든 사람이 이 주소 하나로 보여, 남이 틀린 비밀번호로 다른 사람의 새 브라우저까지 막을 수 있습니다. TRUST_PROXY에 이 주소나 대역을 적으세요.`,
-    )
+    warn(texts.untrustedProxy(remoteAddress))
   }
 
   async function gate(request: AuthRequest, pages: (path: string) => boolean = () => true): Promise<void> {
@@ -629,9 +635,9 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
     if (!instance.completed && !instance.adopted) throw problems.unauthenticated()
   }
 
-  const setupFirst = () => new CommandError('초기 설정을 먼저 마치세요. 로그인 방식은 초기 설정에서 고릅니다.')
+  const setupFirst = () => new CommandError(texts.setupFirst)
   const assertOwnPolicy = () => {
-    if (cloud) throw new CommandError('cloud에는 서버 전체의 로그인 방식이 없습니다.')
+    if (cloud) throw new CommandError(texts.noPolicyInCloud)
   }
 
   const link = (page: 'setup' | 'recover', key: string) => `${publicUrl}/${page}#${key}`
@@ -641,13 +647,13 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
     const key = createKey()
     if (!(await store.saveSetupKey(pool, key.hash))) return false
     for (const line of [
-      adopted ? `${service.name}의 로그인 계정을 만들어야 합니다.` : `${service.name}의 초기 설정이 필요합니다.`,
-      '24시간 안에 아래 링크를 여세요. 한 번만 사용할 수 있습니다.',
+      texts.setupNeeded(service.name, adopted),
+      texts.openLink,
       '',
       `  ${link('setup', key.text)}`,
       '',
-      `다른 주소로 접속하면 그 주소의 /setup에서 키를 입력하세요: ${key.text}`,
-      `새 키 발급: ${service.command} setup key`,
+      texts.enterSetupKey(key.text),
+      texts.newSetupKey(service.command),
     ]) {
       print(line)
     }
@@ -658,14 +664,11 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
   async function requireAccount(username: string | undefined): Promise<store.AccountRow> {
     const account = username === undefined ? await store.findOnlyAccount(pool) : await store.findByLogin(pool, normalizeUsername(username))
     if (account) return account
-    throw new CommandError(
-      username === undefined
-        ? '사용자 이름을 입력하세요. 계정이 하나일 때만 생략할 수 있습니다.'
-        : `계정이 없습니다: ${username}. ${service.command} admin list로 확인하세요.`,
-    )
+    throw new CommandError(username === undefined ? texts.usernameNeeded : texts.noSuchAccount(username, service.command))
   }
 
   return {
+    language,
     routes,
     gate,
 
@@ -691,8 +694,7 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
     async announceSetup(print: (line: string) => void): Promise<void> {
       const { completed: done, adopted } = await instanceState()
       await second.warnAboutMovedPasskeys()
-      if (requiresSecondFactor() && !second.offered)
-        warn('이 서버는 2단계 인증이 필수인데 secondFactor 옵션이 없습니다. 아직 등록하지 않은 사람은 로그인할 수 없습니다.')
+      if (requiresSecondFactor() && !second.offered) warn(texts.requiredButNotOffered)
       if (done) return
       // 계정이 있는데 끝나지 않은 것은 옮기다 만 것이다. 키를 내면 남의 계정이 있는 서버에 새 관리자가 생긴다.
       if (await store.hasAccounts(pool)) {
@@ -704,19 +706,18 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
     },
 
     async createSetupKey(print: (line: string) => void): Promise<void> {
-      if (cloud) throw new CommandError('cloud에는 첫 설정이 없습니다.')
+      if (cloud) throw new CommandError(texts.noSetupInCloud)
       const { adopted } = await instanceState()
-      if (!(await printSetupKey(print, adopted)))
-        throw new CommandError(`이미 초기 설정을 마쳤습니다. 로그인할 수 없으면 ${service.command} admin reset-link를 사용하세요.`)
+      if (!(await printSetupKey(print, adopted))) throw new CommandError(texts.setupDone(service.command))
     },
 
     async createAdmin(input: { username: string; password: string; organizationName?: string }): Promise<void> {
       const username = normalizeUsername(input.username)
-      assertValid([usernameProblem(username), passwordProblem(input.password, names(username))])
+      assertValid([usernameProblem(username, texts), passwordProblem(input.password, names(username), texts)])
       const passwordHash = await engine.passwords.hash(input.password)
       const userId = await store.inTransaction(pool, async (client) => {
         const instance = cloud ? { completed: true } : await store.readInstance(client, { lock: true })
-        if (opts.singleAccount && (await store.hasAccounts(client))) throw new CommandError('이 서비스의 계정은 하나입니다.')
+        if (opts.singleAccount && (await store.hasAccounts(client))) throw new CommandError(texts.onlyOneAccount)
         if (!instance.completed) {
           const organizationName = input.organizationName?.trim() || service.name
           return finishSetup(client, { username, passwordHash, organizationName, policy: 'password', options: defaultAnswers() })
@@ -751,10 +752,7 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
 
     async setSignInPolicy(next) {
       assertOwnPolicy()
-      if (next === REQUIRED && !second.offered)
-        throw new CommandError(
-          '이 서비스에는 2단계 인증을 등록하는 화면이 없습니다. 필수로 바꾸면 아무도 로그인할 수 없어 바꾸지 않았습니다.',
-        )
+      if (next === REQUIRED && !second.offered) throw new CommandError(texts.cannotRequire)
       const before = await store.inTransaction(pool, async (client) => {
         const instance = await store.readInstance(client, { lock: true })
         if (!instance.completed) throw setupFirst()

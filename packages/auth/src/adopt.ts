@@ -4,6 +4,8 @@ import { DEFAULT_ORG_ID } from '@sillplate/config'
 import { placeholderEmail } from './engine.ts'
 import { deriveUsername, normalizeUsername, usernameProblem } from './policy.ts'
 import * as store from './store.ts'
+import { textsOf } from './texts.ts'
+import type { AuthLanguage } from './texts.ts'
 
 export type AdoptedAccount = {
   /** 옛 표의 ID를 그대로 쓴다. 서비스의 외래 키가 그대로 산다. */
@@ -29,6 +31,8 @@ export type Adoption = {
   organizationName?: string
   /** 이메일이 겹쳐 사용자 이름으로만 로그인하게 된 계정을 알린다. 기본은 `console.warn`. 이메일은 싣지 않는다. */
   onWarning?(message: string): void
+  /** 경고의 언어. 기본은 `ko`. */
+  language?: AuthLanguage
 }
 
 /**
@@ -44,7 +48,7 @@ export type Adoption = {
  * 계정이 하나라도 있으면 첫 설정이 끝난 것이 된다. 없으면 아무것도 하지 않는다.
  */
 export async function adoptAccounts(pool: pg.Pool, adoption: Adoption): Promise<void> {
-  const { accounts, organizations, organizationName, onWarning = console.warn } = adoption
+  const { accounts, organizations, organizationName, onWarning = console.warn, language } = adoption
   if (accounts.length === 0) return
   const warnings: string[] = []
   await store.inTransaction(pool, async (client) => {
@@ -66,9 +70,7 @@ export async function adoptAccounts(pool: pg.Pool, adoption: Adoption): Promise<
       const owner = owners.get(normalizeEmail(email) ?? '')
       if (!owner || owner === id) continue
       const [loser, holder] = [await store.findById(client, id), await store.findById(client, owner)]
-      warnings.push(
-        `${loser?.username} 계정(${id})의 이메일은 ${holder?.username} 계정과 겹칩니다. 이 계정은 이메일이 아니라 사용자 이름 ${loser?.username}(으)로 로그인합니다. 쓰는 사람에게 알려 주세요.`,
-      )
+      warnings.push(textsOf(language).emailTaken(loser?.username ?? id, id, holder?.username ?? owner))
     }
     await store.completeSetup(client)
   })
