@@ -12,7 +12,7 @@ vi.mock('node:crypto', async (original) => {
   }
 })
 
-const { createKey, hashKey, sameHash } = await import('../src/key.ts')
+const { createKey, createRecoveryCode, hashKey, hashRecoveryCode, sameHash } = await import('../src/key.ts')
 
 // docs/guides/setup-contract.md 「키」의 표와 같은 값이다.
 const vectors: [string[], string][] = [
@@ -64,5 +64,24 @@ describe('keys', () => {
       [32, 32],
       [32, 32],
     ])
+  })
+})
+
+describe('recovery codes', () => {
+  it('have 75 random bits and read back in every accepted form', () => {
+    const codes = Array.from({ length: 200 }, createRecoveryCode)
+    expect(new Set(codes.map((c) => c.text)).size).toBe(200)
+    for (const { text, hash } of codes) {
+      expect(text).toMatch(/^[0-9A-HJKMNP-TV-Z]{5}(-[0-9A-HJKMNP-TV-Z]{5}){2}$/)
+      for (const form of [text, text.toLowerCase().replaceAll('-', ' '), text.replaceAll('0', 'o').replaceAll('1', 'l')]) {
+        expect(hashRecoveryCode(form)).toEqual(hash)
+      }
+    }
+  })
+
+  it('are never read as a setup or recovery key, nor the other way round', () => {
+    expect(hashKey(createRecoveryCode().text)).toBeNull()
+    expect(hashRecoveryCode(createKey().text)).toBeNull()
+    expect(hashRecoveryCode('482915')).toBeNull()
   })
 })
