@@ -322,9 +322,6 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
 
 사람의 로그인, 첫 설정, 계정 복구는 `@sillplate/auth`가 맡습니다. 서버는 처음 뜰 때 로그에 한 번 쓰는 링크를 내고, 그것으로 조직 이름과 관리자 계정을 정합니다. 왜 이렇게 했는지는 [ADR-0011](../adr/0011-first-setup-and-sign-in.md)에, 주소와 응답은 [첫 설정 계약](setup-contract.md)에 있습니다.
 
-> [!NOTE]
-> `@sillplate/auth`는 아직 npm에 없습니다. 첫 배포 전까지는 이 저장소의 기준 앱에서만 씁니다.
-
 ### 설치하기
 
 저장소 루트에 `.pnpmfile.cjs`를 먼저 두고 설치하세요. Better Auth는 선택적 peer가 많습니다. 이 파일이 없으면 pnpm이 개발 의존성에서 그것들을 찾아 운영 의존성으로 넣고, 이미지에 vitest와 react-dom 같은 것이 들어갑니다.

@@ -18,6 +18,8 @@ This package is part of [sillplate](https://github.com/jang2162/sillplate/blob/m
 
 Requirements: Node.js 24 or later, PostgreSQL 16 or later
 
+With pnpm, first add the `.pnpmfile.cjs` from the [Service setup guide (Korean)](https://github.com/jang2162/sillplate/blob/main/docs/guides/service-setup.md#로그인). Better Auth lists many optional peers. Without the file, pnpm takes vitest and react-dom from your dev dependencies and installs them for production.
+
 ```bash
 pnpm add @sillplate/auth
 ```
