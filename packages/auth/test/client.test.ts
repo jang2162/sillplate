@@ -232,6 +232,17 @@ describe('what a person is told', () => {
     expect((await failure(english.signIn({ login: 'a', password: 'b' }))).message).toBe('Wrong username or password.')
   })
 
+  it('in the words of the server when it gives a reason the page does not know', async () => {
+    const blocked = { code: 'permission_denied', reason: 'account_blocked', userMessage: '비활성화된 계정입니다.' }
+    const e = await failure(answering(403, problem(blocked)).signIn({ login: 'a', password: 'b' }))
+    expect(e).toMatchObject({ kind: 'unexpected', reason: 'account_blocked', message: '비활성화된 계정입니다.' })
+    // 까닭이 없거나 아는 것이면 지금까지처럼 화면의 글이다.
+    const { reason: _, ...plain } = blocked
+    for (const body of [plain, { ...blocked, reason: 'cross_origin' }, { ...blocked, userMessage: 3 }]) {
+      expect((await failure(answering(403, problem(body)).signIn({ login: 'a', password: 'b' }))).message).not.toBe(blocked.userMessage)
+    }
+  })
+
   it('never the password', async () => {
     const e = await failure(answering(500, 'secret echo: hunter2').signIn({ login: 'a', password: 'hunter2' }))
     expect(`${e.message} ${JSON.stringify(e)} ${String(e.cause)}`).not.toContain('hunter2')

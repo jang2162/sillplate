@@ -1,5 +1,4 @@
 import type pg from 'pg'
-import { v7 as uuidv7 } from 'uuid'
 import { DEFAULT_ORG_ID } from '@sillplate/config'
 import { placeholderEmail } from './engine.ts'
 import { deriveUsername, normalizeUsername, usernameProblem } from './policy.ts'
@@ -19,7 +18,7 @@ export type AdoptedAccount = {
   /** 저장된 해시 그대로. 꼴은 `createAuth`의 `previous.password`가 읽는다. 비밀번호를 정하지 않은 계정은 null. */
   passwordHash: string | null
   /** 없으면 기본 조직에 넣는다. 관리자는 `owner`, 나머지는 `member`다. */
-  organizations?: { id: string; role: 'owner' | 'admin' | 'member' | 'guest' }[]
+  organizations?: store.Membership[]
 }
 
 export type Adoption = {
@@ -133,12 +132,7 @@ async function adoptAccount(
     await store.deleteSessions(client, id)
   }
   const memberships = account.organizations ?? [{ id: DEFAULT_ORG_ID, role: role === 'admin' ? ('owner' as const) : ('member' as const) }]
-  for (const membership of memberships) {
-    await client.query(
-      'INSERT INTO core.member (id, org_id, user_id, role) VALUES ($1, $2, $3, $4) ON CONFLICT (org_id, user_id) DO NOTHING',
-      [uuidv7(), membership.id, id, membership.role],
-    )
-  }
+  for (const membership of memberships) await store.joinOrganization(client, id, membership)
 }
 
 /**

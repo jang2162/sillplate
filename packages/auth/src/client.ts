@@ -64,6 +64,8 @@ export class AuthError extends Error {
   readonly kind: AuthErrorKind
   /** 답을 받지 못했으면 null. */
   readonly status: number | null
+  /** 서버가 준 까닭. `kind`에 없는 것(`account_blocked`, 서비스가 던진 것)을 가를 때 쓴다. */
+  readonly reason: string | null
   /** 칸마다의 오류. 이름은 요청의 필드(`username`, `newPassword`, `options.publicRead`)다. */
   readonly fields: Readonly<Record<string, string>>
   /** 서버 로그에서 찾을 때 쓴다. */
@@ -72,12 +74,13 @@ export class AuthError extends Error {
   constructor(
     kind: AuthErrorKind,
     message: string,
-    more: { status?: number; fields?: Record<string, string>; requestId?: string; cause?: unknown } = {},
+    more: { status?: number; reason?: string; fields?: Record<string, string>; requestId?: string; cause?: unknown } = {},
   ) {
     super(message, { cause: more.cause })
     this.name = 'AuthError'
     this.kind = kind
     this.status = more.status ?? null
+    this.reason = more.reason ?? null
     this.fields = more.fields ?? {}
     this.requestId = more.requestId ?? null
   }
@@ -175,7 +178,7 @@ const PROMPT_ERRORS: Record<string, AuthErrorKind | undefined> = {
   NotSupportedError: 'passkey_unavailable',
 }
 
-type Problem = { code?: unknown; reason?: unknown; requestId?: unknown; errors?: unknown }
+type Problem = { code?: unknown; reason?: unknown; userMessage?: unknown; requestId?: unknown; errors?: unknown }
 
 function kindOf(status: number, { code, reason }: Problem): AuthErrorKind {
   if (typeof reason === 'string' && REASONS.has(reason)) return reason as AuthErrorKind
@@ -198,8 +201,12 @@ export function createAuthClient(opts: AuthClientOptions = {}): AuthClient {
       if (typeof path === 'string') fields[path] ??= typeof userMessage === 'string' ? userMessage : messages.validation_failed
     }
     const minutes = Math.max(1, Math.ceil(Number(retryAfter ?? 60) / 60) || 1)
-    return new AuthError(kind, messages[kind].replace('{minutes}', String(minutes)), {
+    const reason = typeof body.reason === 'string' ? body.reason : undefined
+    // 여기서 모르는 까닭에 서버가 글을 붙여 보냈으면 그것이 가장 정확하다(막힌 계정, 서비스가 던진 것).
+    const given = kind === 'unexpected' && reason !== undefined && typeof body.userMessage === 'string' ? body.userMessage : undefined
+    return new AuthError(kind, given ?? messages[kind].replace('{minutes}', String(minutes)), {
       status,
+      reason,
       fields,
       requestId: typeof body.requestId === 'string' ? body.requestId : undefined,
     })

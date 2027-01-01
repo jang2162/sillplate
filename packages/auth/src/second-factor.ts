@@ -3,7 +3,8 @@ import { createSecretBox, parseKeyring, SecretBoxError } from '@sillplate/config
 import { problems } from '@sillplate/http'
 import type pg from 'pg'
 import { z } from 'zod'
-import type { AuthEvent, AuthResponse, AuthRoute } from './auth.ts'
+import type { AuthEvent, AuthResponse, AuthRoute, SecretsReport } from './auth.ts'
+import { CommandError } from './command-error.ts'
 import type { FactorMethod, SecondFactorMethod, SecurityOverview, SignInPolicy } from './contract.ts'
 import type { Client, StoredSession } from './engine.ts'
 import { createRecoveryCode, hashRecoveryCode } from './key.ts'
@@ -50,6 +51,8 @@ type Deps = {
   required(): boolean
   /** 로그인 방식을 지금 다시 읽는다. */
   refreshPolicy(): Promise<unknown>
+  /** 서비스가 막은 계정이면 던진다. 비밀번호나 패스키로 그 사람임을 안 뒤에만 부른다. */
+  admit(request: AuthRequest, account: { id: string; username: string }, method?: AuthEvent['method']): Promise<void>
   /** 세션을 만들고 로그인을 끝낸다. */
   complete(
     request: AuthRequest,
@@ -58,7 +61,9 @@ type Deps = {
     more?: Record<string, unknown>,
   ): Promise<AuthResponse>
   checkPassword(request: AuthRequest, session: StoredSession, password: string): Promise<store.AccountRow>
-  endSessions(client: pg.ClientBase, userId: string, keep?: string): Promise<void>
+  /** 끊은 세션의 번호를 돌려준다. 커밋한 뒤 `sessionsEnded`에 준다. */
+  endSessions(client: pg.ClientBase, userId: string, keep?: string): Promise<string[]>
+  sessionsEnded(ids: string[]): Promise<void>
 }
 
 const invalidCode = () => unauthenticated('second_factor_invalid', 'The code is wrong or was already used.')
@@ -67,6 +72,9 @@ const signInExpired = () => unauthenticated('sign_in_expired', 'Enter the passwo
 const setupExpired = () => unauthenticated('setup_expired', 'Start again.')
 const lastFactor = () =>
   problems.conflict({ reason: 'last_second_factor', detail: 'This server requires a second factor. Add another one first.' })
+
+/** 암호문을 잠근 키의 이름(ADR-0008의 암호문 형식 `sb1:<키>:…`). */
+const keyOf = (sealed: string) => sealed.split(':')[1] ?? ''
 
 const codeBody = z.object({ code: text.optional(), recoveryCode: text.optional() })
 const ceremonyBody = z.object({ state: text, response: z.looseObject({ id: text }) })
@@ -130,11 +138,8 @@ export function createSecondFactor(deps: Deps) {
   async function checkTotp(account: store.AccountRow, code: string): Promise<boolean> {
     const totp = box && (await store.findTotp(pool, account.id))
     if (!totp) return false
-    let secret: string
-    try {
-      secret = box.decrypt(totp.secret, `totp:${account.id}`)
-    } catch (e) {
-      if (!(e instanceof SecretBoxError)) throw e
+    const secret = unseal(totp.secret, `totp:${account.id}`)
+    if (secret === null) {
       if (!warnedAboutKey) deps.warn(deps.texts.totpUnreadable)
       warnedAboutKey = true
       return false
@@ -193,6 +198,7 @@ export function createSecondFactor(deps: Deps) {
     deps.assertSafeTransport(request)
     const account = await readStep(request)
     if (!account) throw signInExpired()
+    await deps.admit(request, account) // 코드를 견주기 전에 본다. 막힌 사람의 복구 코드를 쓰지 않는다.
     return deps.complete(request, account, await proveCode(request, account, parse(codeBody, request.body)))
   }
 
@@ -205,7 +211,9 @@ export function createSecondFactor(deps: Deps) {
       await deps.emit('auth.login_failed', null, request, { outcome: 'failure', method: 'passkey' })
       throw e
     }
-    return deps.complete(request, (await store.findById(pool, key.userId))!, 'passkey')
+    const account = (await store.findById(pool, key.userId))!
+    await deps.admit(request, account, 'passkey')
+    return deps.complete(request, account, 'passkey')
   }
 
   const isConfirmed = ({ confirmedAt }: StoredSession) => confirmedAt !== null && Date.now() - confirmedAt.getTime() < CONFIRMED_MS
@@ -231,6 +239,7 @@ export function createSecondFactor(deps: Deps) {
     const account = await readStep(request)
     if (!account || !deps.required() || !(await mayEnroll(pool, account))) throw problems.unauthenticated()
     deps.assertSafeTransport(request)
+    await deps.admit(request, account)
     return { session: null, cookies: [] as string[], userId: account.id }
   }
 
@@ -247,14 +256,14 @@ export function createSecondFactor(deps: Deps) {
     save: (client: pg.PoolClient) => Promise<void>,
   ): Promise<AuthResponse> {
     const { session, userId } = actor
-    const { account, recoveryCodes } = await store.inTransaction(pool, async (client) => {
+    const { account, recoveryCodes, ended } = await store.inTransaction(pool, async (client) => {
       const required = (await store.holdPolicy(client)) === REQUIRED
       const turnsOn = method === 'totp' || required
       const locked = await store.findById(client, userId, { lock: true })
       // 등록 화면을 연 뒤에 다른 사람이 먼저 등록했을 수 있다.
       if (!locked || (!session && !(required && (await mayEnroll(client, locked))))) throw problems.unauthenticated()
       await save(client)
-      if (!turnsOn) return { account: locked, recoveryCodes: null }
+      if (!turnsOn) return { account: locked, recoveryCodes: null, ended: [] }
       const fresh = locked.secondFactor ? null : Array.from({ length: RECOVERY_CODES }, createRecoveryCode)
       if (fresh) {
         await store.setSecondFactor(client, userId, true)
@@ -265,10 +274,11 @@ export function createSecondFactor(deps: Deps) {
         )
       }
       // 켜거나 바꾸기 전에 만든 세션은 이 수단을 거치지 않았다.
-      if (fresh || method === 'totp') await deps.endSessions(client, userId, session?.id)
+      const ended = fresh || method === 'totp' ? await deps.endSessions(client, userId, session?.id) : []
       if (session) await store.markSecondFactor(client, session.id)
-      return { account: { ...locked, secondFactor: true }, recoveryCodes: fresh?.map((c) => c.text) ?? null }
+      return { account: { ...locked, secondFactor: true }, recoveryCodes: fresh?.map((c) => c.text) ?? null, ended }
     })
+    await deps.sessionsEnded(ended)
     await deps.emit(method === 'totp' ? 'auth.mfa_enrolled' : 'auth.passkey_added', who(account), request)
     if (!session) return deps.complete(request, account, method, { recoveryCodes })
     return { status: 200, headers: NO_STORE, cookies: actor.cookies, body: { status: 'signed_in', user: session.user, recoveryCodes } }
@@ -281,7 +291,7 @@ export function createSecondFactor(deps: Deps) {
     drop: (client: pg.PoolClient, userId: string) => Promise<boolean>,
   ): Promise<AuthResponse> {
     const { session, cookies, userId } = await requireConfirmed(request)
-    await store.inTransaction(pool, async (client) => {
+    const ended = await store.inTransaction(pool, async (client) => {
       const required = (await store.holdPolicy(client)) === REQUIRED
       const account = (await store.findById(client, userId, { lock: true }))!
       if (!(await drop(client, userId))) throw problems.notFound()
@@ -293,8 +303,9 @@ export function createSecondFactor(deps: Deps) {
         await store.replaceRecoveryCodes(client, userId, [])
       }
       // 잃어버린 기기라 빼는 것일 수 있다. 그 기기에서 로그인한 세션도 끊는다.
-      await deps.endSessions(client, userId, session.id)
+      return deps.endSessions(client, userId, session.id)
     })
+    await deps.sessionsEnded(ended)
     await deps.emit(method === 'totp' ? 'auth.mfa_removed' : 'auth.passkey_removed', session.user, request)
     return { status: 204, headers: NO_STORE, cookies }
   }
@@ -416,6 +427,50 @@ export function createSecondFactor(deps: Deps) {
     return { status: 200, headers: NO_STORE, cookies, body }
   }
 
+  async function renewSecrets(): Promise<SecretsReport> {
+    if (!box || !options) throw new CommandError(deps.texts.nothingSealed)
+    const { primaryId } = parseKeyring(options.encryptionKeys)
+    const unreadable: SecretsReport['unreadable'] = []
+    let renewed = 0
+
+    /** 그 사람의 값을 첫 키로 옮긴다. 읽는 사이 새로 등록했으면 그것을 다시 읽어 옮긴다. */
+    async function renew(row: store.SealedSecret): Promise<void> {
+      const aad = `totp:${row.userId}`
+      for (let now: store.SealedSecret | undefined = row; now; [now] = await store.listTotpSecrets(pool, row.userId)) {
+        const secret = unseal(now.secret, aad)
+        if (secret === null) {
+          unreadable.push({ username: now.username, key: keyOf(now.secret) })
+          return
+        }
+        if (!box!.needsRotation(now.secret)) return
+        if (await store.resealTotp(pool, now, box!.encrypt(secret, aad))) {
+          renewed++
+          return
+        }
+      }
+    }
+    // 하나씩 저장한다. 중간에 멈춰도 옮긴 것은 남고, 두 키가 모두 있는 동안에는 로그인이 된다.
+    for (const row of await store.listTotpSecrets(pool)) await renew(row)
+
+    // 마지막에 다시 센다. 옛 설정으로 도는 서버가 그사이 옛 키로 저장한 것까지 드러난다.
+    const left: Record<string, number> = {}
+    for (const { secret } of await store.listTotpSecrets(pool)) {
+      const key = keyOf(secret)
+      if (key !== primaryId) left[key] = (left[key] ?? 0) + 1
+    }
+    return { primaryKey: primaryId, renewed, left, unreadable }
+  }
+
+  /** 풀 수 없으면 null. */
+  function unseal(sealed: string, aad: string): string | null {
+    try {
+      return box!.decrypt(sealed, aad)
+    } catch (e) {
+      if (e instanceof SecretBoxError) return null
+      throw e
+    }
+  }
+
   /** 수단을 더하는 주소는 화면을 갖춘 서비스만 연다. 확인하고 빼는 주소는 늘 연다. 더 권하지 않아도 이미 켠 사람이 있다. */
   const adding: AuthRoute[] = [
     { method: 'POST', path: '/api/auth/totp/setup', handle: setupTotp },
@@ -467,13 +522,14 @@ export function createSecondFactor(deps: Deps) {
       await store.setSecondFactor(client, userId, false)
     },
     /**
-     * 필수로 바꾸는 트랜잭션에서. 패스키만 등록했던 계정을 켜고, 2단계 인증을 거치지 않은 세션을 끊는다.
+     * 필수로 바꾸는 트랜잭션에서. 패스키만 등록했던 계정을 켜고, 2단계 인증을 거치지 않은 세션을 끊는다. 끊은 번호를 돌려준다.
      * 그 계정의 복구 코드는 여기서 만들지 않는다. 본 사람이 없는 코드가 된다. 다음 로그인 때 본인에게 보인다.
      */
-    async requireOfEverybody(client: pg.ClientBase): Promise<void> {
+    async requireOfEverybody(client: pg.ClientBase): Promise<string[]> {
       await store.turnOnWithPasskeys(client, rpId)
-      await store.deleteWeakSessions(client)
+      return store.deleteWeakSessions(client)
     },
+    renewSecrets,
     /** 로그인 화면에 패스키 버튼을 둘지. 등록한 사람이 하나라도 있으면 보인다. */
     passkeysInUse: async () => ceremonies.usable && (await store.summarizePasskeys(pool, rpId)).here,
     /** 서버가 뜰 때 한 번. 주소를 바꿔 쓸 수 없게 된 패스키를 알린다. */
