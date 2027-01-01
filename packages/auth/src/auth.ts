@@ -164,7 +164,7 @@ export type Auth = {
   createRecoveryLink(
     username?: string,
     opts?: { /** 링크를 쓸 때 인증 앱, 복구 코드, 패스키를 모두 지운다. */ resetSecondFactor?: boolean },
-  ): Promise<{ username: string; url: string; key: string }>
+  ): Promise<{ username: string; url: string; key: string; /** 지금 2단계 인증이 켜진 계정인가. */ secondFactor: boolean }>
 }
 
 export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>): Auth {
@@ -704,7 +704,7 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
       const key = createKey()
       await store.saveRecoveryKey(pool, account.id, key.hash, resetSecondFactor)
       await emit('auth.recovery_link_created', { id: account.id, username: account.username })
-      return { username: account.username, url: link('recover', key.text), key: key.text }
+      return { username: account.username, url: link('recover', key.text), key: key.text, secondFactor: account.secondFactor }
     },
   }
 }

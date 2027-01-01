@@ -12,26 +12,34 @@ export const authUsage: readonly string[] = [
   '  admin list      계정과 역할을 표시합니다',
   '  admin grant <사용자 이름>',
   '                  계정을 관리자로 지정합니다',
-  '  admin reset-link [사용자 이름]',
+  '  admin reset-link [사용자 이름] [--reset-2fa]',
   '                  비밀번호를 변경하는 복구 링크를 출력합니다(24시간, 한 번)',
+  '                  --reset-2fa: 그 링크를 사용할 때 2단계 인증과 패스키도 지웁니다',
 ]
+
+const RESET_2FA = '--reset-2fa'
 
 export type AuthCommand =
   | { name: 'setup key' | 'admin list' }
   | { name: 'admin create'; username: string; organizationName?: string }
   | { name: 'admin grant'; username: string }
-  | { name: 'admin reset-link'; username?: string }
+  | { name: 'admin reset-link'; username?: string; resetSecondFactor: boolean }
 
 /** 이 패키지의 명령이 아니거나 인자가 틀리면 null. DB에 붙기 전에 부른다. */
 export function parseAuthCommand(args: readonly string[]): AuthCommand | null {
-  const [group, verb, first, second, ...rest] = args
+  const [group, verb, ...given] = args
   const name = `${group} ${verb}`
-  if (rest.length > 0) return null
+  if (name === 'admin reset-link') {
+    const [username, ...more] = given.filter((a) => a !== RESET_2FA)
+    if (more.length > 0 || username?.startsWith('-')) return null
+    return { name, username, resetSecondFactor: given.includes(RESET_2FA) }
+  }
+  const [first, second, ...rest] = given
+  if (rest.length > 0 || given.includes(RESET_2FA)) return null
   if ((name === 'setup key' || name === 'admin list') && first === undefined) return { name }
   if (name === 'admin create' && first) return { name, username: first, organizationName: second }
   if (second !== undefined) return null
   if (name === 'admin grant' && first) return { name, username: first }
-  if (name === 'admin reset-link') return { name, username: first }
   return null
 }
 
@@ -83,8 +91,11 @@ async function execute(auth: Auth, command: AuthCommand, io: AuthCliIo): Promise
       io.out(`관리자로 지정했습니다: ${command.username.toLowerCase()}`)
       return
     case 'admin reset-link': {
-      const { username, url, key } = await auth.createRecoveryLink(command.username)
+      const { resetSecondFactor } = command
+      const { username, url, key, secondFactor } = await auth.createRecoveryLink(command.username, { resetSecondFactor })
       io.out(`${username} 계정의 복구 링크입니다. 24시간 안에 한 번만 사용할 수 있습니다. 이전에 발급한 링크는 무효가 됩니다.`)
+      if (resetSecondFactor) io.out('링크로 비밀번호를 정하면 인증 앱, 복구 코드, 패스키가 모두 지워집니다.')
+      else if (secondFactor) io.out(`2단계 인증은 그대로입니다. 인증 기기와 복구 코드를 모두 잃었으면 ${RESET_2FA}를 붙여 다시 발급하세요.`)
       io.out('')
       io.out(`  ${url}`)
       io.out('')
