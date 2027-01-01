@@ -1,0 +1,89 @@
+{
+  "name": "@sillplate/auth",
+  "version": "0.0.0",
+  "private": true,
+  "description": "First setup, password sign-in, sessions, and account recovery for sillplate services",
+  "keywords": [
+    "authentication",
+    "better-auth",
+    "fastify",
+    "hono",
+    "saas",
+    "self-hosted",
+    "sillplate"
+  ],
+  "homepage": "https://github.com/jang2162/sillplate/tree/main/packages/auth#readme",
+  "bugs": "https://github.com/jang2162/sillplate/issues",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jang2162/sillplate.git",
+    "directory": "packages/auth"
+  },
+  "files": [
+    "CHANGELOG.md",
+    "dist",
+    "migrations"
+  ],
+  "type": "module",
+  "exports": {
+    ".": {
+      "@sillplate/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./config": {
+      "@sillplate/source": "./src/config.ts",
+      "types": "./dist/config.d.ts",
+      "default": "./dist/config.js"
+    },
+    "./fastify": {
+      "@sillplate/source": "./src/fastify.ts",
+      "types": "./dist/fastify.d.ts",
+      "default": "./dist/fastify.js"
+    },
+    "./hono": {
+      "@sillplate/source": "./src/hono.ts",
+      "types": "./dist/hono.d.ts",
+      "default": "./dist/hono.js"
+    }
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsc -b"
+  },
+  "dependencies": {
+    "@sillplate/config": "workspace:^",
+    "@sillplate/db": "workspace:^",
+    "@sillplate/http": "workspace:^",
+    "@types/pg": "^8.23.1",
+    "better-auth": "1.7.32",
+    "kysely": "^0.29.9",
+    "pg": "^8.23.1",
+    "uuid": "^14.0.3",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@hono/node-server": "^2",
+    "@sillplate/testing": "workspace:*",
+    "fastify": "5.12.8",
+    "hono": "4.13.24"
+  },
+  "peerDependencies": {
+    "fastify": "^5.0.0",
+    "hono": "^4.0.0"
+  },
+  "peerDependenciesMeta": {
+    "fastify": {
+      "optional": true
+    },
+    "hono": {
+      "optional": true
+    }
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

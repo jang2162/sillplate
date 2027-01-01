@@ -1,4 +1,4 @@
-import type { Context, Hono } from 'hono'
+import type { Context, Handler, Hono, MiddlewareHandler } from 'hono'
 import { HTTPException } from 'hono/http-exception'
 import { applyMapError, CORE_PATHS, errorToProblem, problemHeaders, PROBLEM_CONTENT_TYPE, REQUEST_ID_HEADER } from './adapter-shared.ts'
 import type { MapError } from './adapter-shared.ts'
@@ -28,7 +28,7 @@ type CoreVariables = { Variables: { requestId: string } }
 const coreHandlers = new WeakSet<object>()
 
 /** 다른 core 패키지가 예약 경로에 다는 핸들러의 표식(`@sillplate/auth`의 `/api/auth/*`). 서비스의 라우트에는 쓰지 않는다. */
-export function coreHandler<H extends (c: Context) => unknown>(handler: H): H {
+export function coreHandler<H extends Handler | MiddlewareHandler>(handler: H): H {
   coreHandlers.add(handler)
   return handler
 }
