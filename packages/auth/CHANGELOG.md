@@ -1,5 +1,11 @@
 # @sillplate/auth
 
+## 0.2.2
+
+### Patch Changes
+
+- 3bf18de: `mountAuth` no longer answers 500 to a body without `Content-Length` when `@hono/node-server` runs with `overrideGlobalObjects: false`.
+
 ## 0.2.1
 
 ### Patch Changes
