@@ -429,7 +429,7 @@ export function createSecondFactor(deps: Deps) {
 
   async function renewSecrets(): Promise<SecretsReport> {
     if (!box || !options) throw new CommandError(deps.texts.nothingSealed)
-    const { primaryId } = parseKeyring(options.encryptionKeys)
+    const { primaryId, keys } = parseKeyring(options.encryptionKeys)
     const unreadable: SecretsReport['unreadable'] = []
     let renewed = 0
 
@@ -458,7 +458,7 @@ export function createSecondFactor(deps: Deps) {
       const key = keyOf(secret)
       if (key !== primaryId) left[key] = (left[key] ?? 0) + 1
     }
-    return { primaryKey: primaryId, renewed, left, unreadable }
+    return { primaryKey: primaryId, renewed, left, unreadable, ...(keys.size === 1 ? { onlyKey: true as const } : {}) }
   }
 
   /** 풀 수 없으면 null. */

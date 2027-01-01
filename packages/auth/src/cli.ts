@@ -149,15 +149,20 @@ function describePolicy({ policy, changed, accounts }: SignInPolicyReport & { ch
   }
 }
 
-/** 옛 키를 아직 빼면 안 되면 실패로 끝난다. 배포 대본이 이 명령 뒤에 키를 빼더라도 멈춘다. */
-function describeSecrets({ primaryKey, renewed, left, unreadable }: SecretsReport, io: AuthCliIo, texts: Texts): void {
+/**
+ * 옛 키를 아직 빼면 안 되면 실패로 끝난다. 배포 대본이 이 명령 뒤에 키를 빼더라도 멈춘다.
+ * 아는 키가 하나뿐이어도 그렇다. 새 키를 읽지 않은 서버가 「옛 키가 필요 없다」고 하면 그 말을 믿고 하나뿐인 키를 뺀다.
+ */
+function describeSecrets({ primaryKey, renewed, left, unreadable, onlyKey }: SecretsReport, io: AuthCliIo, texts: Texts): void {
   if (renewed > 0) io.out(texts.secretsRenewed(renewed, primaryKey))
   const counts = Object.entries(left).map(([key, count]) => texts.keyCount(key, count))
   const problems = [
     ...(counts.length > 0 ? [texts.secretsLeft(counts.join(', '))] : []),
     ...(unreadable.length > 0 ? [texts.secretsUnreadable(unreadable.map((u) => u.username).join(', '))] : []),
   ]
-  if (problems.length > 0) throw new CommandError([...problems, ...(unreadable.length > 0 ? [] : [texts.secretsRunAgain])].join('\n'))
+  if (problems.length > 0 && unreadable.length === 0) problems.push(texts.secretsRunAgain)
+  if (onlyKey) problems.push(texts.onlyKey(primaryKey))
+  if (problems.length > 0) throw new CommandError(problems.join('\n'))
   if (renewed === 0) io.out(texts.secretsCurrent(primaryKey))
   io.out(texts.oldKeysUnused)
 }

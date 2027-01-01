@@ -88,6 +88,8 @@ const ko = {
   secretsUnreadable: (names: string) =>
     `읽지 못한 계정: ${names}\nSECRET_ENCRYPTION_KEYS에서 이미 뺀 키가 있으면 뒤에 다시 더하고 이 명령을 다시 실행하세요. 키를 잃었으면 admin reset-link --reset-2fa로 그 계정이 새로 등록하게 하세요.`,
   secretsRunAgain: '모든 서버를 새 키로 다시 시작한 뒤 이 명령을 다시 실행하세요.',
+  onlyKey: (key: string) =>
+    `이 서버가 아는 키는 ${key} 하나입니다. SECRET_ENCRYPTION_KEYS에 키를 더했으면 docker compose up -d로 다시 시작한 뒤 이 명령을 다시 실행하세요. docker compose restart는 바뀐 .env를 읽지 않습니다.`,
   askPassword: '새 비밀번호(12자 이상): ',
   askAgain: '한 번 더: ',
   noPassword: '비밀번호를 받지 못했습니다.',
@@ -181,6 +183,8 @@ const en: Texts = {
   secretsUnreadable: (names) =>
     `Could not read the secrets of: ${names}\nIf you already removed a key from SECRET_ENCRYPTION_KEYS, add it back at the end and run this command again. If the key is lost, let these accounts enroll again with admin reset-link --reset-2fa.`,
   secretsRunAgain: 'Restart every server with the new keys, then run this command again.',
+  onlyKey: (key) =>
+    `This server knows only one key, ${key}. If you added a key to SECRET_ENCRYPTION_KEYS, restart with docker compose up -d and run this command again. docker compose restart does not read the changed .env.`,
   askPassword: 'New password (12 characters or more): ',
   askAgain: 'Again: ',
   noPassword: 'No password was given.',

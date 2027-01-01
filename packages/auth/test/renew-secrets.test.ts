@@ -123,6 +123,16 @@ describe('renewSecrets', () => {
     expect(createSecretBox(parseKeyring(K2)).decrypt(secret, `totp:${user_id}`)).toBe('bmV3ZXI=')
   })
 
+  it('tells when the server knows only one key, whatever that key is', async () => {
+    const db = await database()
+    const { auth } = await completedAuth(db)
+    await enrolled(db, auth, 1)
+    // `.env`에는 k2가 있지만 컨테이너를 다시 만들지 않아 서버가 k1만 아는 때와 같다.
+    expect(await silentAuth(db, keys(K1)).renewSecrets()).toEqual({ primaryKey: 'k1', renewed: 0, left: {}, unreadable: [], onlyKey: true })
+    expect(await silentAuth(db, keys(K2, K1)).renewSecrets()).not.toHaveProperty('onlyKey')
+    expect(await silentAuth(db, keys(K2)).renewSecrets()).toMatchObject({ primaryKey: 'k2', onlyKey: true })
+  })
+
   it('names what it cannot read and the key that is missing', async () => {
     const db = await database()
     const { auth } = await completedAuth(db)
@@ -163,6 +173,24 @@ describe('secrets renew', () => {
     })
   })
 
+  it('never says an old key can go while the server knows only one', async () => {
+    const db = await database()
+    const { auth } = await completedAuth(db)
+    const ko = (key: string) =>
+      `이 서버가 아는 키는 ${key} 하나입니다. SECRET_ENCRYPTION_KEYS에 키를 더했으면 docker compose up -d로 다시 시작한 뒤 이 명령을 다시 실행하세요. docker compose restart는 바뀐 .env를 읽지 않습니다.`
+    expect(await run(silentAuth(db, keys(K1)))).toEqual({ exitCode: 1, out: '', err: ko('k1') }) // 인증 앱이 하나도 없어도 같다.
+    await enrolled(db, auth, 2)
+    expect(await run(silentAuth(db, keys(K1)))).toEqual({ exitCode: 1, out: '', err: ko('k1') })
+    expect(await run(silentAuth(db, { ...keys(K1), language: 'en' }))).toEqual({
+      exitCode: 1,
+      out: '',
+      err: 'This server knows only one key, k1. If you added a key to SECRET_ENCRYPTION_KEYS, restart with docker compose up -d and run this command again. docker compose restart does not read the changed .env.',
+    })
+    expect((await run(silentAuth(db, keys(K2, K1)))).exitCode).toBe(0)
+    expect((await run(silentAuth(db, keys(K2, K1)))).exitCode).toBe(0) // 키가 둘이면 다시 돌려도 된다.
+    expect(await run(silentAuth(db, keys(K2)))).toEqual({ exitCode: 1, out: '', err: ko('k2') }) // 옛 키를 뺀 뒤
+  })
+
   it('fails and counts what still needs an old key', async () => {
     const db = await database()
     const { auth } = await completedAuth(db)
@@ -173,6 +201,9 @@ describe('secrets renew', () => {
     expect(early.err).toContain('k1: 3개')
     expect(early.err).toContain('member-1, member-2, member-3')
     expect(early.err).toContain('SECRET_ENCRYPTION_KEYS')
+    // 읽지 못한 것을 먼저 말하고, 키를 다시 더한 뒤 어떻게 시작할지는 그다음이다.
+    expect(early.err.indexOf('member-1')).toBeLessThan(early.err.indexOf('이 서버가 아는 키는 k2 하나입니다'))
+    expect(early.err).toContain('이 서버가 아는 키는 k2 하나입니다')
     expect(await sealedWith(db)).toEqual(['k1×3'])
     expect((await run(silentAuth(db, keys(K2, K1)))).exitCode).toBe(0)
   })
