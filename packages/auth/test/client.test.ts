@@ -1,0 +1,200 @@
+import { mountCore } from '@sillplate/http/hono'
+import { startPostgres } from '@sillplate/testing'
+import { Hono } from 'hono'
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import type { Auth, AuthOptions } from '../src/auth.ts'
+import { AuthError, createAuthClient, httpsAddress, looksLikeKey } from '../src/client.ts'
+import { mountAuth } from '../src/hono.ts'
+import { jar, PASSWORD, PUBLIC_URL, rolesDatabase, SETUP, startAuth } from './helpers.ts'
+import type { TestDb } from './helpers.ts'
+
+/** 실패한 것을 돌려준다. 성공하면 시험이 떨어진다. */
+async function failure(work: Promise<unknown>): Promise<AuthError> {
+  const e = await work.then(
+    () => new Error('it succeeded'),
+    (e: unknown) => e,
+  )
+  if (!(e instanceof AuthError)) throw e
+  return e
+}
+
+const answering = (status: number, body: string, headers: Record<string, string> = {}) =>
+  createAuthClient({ fetch: async () => new Response(body, { status, headers }) })
+
+describe('the client and the routes of the server agree', () => {
+  let server: Awaited<ReturnType<typeof startPostgres>>
+  let open: TestDb[] = []
+  beforeAll(async () => {
+    server = await startPostgres()
+  }, 180_000)
+  afterEach(async () => {
+    for (const db of open) await db.close()
+    open = []
+  })
+  afterAll(async () => {
+    await server?.stop()
+  })
+
+  /** 브라우저 하나. 쿠키를 들고 있고 같은 화면에서 보낸 머리말을 붙인다. */
+  function browser(auth: Auth) {
+    const app = new Hono()
+    mountCore(app, { publicConfig: async () => ({ publicUrl: PUBLIC_URL, ...(await auth.publicConfig()) }), readiness: [] })
+    mountAuth(app, auth)
+    let sets: string[][] = []
+    const client = createAuthClient({
+      fetch: async (input, init) => {
+        const headers = new Headers(init?.headers)
+        headers.set('origin', PUBLIC_URL)
+        headers.set('cookie', jar(...sets))
+        const response = await app.request(String(input), { ...init, headers })
+        sets = [...sets, response.headers.getSetCookie()]
+        return response
+      },
+    })
+    return client
+  }
+
+  async function start(extra: Partial<AuthOptions> = {}) {
+    const db = await rolesDatabase(server.url)
+    open.push(db)
+    return { db, ...(await startAuth(db, extra)) }
+  }
+
+  it('from the first setup to the recovery', async () => {
+    const { auth, key } = await start()
+    const page = browser(auth)
+    expect(await page.config()).toEqual({
+      publicUrl: PUBLIC_URL,
+      setup: { required: true, signInPolicies: ['password'], previousToken: false },
+      methods: ['password'],
+      secondFactors: [],
+      singleAccount: false,
+    })
+    expect(await page.session()).toBeNull()
+
+    expect((await failure(page.checkSetup({ key: 'AAAAA-AAAAA-AAAAA-AAAAA' }))).kind).toBe('setup_key_invalid')
+    await page.checkSetup({ key: key() })
+    const weak = await failure(page.finishSetup({ key: key() }, { ...SETUP, signInPolicy: 'password', username: 'x', password: 'short' }))
+    expect(weak.kind).toBe('validation_failed')
+    expect(weak.fields).toEqual({
+      username: '사용자 이름은 3~32자여야 합니다. 영문 소문자, 숫자, _ . -만 사용하고 영문이나 숫자로 시작하세요.',
+      password: '비밀번호는 12자 이상이어야 합니다.',
+    })
+
+    const input = { ...SETUP, signInPolicy: 'password' as const }
+    expect(await page.finishSetup({ key: key() }, input)).toMatchObject({ username: 'owner.one', role: 'admin', email: null })
+    expect(await page.session()).toMatchObject({ username: 'owner.one' })
+    expect((await page.config()).setup).toEqual({ required: false })
+    expect((await failure(page.finishSetup({ key: key() }, input))).kind).toBe('setup_completed')
+
+    expect((await failure(page.changePassword({ currentPassword: 'wrong', newPassword: 'another good password' }))).kind).toBe(
+      'invalid_credentials',
+    )
+    const short = await failure(page.changePassword({ currentPassword: PASSWORD, newPassword: 'short' }))
+    expect(Object.keys(short.fields)).toEqual(['newPassword'])
+    await page.changePassword({ currentPassword: PASSWORD, newPassword: 'another good password' })
+    await page.signOut()
+    expect(await page.session()).toBeNull()
+    expect((await failure(page.changePassword({ currentPassword: 'a', newPassword: 'b' }))).kind).toBe('unauthenticated')
+
+    expect((await failure(page.signIn({ login: 'owner.one', password: PASSWORD }))).kind).toBe('invalid_credentials')
+    expect(await page.signIn({ login: 'Owner.One', password: 'another good password' })).toMatchObject({ username: 'owner.one' })
+
+    const link = await auth.createRecoveryLink('owner.one')
+    expect(await page.checkRecovery(link.key)).toMatchObject({ username: 'owner.one' })
+    await page.recover(link.key, 'a third good password')
+    expect(await page.session()).toBeNull()
+    expect((await failure(page.recover(link.key, 'a fourth good password'))).kind).toBe('recovery_key_invalid')
+  })
+
+  it('names the old admin token when that is what was wrong', async () => {
+    const { db } = await start()
+    await db.owner.pool.query('UPDATE core.instance SET adopted_at = now()')
+    const { auth } = await startAuth(db, { setup: { verifyPreviousToken: async (token) => token === 'right' } })
+    const page = browser(auth)
+    const wrong = await failure(page.finishSetup({ previousToken: 'wrong' }, { ...SETUP, signInPolicy: 'password' }))
+    expect(wrong).toMatchObject({ kind: 'previous_token_invalid', status: 401 })
+    expect(wrong.message).toContain('관리자 토큰이 올바르지 않습니다')
+    expect((await failure(page.checkSetup({ key: 'AAAAA-AAAAA-AAAAA-AAAAA' }))).kind).toBe('setup_key_invalid')
+    expect(await page.finishSetup({ previousToken: 'right' }, { ...SETUP, signInPolicy: 'password' })).toMatchObject({ role: 'admin' })
+  })
+})
+
+describe('what a person is told', () => {
+  const problem = (body: object) => JSON.stringify(body)
+
+  it('how long to wait', async () => {
+    const limited = problem({ code: 'rate_limited', reason: 'too_many_attempts' })
+    for (const [seconds, minutes] of [
+      ['1', '1분'],
+      ['61', '2분'],
+      ['900', '15분'],
+    ] as const) {
+      const e = await failure(answering(429, limited, { 'retry-after': seconds }).signIn({ login: 'a', password: 'b' }))
+      expect(e).toMatchObject({ kind: 'too_many_attempts', message: `시도 횟수를 초과했습니다. ${minutes} 뒤에 다시 시도하세요.` })
+    }
+    // 프록시가 낸 429에는 머리말이나 본문이 없을 수 있다.
+    for (const headers of [{}, { 'retry-after': 'Fri, 01 Jan 2027 00:00:00 GMT' }] as Record<string, string>[]) {
+      expect((await failure(answering(429, '', headers).signIn({ password: 'b' }))).message).toContain('1분 뒤에')
+    }
+  })
+
+  it('that the server is away, not that the password is wrong', async () => {
+    const offline = createAuthClient({ fetch: () => Promise.reject(new TypeError('Failed to fetch')) })
+    expect(await failure(offline.signIn({ password: 'b' }))).toMatchObject({ kind: 'offline', status: null })
+    expect((await failure(answering(502, '<html>Bad Gateway</html>').signIn({ password: 'b' }))).kind).toBe('unavailable')
+    expect((await failure(answering(503, problem({ code: 'unavailable' })).session())).kind).toBe('unavailable')
+    expect(await failure(answering(500, problem({ code: 'internal_error', requestId: 'r-1' })).signOut())).toMatchObject({
+      kind: 'unexpected',
+      requestId: 'r-1',
+    })
+  })
+
+  it('nothing is taken for a sign-in unless the server says so', async () => {
+    for (const body of ['{}', '<html></html>', problem({ status: 'second_factor_required', user: { id: 'u1' } })]) {
+      expect((await failure(answering(200, body).signIn({ login: 'a', password: 'b' }))).kind, body).toBe('unexpected')
+    }
+    expect((await failure(answering(200, '{}').config())).kind).toBe('unexpected')
+  })
+
+  it('in the words of the app when it gives its own', async () => {
+    const english = createAuthClient({
+      fetch: async () => new Response(problem({ reason: 'invalid_credentials' }), { status: 401 }),
+      messages: { invalid_credentials: 'Wrong username or password.' },
+    })
+    expect((await failure(english.signIn({ login: 'a', password: 'b' }))).message).toBe('Wrong username or password.')
+  })
+
+  it('never the password', async () => {
+    const e = await failure(answering(500, 'secret echo: hunter2').signIn({ login: 'a', password: 'hunter2' }))
+    expect(`${e.message} ${JSON.stringify(e)} ${String(e.cause)}`).not.toContain('hunter2')
+  })
+})
+
+describe('httpsAddress', () => {
+  const page = { protocol: 'http:', pathname: '/setup', search: '?a=1', hash: '#7KQ2M-9TX4C-HB6RN-3WYPD' }
+
+  it('keeps the page and the key', () => {
+    expect(httpsAddress(PUBLIC_URL, page)).toBe('https://stamp.example.com/setup?a=1#7KQ2M-9TX4C-HB6RN-3WYPD')
+  })
+
+  it('stays when the page is already safe or the server has no https address', () => {
+    expect(httpsAddress(PUBLIC_URL, { ...page, protocol: 'https:' })).toBeNull()
+    expect(httpsAddress('http://localhost:3000', page)).toBeNull()
+    expect(httpsAddress(null, page)).toBeNull()
+  })
+
+  it('never leaves for another site, whatever the path looks like', () => {
+    for (const pathname of ['//evil.example/setup', '/\\evil.example/setup', '///evil.example', '/https://evil.example']) {
+      expect(new URL(httpsAddress(PUBLIC_URL, { ...page, pathname })!).host, pathname).toBe('stamp.example.com')
+    }
+  })
+})
+
+it('looksLikeKey tells a key from an old token', () => {
+  for (const key of ['7KQ2M-9TX4C-HB6RN-3WYPD', ' 7kq2m9tx4chb6rn3wypd ', 'oIabc defgh jkmnp qrstv'])
+    expect(looksLikeKey(key), key).toBe(true)
+  for (const token of ['', 'short', 'a'.repeat(32), 'kzJ+0/abcdefghijklmn', '7KQ2M-9TX4C-HB6RN-3WYP']) {
+    expect(looksLikeKey(token), token).toBe(false)
+  }
+})

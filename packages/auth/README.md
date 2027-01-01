@@ -18,6 +18,8 @@ This package is part of [sillplate](https://github.com/jang2162/sillplate/blob/m
 
 Requirements: Node.js 24 or later, PostgreSQL 16 or later
 
+With pnpm, first add the `.pnpmfile.cjs` from the [Service setup guide (Korean)](https://github.com/jang2162/sillplate/blob/main/docs/guides/service-setup.md#로그인). Better Auth lists many optional peers. Without the file, pnpm takes vitest and react-dom from your dev dependencies and installs them for production.
+
 ```bash
 pnpm add @sillplate/auth
 ```
@@ -44,6 +46,13 @@ await auth.announceSetup((line) => process.stdout.write(`${line}\n`)) // never p
 Add `authSource` after `coreDbSource` when you run migrations, and pass `authGrants` to `grantAppLogin`. Import `authConfig` from `@sillplate/auth/config` to add `AUTH_SECRET` to your configuration schema.
 
 Set `TRUST_PROXY` behind a proxy. Without it everyone shares the address of the proxy. The server warns when it sees this.
+
+`@sillplate/auth/react` holds the state and requests of the setup, sign-in and recovery screens. You draw the screens. It moves a page opened over http to https before you show a password field, and it keeps the key from the link out of the address bar. It pulls in no server code and needs only React, an optional peer dependency.
+
+```tsx
+const page = useAuthConfig()
+if (page.status === 'ready' && page.config.setup?.required) return <SetupForm config={page.config} /> // calls useSetup
+```
 
 ## Documentation
 

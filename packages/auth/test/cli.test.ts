@@ -66,7 +66,9 @@ describe('parseAuthCommand', () => {
     ]) {
       expect(parseAuthCommand(args.split(' ')), args).toBeNull()
     }
-    expect(authUsage.length).toBe(5)
+    const usage = authUsage.join('\n')
+    for (const command of ['setup key', 'admin create', 'admin list', 'admin grant', 'admin reset-link'])
+      expect(usage).toContain(`  ${command} `)
   })
 })
 
@@ -100,7 +102,7 @@ describe('commands', () => {
     const { auth } = await completedAuth(await database())
     expect(await run(auth, ['admin', 'create', 'A B'])).toMatchObject({ code: 1, err: expect.stringContaining('사용자 이름은') })
     const short = await run(auth, ['admin', 'create', 'second'], 'hunter2')
-    expect(short).toMatchObject({ code: 1, err: expect.stringContaining('12글자 이상') })
+    expect(short).toMatchObject({ code: 1, err: expect.stringContaining('12자 이상') })
     expect(short.out + short.err).not.toContain('hunter2')
     expect(await run(auth, ['admin', 'create', 'owner.one'])).toMatchObject({ code: 1, err: expect.stringContaining('이미') })
   })
@@ -118,7 +120,7 @@ describe('commands', () => {
     const printed = await run(auth, ['admin', 'reset-link', 'second'])
     const key = /\/recover#([0-9A-Z-]{23})$/m.exec(printed.out)![1]!
     expect((await call.post('/api/auth/recover', { key, password: 'a brand new passphrase' })).status).toBe(204)
-    expect(await run(auth, ['admin', 'reset-link'])).toMatchObject({ code: 1, err: expect.stringContaining('사용자 이름을 적으세요') })
+    expect(await run(auth, ['admin', 'reset-link'])).toMatchObject({ code: 1, err: expect.stringContaining('사용자 이름을 입력하세요') })
   })
 
   it('reset-link needs no name on a single-account server, which refuses a second account', async () => {

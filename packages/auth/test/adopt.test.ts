@@ -4,9 +4,9 @@ import { createTestAppLogin, createTestDatabase, startPostgres } from '@sillplat
 import { hashPassword, verifyPassword } from 'better-auth/crypto'
 import type pg from 'pg'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
-import { adoptAccounts } from '../src/adopt.ts'
+import { adoptAccounts, adoptInstance } from '../src/adopt.ts'
 import type { PreviousLogin } from '../src/auth.ts'
-import type { PasswordFormat } from '../src/engine.ts'
+import type { PasswordFormat } from '../src/types.ts'
 import { readCookie } from '../src/request.ts'
 import { authGrants } from '../src/source.ts'
 import { completedAuth, jar, rolesDatabase, SETUP, SOURCES, startAuth } from './helpers.ts'
@@ -475,6 +475,34 @@ describe('a server that only had an admin token', () => {
       await expect(call.post(FINISH, { previousToken: TOKEN, ...SETUP })).rejects.toThrow('database is restarting')
     down = false
     expect((await call.post(FINISH, { previousToken: TOKEN, ...SETUP })).status).toBe(200)
+  })
+
+  /** core의 마이그레이션이 도는 때 `public`이 비어 있어 새 서버로 보인다. 옛 데이터는 그 뒤에 들어온다. */
+  it('moved in from another database counts as one once the service says so', async () => {
+    const db = await rolesDatabase(server.url)
+    open.push(db)
+    const before = await startAuth(db, { setup })
+    await expect(before.auth.gate({ method: 'GET', path: '/api/v1/notes', headers: {} })).rejects.toMatchObject({ status: 401 })
+
+    await adoptInstance(db.owner.pool)
+    await adoptInstance(db.owner.pool)
+
+    const { auth, call } = await startAuth(db, { setup })
+    await auth.gate({ method: 'GET', path: '/api/v1/notes', headers: {} })
+    expect((await auth.publicConfig()).auth.setup).toMatchObject({ required: true, previousToken: true })
+    expect((await call.post(FINISH, { previousToken: TOKEN, ...SETUP })).status).toBe(200)
+  })
+
+  it('does not reopen a finished setup when it is marked late', async () => {
+    const db = await rolesDatabase(server.url)
+    open.push(db)
+    await completedAuth(db)
+    await adoptInstance(db.owner.pool)
+    const { auth, log } = await startAuth(db, { setup })
+    expect(log).toEqual([])
+    expect((await auth.publicConfig()).auth.setup).toEqual({ required: false })
+    const { rows } = await db.owner.pool.query('SELECT adopted_at FROM core.instance')
+    expect(rows).toEqual([{ adopted_at: null }])
   })
 
   it('is not asked for a token on a new server', async () => {

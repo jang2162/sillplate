@@ -4,7 +4,7 @@ import type { Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { HTTPException } from 'hono/http-exception'
 import type { Auth } from './auth.ts'
-import type { Session } from './engine.ts'
+import type { Session } from './types.ts'
 import type { AuthRequest } from './request.ts'
 
 export type MountAuthOptions = {

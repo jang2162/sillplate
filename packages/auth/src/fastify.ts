@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import type { Auth } from './auth.ts'
-import type { Session } from './engine.ts'
+import type { Session } from './types.ts'
 import type { AuthRequest } from './request.ts'
 
 export type RegisterAuthOptions = {

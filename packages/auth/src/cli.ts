@@ -6,11 +6,14 @@ import { CommandError } from './command-error.ts'
 
 /** 서비스의 사용법에 이어 붙인다. */
 export const authUsage: readonly string[] = [
-  '  setup key                         첫 설정의 새 키와 링크를 출력한다. 앞의 키는 무효가 된다',
+  '  setup key       새 설정 키와 링크를 출력합니다. 이전 키는 무효가 됩니다',
   '  admin create <사용자 이름> [조직 이름]',
-  '                                    관리자를 만든다. 첫 설정 전이면 첫 설정도 끝난다',
-  '  admin list · admin grant <사용자 이름>',
-  '  admin reset-link [사용자 이름]    비밀번호를 새로 정하는 링크를 출력한다(24시간, 한 번)',
+  '                  관리자를 만듭니다. 초기 설정 전이면 초기 설정도 끝납니다',
+  '  admin list      계정과 역할을 표시합니다',
+  '  admin grant <사용자 이름>',
+  '                  계정을 관리자로 지정합니다',
+  '  admin reset-link [사용자 이름]',
+  '                  비밀번호를 변경하는 복구 링크를 출력합니다(24시간, 한 번)',
 ]
 
 export type AuthCommand =
@@ -77,11 +80,11 @@ async function execute(auth: Auth, command: AuthCommand, io: AuthCliIo): Promise
     }
     case 'admin grant':
       await auth.grantAdmin(command.username)
-      io.out(`관리자로 바꿨습니다: ${command.username.toLowerCase()}`)
+      io.out(`관리자로 지정했습니다: ${command.username.toLowerCase()}`)
       return
     case 'admin reset-link': {
       const { username, url, key } = await auth.createRecoveryLink(command.username)
-      io.out(`${username}의 비밀번호를 새로 정하는 링크입니다. 24시간 안에 한 번만 쓸 수 있습니다. 앞에 낸 링크는 무효입니다.`)
+      io.out(`${username} 계정의 복구 링크입니다. 24시간 안에 한 번만 사용할 수 있습니다. 이전에 발급한 링크는 무효가 됩니다.`)
       io.out('')
       io.out(`  ${url}`)
       io.out('')
@@ -107,7 +110,7 @@ export async function askNewPassword(input: NodeJS.ReadStream = process.stdin, o
   // 터미널을 raw 모드로 쓰는 동안 Ctrl+C는 신호가 아니라 글자로 온다.
   lines.on('SIGINT', () => lines.close())
   try {
-    const password = await ask('새 비밀번호(12글자 이상): ')
+    const password = await ask('새 비밀번호(12자 이상): ')
     if (terminal && password !== (await ask('한 번 더: '))) throw new CommandError('두 비밀번호가 다릅니다.')
     return password
   } finally {

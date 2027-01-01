@@ -106,12 +106,19 @@ mintage-stamp의 초기 설정이 필요합니다.
   ```js
   const { publicUrl } = await (await fetch('/api/config')).json()
   if (location.protocol === 'http:' && publicUrl?.startsWith('https:')) {
-    location.replace(new URL(location.pathname + location.search + location.hash, publicUrl))
+    const target = new URL(publicUrl)
+    target.pathname = location.pathname // 이어 붙여 풀면 `//evil.example/…` 같은 경로가 다른 사이트의 주소가 된다
+    target.search = location.search
+    target.hash = location.hash
+    location.replace(target)
   }
   ```
 
 - 첫 설정과 복구 화면은 `#` 뒤의 키를 읽은 뒤 주소창에서 지웁니다(`history.replaceState`).
+- 열려 있는 화면에 새 링크를 붙여 넣으면 `#` 뒤만 달라져 화면이 다시 열리지 않습니다. `hashchange`에서 새 키를 읽습니다.
 - 키가 만료됐으면 새 키를 얻는 명령을 보입니다. 화면에서 새 키를 내지 않습니다.
+
+React로 그리는 화면은 `@sillplate/auth/react`가 이 셋을 지킵니다. 서버의 언어와 상관없이 쓸 수 있습니다.
 
 ### 오류
 

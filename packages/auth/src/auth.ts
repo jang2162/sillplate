@@ -5,8 +5,8 @@ import type { FieldError } from '@sillplate/http'
 import type pg from 'pg'
 import { z } from 'zod'
 import { CommandError } from './command-error.ts'
+import type { PublicAuthConfig, SessionUser, SignInPolicy } from './contract.ts'
 import { createEngine } from './engine.ts'
-import type { PasswordFormat, Session, SessionUser, WithCookies } from './engine.ts'
 import { createKey, hashKey, sameHash } from './key.ts'
 import { isPrivateAddress, KeyLimiter, LoginLimiter } from './limits.ts'
 import { normalizeUsername, passwordProblem, usernameProblem } from './policy.ts'
@@ -22,7 +22,7 @@ import {
 } from './request.ts'
 import type { AuthRequest } from './request.ts'
 import * as store from './store.ts'
-import type { SignInPolicy } from './store.ts'
+import type { PasswordFormat, Session, WithCookies } from './types.ts'
 
 export type SetupAnswer<Options = unknown> = { orgId: string; userId: string; options: Options }
 
@@ -138,17 +138,6 @@ const setupBody = z.object({
   password: text,
   options: z.unknown().optional(),
 })
-
-/** `/api/config`에 싣는 것. 화면은 이것만 보고 그린다. */
-export type PublicAuthConfig = {
-  auth: {
-    /** `cloud`에서는 첫 설정이 없어 null. */
-    setup: { required: false } | { required: true; signInPolicies: SignInPolicy[]; previousToken: boolean } | null
-    methods: string[]
-    secondFactors: string[]
-    singleAccount: boolean
-  }
-}
 
 export type Auth = {
   /** 어댑터가 다는 `/api/auth/*`. */
@@ -329,13 +318,13 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
     const answers = optionsSchema?.safeParse(body.options ?? {})
     assertValid([
       organizationName === ''
-        ? { path: 'organizationName', code: 'required', message: 'Required.', userMessage: '조직 이름을 적으세요.' }
+        ? { path: 'organizationName', code: 'required', message: 'Required.', userMessage: '조직 이름을 입력하세요.' }
         : organizationName.length > 100
           ? {
               path: 'organizationName',
               code: 'too_long',
               message: 'Must be at most 100 characters.',
-              userMessage: '조직 이름은 100글자를 넘을 수 없습니다.',
+              userMessage: '조직 이름은 100자를 넘을 수 없습니다.',
             }
           : null,
       policy
@@ -344,7 +333,7 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
             path: 'signInPolicy',
             code: 'not_allowed',
             message: 'This server does not offer this policy.',
-            userMessage: '고를 수 없는 로그인 방식입니다.',
+            userMessage: '이 서버에서 사용할 수 없는 로그인 방식입니다.',
           },
       usernameProblem(username),
       passwordProblem(body.password, names(username)),
@@ -569,8 +558,8 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
     if (account) return account
     throw new CommandError(
       username === undefined
-        ? '사용자 이름을 적으세요. 계정이 하나일 때만 뺄 수 있습니다.'
-        : `계정이 없습니다: ${username}. ${service.command} admin list로 보세요.`,
+        ? '사용자 이름을 입력하세요. 계정이 하나일 때만 생략할 수 있습니다.'
+        : `계정이 없습니다: ${username}. ${service.command} admin list로 확인하세요.`,
     )
   }
 
@@ -609,7 +598,7 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
       if (cloud) throw new CommandError('cloud에는 첫 설정이 없습니다.')
       const { adopted } = await instanceState()
       if (!(await printSetupKey(print, adopted)))
-        throw new CommandError(`이미 첫 설정을 마쳤습니다. 들어올 수 없으면 ${service.command} admin reset-link를 쓰세요.`)
+        throw new CommandError(`이미 초기 설정을 마쳤습니다. 로그인할 수 없으면 ${service.command} admin reset-link를 사용하세요.`)
     },
 
     async createAdmin(input: { username: string; password: string; organizationName?: string }): Promise<void> {

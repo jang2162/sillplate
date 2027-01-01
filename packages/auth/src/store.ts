@@ -1,12 +1,11 @@
 import { DEFAULT_ORG_ID, DEFAULT_ORG_SLUG } from '@sillplate/config'
 import type pg from 'pg'
 import { v7 as uuidv7 } from 'uuid'
+import type { SignInPolicy } from './contract.ts'
 import { placeholderEmail } from './engine.ts'
 
 /** 풀이나 열린 트랜잭션의 연결. */
 export type Queryable = Pick<pg.ClientBase, 'query'>
-
-export type SignInPolicy = 'password' | 'password_and_second_factor'
 
 /** 키의 유효 기간. 견주는 것도 DB의 시계로 한다. 서버와 DB의 시계가 달라도 24시간이다. */
 const KEY_LIFETIME = "interval '24 hours'"

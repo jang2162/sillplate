@@ -7,7 +7,7 @@ import pg from 'pg'
 import { onTestFinished, vi } from 'vitest'
 import { createAuth } from '../src/auth.ts'
 import type { Auth, AuthEvent, AuthOptions } from '../src/auth.ts'
-import type { PasswordFormat } from '../src/engine.ts'
+import type { PasswordFormat } from '../src/types.ts'
 import type { AuthRequest } from '../src/request.ts'
 import { authGrants, authSource } from '../src/source.ts'
 
