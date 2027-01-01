@@ -1,7 +1,7 @@
 import { createInterface } from 'node:readline'
 import { Writable } from 'node:stream'
 import { HttpProblem } from '@sillplate/http'
-import type { Auth, SignInPolicyReport } from './auth.ts'
+import type { Auth, SecretsReport, SignInPolicyReport } from './auth.ts'
 import { CommandError } from './command-error.ts'
 import type { SignInPolicy } from './contract.ts'
 import { textsOf } from './texts.ts'
@@ -19,7 +19,7 @@ const ARGUMENTS: Record<SignInPolicy, string> = {
 }
 
 export type AuthCommand =
-  | { name: 'setup key' | 'admin list' }
+  | { name: 'setup key' | 'admin list' | 'secrets renew' }
   | { name: 'admin create'; username: string; organizationName?: string }
   | { name: 'admin grant'; username: string }
   | { name: 'admin reset-link'; username?: string; resetSecondFactor: boolean }
@@ -41,7 +41,7 @@ export function parseAuthCommand(args: readonly string[]): AuthCommand | null {
   }
   const [first, second, ...rest] = given
   if (rest.length > 0 || given.includes(RESET_2FA)) return null
-  if ((name === 'setup key' || name === 'admin list') && first === undefined) return { name }
+  if ((name === 'setup key' || name === 'admin list' || name === 'secrets renew') && first === undefined) return { name }
   if (name === 'admin create' && first) return { name, username: first, organizationName: second }
   if (second !== undefined) return null
   if (name === 'admin grant' && first) return { name, username: first }
@@ -103,6 +103,8 @@ async function execute(auth: Auth, command: AuthCommand, io: AuthCliIo): Promise
         io,
         texts,
       )
+    case 'secrets renew':
+      return describeSecrets(await auth.renewSecrets(), io, texts)
     case 'admin reset-link': {
       const { resetSecondFactor } = command
       const { username, url, key, secondFactor } = await auth.createRecoveryLink(command.username, { resetSecondFactor })
@@ -145,6 +147,19 @@ function describePolicy({ policy, changed, accounts }: SignInPolicyReport & { ch
     io.out(texts.noRecoveryCodes(names(noCodes)))
     io.out(texts.signInForCodes)
   }
+}
+
+/** 옛 키를 아직 빼면 안 되면 실패로 끝난다. 배포 대본이 이 명령 뒤에 키를 빼더라도 멈춘다. */
+function describeSecrets({ primaryKey, renewed, left, unreadable }: SecretsReport, io: AuthCliIo, texts: Texts): void {
+  if (renewed > 0) io.out(texts.secretsRenewed(renewed, primaryKey))
+  const counts = Object.entries(left).map(([key, count]) => texts.keyCount(key, count))
+  const problems = [
+    ...(counts.length > 0 ? [texts.secretsLeft(counts.join(', '))] : []),
+    ...(unreadable.length > 0 ? [texts.secretsUnreadable(unreadable.map((u) => u.username).join(', '))] : []),
+  ]
+  if (problems.length > 0) throw new CommandError([...problems, ...(unreadable.length > 0 ? [] : [texts.secretsRunAgain])].join('\n'))
+  if (renewed === 0) io.out(texts.secretsCurrent(primaryKey))
+  io.out(texts.oldKeysUnused)
 }
 
 /** 터미널이면 글자를 보이지 않고 두 번 묻는다. 아니면 표준 입력의 첫 줄을 읽는다. */

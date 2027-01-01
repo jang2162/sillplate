@@ -51,6 +51,20 @@ Set `TRUST_PROXY` behind a proxy. Without it everyone shares the address of the 
 
 Pass `secondFactor: { encryptionKeys: config.SECRET_ENCRYPTION_KEYS }` once your service has the screens for it. From then on the first setup offers "password and second factor", and a person who picks it cannot sign in without the enrolment screen.
 
+Everything below is optional. Leave it out and nothing changes.
+
+| You need to | Use |
+| --- | --- |
+| Check a WebSocket handshake, where no cookie can be set | `auth.peekSession(fromIncoming(socket.request))` |
+| Close connections of ended sessions | `onSessionsEnded` for sessions this process ended, and `auth.liveSessions(ids)` every minute for the rest |
+| Keep a disabled account out | `blockSignIn`. Save the change first, then call `auth.endSessions(userId)` |
+| Create an account for an invitation | `auth.createAccount(client, …)` inside your own transaction |
+| Add a row of your own for the first administrator and `admin create` | `saveAccount` |
+| Withdraw a recovery link | `auth.revokeRecoveryLink(userId)` |
+| Remove an old key from `SECRET_ENCRYPTION_KEYS` | Run `secrets renew` first. It fails while an authenticator app still needs the old key |
+
+`onSessionsEnded` alone is not enough: sessions ended by a command or by another instance never reach it.
+
 `@sillplate/auth/react` holds the state and requests of the setup, sign-in, second-factor, account-security and recovery screens. You draw the screens. It moves a page opened over http to https before you show a password field, and it keeps the key from the link out of the address bar. It pulls in no server code and needs only React, an optional peer dependency.
 
 ```tsx
@@ -65,6 +79,7 @@ if (page.status === 'ready' && page.config.setup?.required) return <SetupForm co
 - [First setup contract (Korean)](https://github.com/jang2162/sillplate/blob/main/docs/guides/setup-contract.md)
 - [First setup and sign-in decisions (Korean)](https://github.com/jang2162/sillplate/blob/main/docs/adr/0011-first-setup-and-sign-in.md)
 - [Second factor and passkey decisions (Korean)](https://github.com/jang2162/sillplate/blob/main/docs/adr/0012-second-factor-and-passkeys.md)
+- [How a service takes part in sign-in (Korean)](https://github.com/jang2162/sillplate/blob/main/docs/adr/0013-service-and-sign-in.md)
 
 ## License
 

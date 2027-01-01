@@ -1,4 +1,5 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import type { IncomingMessage } from 'node:http'
 
 /** 어댑터가 프레임워크의 요청을 이 모양으로 옮긴다. */
 export type AuthRequest = {
@@ -12,6 +13,17 @@ export type AuthRequest = {
   encrypted?: boolean
   /** JSON을 푼 본문. */
   body?: unknown
+}
+
+/** 프레임워크를 거치지 않는 요청. `ws`와 `socket.io`는 악수를 이 모양으로 준다. 본문은 읽지 않는다. */
+export function fromIncoming({ method = 'GET', url = '/', headers, socket }: IncomingMessage): AuthRequest {
+  return {
+    method,
+    path: url.split('?', 1)[0]!,
+    headers,
+    remoteAddress: socket.remoteAddress,
+    encrypted: 'encrypted' in socket && socket.encrypted === true,
+  }
 }
 
 export function header(request: AuthRequest, name: string): string | undefined {

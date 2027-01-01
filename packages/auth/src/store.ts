@@ -94,7 +94,7 @@ export async function hasAccounts(q: Queryable): Promise<boolean> {
 
 export type NewAccount = { username: string; role: 'admin' | 'user'; passwordHash: string }
 
-/** 같은 이름이 있으면 null. */
+/** 처음 관리자와 명령으로 만드는 계정. 이메일이 없다. 같은 이름이 있으면 null. */
 export async function insertAccount(q: Queryable, { username, role, passwordHash }: NewAccount): Promise<string | null> {
   const id = uuidv7()
   const { rowCount } = await q.query(
@@ -104,6 +104,34 @@ export async function insertAccount(q: Queryable, { username, role, passwordHash
   if (rowCount !== 1) return null
   await savePassword(q, id, passwordHash)
   return id
+}
+
+export type NewPerson = NewAccount & { name: string; email: string | null; emailVerified: boolean }
+
+/**
+ * 서비스의 트랜잭션에서 만드는 계정. 이름이나 이메일이 이미 있으면 무엇이 겹쳤는지 돌려준다.
+ * 오류를 내지 않으므로 서비스의 트랜잭션이 죽지 않는다. 같은 것을 동시에 넣은 사람이 있으면 그 사람이 끝날 때까지 기다린다.
+ */
+export async function insertPerson(q: Queryable, person: NewPerson): Promise<{ id: string } | { taken: 'username' | 'email' }> {
+  const { username, name, email, emailVerified, role, passwordHash } = person
+  const id = uuidv7()
+  const { rowCount } = await q.query(
+    `INSERT INTO core."user" (id, username, name, email, email_verified, email_sign_in, role)
+     VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING`,
+    [id, username, name, email ?? placeholderEmail(id), email !== null && emailVerified, email !== null && !emailVerified, role],
+  )
+  if (rowCount === 1) {
+    await savePassword(q, id, passwordHash)
+    return { id }
+  }
+  const same = await q.query('SELECT FROM core."user" WHERE username = $1', [username])
+  return { taken: same.rowCount === 1 ? 'username' : 'email' }
+}
+
+/** 그 글자로 시작하는 사용자 이름. */
+export async function usernamesLike(q: Queryable, prefix: string): Promise<Set<string>> {
+  const { rows } = await q.query<{ username: string }>('SELECT username FROM core."user" WHERE starts_with(username, $1)', [prefix])
+  return new Set(rows.map((r) => r.username))
 }
 
 /** `user.second_factor`인 계정의 해시 앞에 붙인다. 까닭은 `migrations/0002_second_factor.sql`에 있다. 읽을 때는 이 파일이 뗀다. */
@@ -159,13 +187,25 @@ export async function insertDefaultOrganization(q: Queryable, name: string): Pro
   ])
 }
 
-/** 기본 조직이 없는 서버(자기 조직을 옮겨 온 서버)에서는 아무것도 하지 않는다. */
-export async function joinDefaultOrganization(q: Queryable, userId: string, role: 'owner' | 'admin' | 'member'): Promise<void> {
-  await q.query(
+/** 기본 조직이 없는 서버(자기 조직을 옮겨 온 서버)에서는 아무것도 하지 않고 false. */
+export async function joinDefaultOrganization(q: Queryable, userId: string, role: 'owner' | 'admin' | 'member'): Promise<boolean> {
+  const { rowCount } = await q.query(
     `INSERT INTO core.member (id, org_id, user_id, role) SELECT $1, id, $3, $4 FROM core.organization WHERE id = $2
      ON CONFLICT (org_id, user_id) DO NOTHING`,
     [uuidv7(), DEFAULT_ORG_ID, userId, role],
   )
+  return rowCount === 1
+}
+
+export type Membership = { id: string; role: 'owner' | 'admin' | 'member' | 'guest' }
+
+export async function joinOrganization(q: Queryable, userId: string, { id, role }: Membership): Promise<void> {
+  await q.query('INSERT INTO core.member (id, org_id, user_id, role) VALUES ($1, $2, $3, $4) ON CONFLICT (org_id, user_id) DO NOTHING', [
+    uuidv7(),
+    id,
+    userId,
+    role,
+  ])
 }
 
 export type AccountRow = {
@@ -201,14 +241,37 @@ export async function findById(q: Queryable, id: string, opts: { lock?: boolean 
   return (await q.query<AccountRow>(`${ACCOUNTS} WHERE u.id = $1${opts.lock ? ' FOR UPDATE OF u' : ''}`, [id])).rows[0] ?? null
 }
 
-/** `keep`이 있으면 그 세션만 남긴다. */
-export async function deleteSessions(q: Queryable, userId: string, keep?: string): Promise<void> {
-  await q.query('DELETE FROM core.session WHERE user_id = $1 AND id IS DISTINCT FROM $2::uuid', [userId, keep ?? null])
+const idsOf = ({ rows }: { rows: { id: string }[] }) => rows.map((r) => r.id)
+
+/** `keep`이 있으면 그 세션만 남긴다. 끊은 세션의 번호를 돌려준다. */
+export async function deleteSessions(q: Queryable, userId: string, keep?: string): Promise<string[]> {
+  return idsOf(
+    await q.query<{ id: string }>('DELETE FROM core.session WHERE user_id = $1 AND id IS DISTINCT FROM $2::uuid RETURNING id', [
+      userId,
+      keep ?? null,
+    ]),
+  )
 }
 
 /** 2단계 인증을 거치지 않은 세션을 모두 끊는다. */
-export async function deleteWeakSessions(q: Queryable): Promise<void> {
-  await q.query('DELETE FROM core.session WHERE NOT second_factor')
+export async function deleteWeakSessions(q: Queryable): Promise<string[]> {
+  return idsOf(await q.query<{ id: string }>('DELETE FROM core.session WHERE NOT second_factor RETURNING id'))
+}
+
+export async function deleteSession(q: Queryable, id: string): Promise<void> {
+  await q.query('DELETE FROM core.session WHERE id = $1', [id])
+}
+
+/** 그 가운데 지금도 통하는 세션. 거르는 조건은 `auth.ts`의 `opens`와 같아야 한다. */
+export async function liveSessions(q: Queryable, ids: readonly string[]): Promise<string[]> {
+  return idsOf(
+    await q.query<{ id: string }>(
+      `SELECT s.id FROM core.session s JOIN core."user" u ON u.id = s.user_id
+       WHERE s.id = ANY($1::uuid[]) AND s.expires_at > now() AND (s.second_factor OR NOT (
+         u.second_factor OR EXISTS (SELECT FROM core.instance WHERE sign_in_policy = 'password_and_second_factor')))`,
+      [ids],
+    ),
+  )
 }
 
 /** 그 사람에게 앞에 낸 링크를 밀어낸다. */
@@ -243,6 +306,15 @@ export async function consumeRecovery(q: Queryable, hash: Buffer): Promise<boole
   )
 }
 
+/** 그 사람의 링크를 거둔다. 쓸 수 있는 링크가 있었으면 true. */
+export async function deleteRecovery(q: Queryable, userId: string): Promise<boolean> {
+  const { rows } = await q.query<{ usable: boolean }>(
+    "DELETE FROM core.one_time_link WHERE purpose = 'recovery' AND user_id = $1 RETURNING expires_at > now() AS usable",
+    [userId],
+  )
+  return rows[0]?.usable === true
+}
+
 export async function confirmSession(q: Queryable, sessionId: string, at: Date): Promise<void> {
   await q.query('UPDATE core.session SET confirmed_at = $2 WHERE id = $1', [sessionId, at])
 }
@@ -264,6 +336,23 @@ export async function saveTotp(q: Queryable, userId: string, secret: string, ste
      ON CONFLICT (user_id) DO UPDATE SET secret = EXCLUDED.secret, last_step = EXCLUDED.last_step, created_at = now()`,
     [userId, secret, step],
   )
+}
+
+export type SealedSecret = { userId: string; username: string; secret: string }
+
+/** 저장된 인증 앱의 비밀값. `userId`를 주면 그 사람의 것만. */
+export async function listTotpSecrets(q: Queryable, userId?: string): Promise<SealedSecret[]> {
+  const { rows } = await q.query<SealedSecret>(
+    `SELECT t.user_id AS "userId", u.username, t.secret FROM core.totp t JOIN core."user" u ON u.id = t.user_id
+     WHERE $1::uuid IS NULL OR t.user_id = $1 ORDER BY u.username`,
+    [userId ?? null],
+  )
+  return rows
+}
+
+/** 암호문만 바꾼다. 그사이 다른 것으로 바뀌었으면 건드리지 않고 false. */
+export async function resealTotp(q: Queryable, { userId, secret }: SealedSecret, next: string): Promise<boolean> {
+  return (await q.query('UPDATE core.totp SET secret = $3 WHERE user_id = $1 AND secret = $2', [userId, secret, next])).rowCount === 1
 }
 
 /** 코드를 쓴 것으로 적는다. 이미 썼거나 더 새 코드를 쓴 뒤면 false. 동시에 둘이 와도 한 명만 된다. */

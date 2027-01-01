@@ -66,12 +66,13 @@ export function createEngine(opts: EngineOptions) {
 
   const issueSession = createAuthEndpoint.serverOnly(
     { method: 'POST', body: z.object({ userId: z.string(), secondFactor: z.boolean(), confirmedAt: z.date().nullable() }) },
-    async (ctx): Promise<void> => {
+    async (ctx): Promise<{ id: string }> => {
       const user = await ctx.context.internalAdapter.findUserById(ctx.body.userId)
       if (!user) throw new Error('세션을 만들 계정이 없습니다.')
       const { secondFactor, confirmedAt } = ctx.body
       const session = await ctx.context.internalAdapter.createSession(user.id, false, { secondFactor, confirmedAt })
       await setSessionCookie(ctx, { session, user })
+      return { id: session.id }
     },
   )
 
@@ -148,19 +149,30 @@ export function createEngine(opts: EngineOptions) {
     },
 
     /** 세션을 만든다. 누구에게 만들어도 되는지는 보지 않는다. **`auth.ts`의 `openSession`만 부른다.** */
-    async issueSession(userId: string, client: Client, proven: { secondFactor: boolean; confirmedAt: Date | null }): Promise<string[]> {
-      const { headers } = await auth.api.issueSession({
+    async issueSession(
+      userId: string,
+      client: Client,
+      proven: { secondFactor: boolean; confirmedAt: Date | null },
+    ): Promise<{ id: string; cookies: string[] }> {
+      const { headers, response } = await auth.api.issueSession({
         body: { userId, ...proven },
         headers: headersOf(client, false),
         returnHeaders: true,
       })
-      return headers.getSetCookie()
+      return { id: response.id, cookies: headers.getSetCookie() }
     },
 
-    /** 서명한 쿠키의 세션. 기간을 늘릴 때가 되면 `cookies`에 새 쿠키가 온다. */
-    async readSession(client: Client): Promise<WithCookies<StoredSession | null>> {
+    /**
+     * 서명한 쿠키의 세션. 기간을 늘릴 때가 되면 `cookies`에 새 쿠키가 온다.
+     * 쿠키를 실을 수 없는 자리에서는 `extend: false`를 준다. 세션만 늘리면 브라우저의 쿠키가 먼저 끝난다.
+     */
+    async readSession(client: Client, { extend = true }: { extend?: boolean } = {}): Promise<WithCookies<StoredSession | null>> {
       try {
-        const { headers, response } = await auth.api.getSession({ headers: headersOf(client, true), returnHeaders: true })
+        const { headers, response } = await auth.api.getSession({
+          headers: headersOf(client, true),
+          query: { disableRefresh: !extend },
+          returnHeaders: true,
+        })
         const cookies = headers.getSetCookie()
         if (!response) return { value: null, cookies }
         const { session, user } = response

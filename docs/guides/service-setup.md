@@ -508,8 +508,128 @@ const enrollment = useEnrollment({ methods: ['totp', 'passkey'], client: confirm
 - 인증 앱을 빼도 패스키가 남아 있으면 2단계 인증은 켜진 채입니다. 계정 보안 화면은 `overview.enabled`로 알립니다.
 - **비밀번호를 서버에 보내는 CLI는 2단계 인증을 켠 계정으로 로그인하지 못합니다.** 답의 `status`가 `signed_in`이 아니면 웹에서 만든 토큰을 쓰라고 알리세요. 200만 보고 로그인된 것으로 여기면 안 됩니다.
 - `PUBLIC_URL`의 호스트를 바꾸면 등록한 패스키를 쓸 수 없습니다. 서버가 뜰 때 경고합니다.
-- `SECRET_ENCRYPTION_KEYS`를 바꿀 때는 새 키를 앞에 더하고 옛 키를 남기세요. 옛 키를 지우면 인증 앱의 코드가 통하지 않습니다.
+- **`SECRET_ENCRYPTION_KEYS`의 옛 키는 `<서비스> secrets renew`가 성공한 뒤에 빼세요.** 먼저 빼면 인증 앱의 코드가 통하지 않습니다. 차례는 아래 「암호화 키 바꾸기」에 있습니다.
 - 켠 계정은 2단계 인증을 모르는 앞 버전으로 되돌리면 로그인되지 않습니다. 다시 올리면 그대로 돌아옵니다.
+
+### 암호화 키 바꾸기
+
+서비스의 배포 안내에 이 차례를 적으세요.
+
+1. `.env`의 `SECRET_ENCRYPTION_KEYS`에서 새 키를 **앞에** 더합니다: `k2:<새 키>,k1:<옛 키>`
+2. 서버를 모두 다시 시작합니다.
+3. `<서비스> secrets renew`를 실행합니다.
+4. 「로그인에는 이제 옛 키가 필요 없습니다」가 나오면 옛 키를 뺍니다.
+
+명령은 옛 키가 필요한 인증 앱이 하나라도 남으면 키마다 몇 개인지 보이고 종료 코드 1로 끝납니다. 중간에 꺼져도 다시 실행하면 이어집니다. 서비스가 같은 키로 암호화한 다른 값이 있으면 그것도 옮긴 뒤에 빼세요. 이 명령은 인증 앱의 것만 옮깁니다.
+
+### WebSocket과 오래 여는 연결
+
+악수에는 `sessionOf` 대신 `peekSession`을 쓰세요. 악수의 응답에는 쿠키를 실을 수 없어, `sessionOf`를 부르면 세션만 늘고 계속 쓰던 사람의 쿠키가 먼저 끝납니다.
+
+```ts
+import { fromIncoming } from '@sillplate/auth'
+
+io.use(async (socket, next) => {
+  try {
+    const person = await auth.peekSession(fromIncoming(socket.request)) // 다른 사이트의 화면이 열었으면 던진다
+    if (!person) return next(new Error('unauthenticated'))
+    socket.data = { userId: person.user.id, sessionId: person.session?.id ?? null }
+    next()
+  } catch (e) {
+    next(e as Error)
+  }
+})
+```
+
+연결은 세션보다 오래 삽니다. 끊긴 세션의 연결을 닫는 것은 둘을 함께 씁니다.
+
+```ts
+const close = (gone: (sessionId: string) => boolean) => {
+  for (const socket of io.sockets.sockets.values()) {
+    const { sessionId } = socket.data
+    if (sessionId && gone(sessionId)) socket.disconnect(true)
+  }
+}
+
+// 1. 이 프로세스가 끊은 것은 바로 닫는다.
+createAuth({ …, onSessionsEnded: (ids) => close((id) => ids.includes(id)) })
+
+// 2. 나머지는 1분마다 묻는다. 연결이 몇 개든 질의는 하나다.
+setInterval(async () => {
+  const open = [...io.sockets.sockets.values()].flatMap((s) => s.data.sessionId ?? [])
+  const live = await auth.liveSessions(open)
+  close((id) => open.includes(id) && !live.has(id))
+}, 60_000)
+```
+
+- **`onSessionsEnded`만 쓰면 안 됩니다.** `admin sign-in-policy`, `admin reset-link`로 만든 링크를 다른 인스턴스에서 쓴 것처럼 다른 프로세스가 끊은 세션은 오지 않습니다. 기한이 지난 것도 오지 않습니다.
+- 타이머 안의 오류를 잡으세요. DB에 잠깐 닿지 못했다고 연결을 닫거나 프로세스를 끝내지 않습니다.
+- 옮기는 동안(첫째 릴리스)에는 `session`이 `null`일 수 있습니다. 옛 쿠키로 연 연결입니다. 배포하는 순간 열려 있던 탭이 그렇습니다. 이 연결은 `previous.sessions.revokeAll`과 `revoke`에서 서비스가 닫고, 1분마다 묻는 자리에서는 옛 세션이 살아 있는지 함께 보세요.
+
+### 계정을 막기
+
+비활성, 정지처럼 서비스가 정하는 것은 `blockSignIn`으로 알립니다. 비밀번호, 둘째 단계, 패스키, 복구 링크, 옛 쿠키가 모두 이것을 지납니다.
+
+```ts
+createAuth({
+  // …
+  blockSignIn: async ({ id }) => ((await isDisabled(id)) ? { userMessage: '비활성화된 계정입니다. 관리자에게 문의하세요.' } : null),
+})
+
+async function disable(userId: string) {
+  await saveDisabled(userId) // 1. 먼저 저장한다
+  await auth.endSessions(userId) // 2. 그다음 끊는다
+  await auth.revokeRecoveryLink(userId)
+}
+```
+
+- **저장한 다음에 `endSessions`를 부르세요.** 차례를 바꾸면 그사이 로그인한 사람의 세션이 남습니다.
+- 비밀번호가 맞은 사람에게만 막혔다고 말합니다. 틀리면 없는 계정과 같은 답입니다. 서비스도 로그인 전에 막힌 계정인지 알려 주는 주소를 만들지 마세요.
+- 화면에는 `error.message`가 `userMessage`로 옵니다. 따로 그리려면 `error.reason === 'account_blocked'`로 가립니다.
+- 이미 로그인한 세션과 서비스의 토큰에는 묻지 않습니다. 토큰은 서비스가 확인할 때 함께 봅니다.
+
+### 초대로 가입하기
+
+서비스의 줄과 계정을 한 트랜잭션에서 만듭니다. 되돌리면 계정도 남지 않습니다.
+
+```ts
+const client = await pool.connect()
+try {
+  await client.query('BEGIN')
+  // 조직으로 좁히기 전에 부른다. 좁힌 뒤의 역할은 core의 표를 쓰지 못한다.
+  const { id } = await auth.createAccount(client, { usernameHint: handle, email, name, password })
+  await enterTenantClient(client, orgId, mode)
+  await useInvite(client, token, id)
+  await client.query('COMMIT')
+} catch (e) {
+  await client.query('ROLLBACK')
+  throw e
+} finally {
+  client.release()
+}
+```
+
+- 사용자 이름을 묻는 서비스는 `username`을, 묻지 않는 서비스는 `usernameHint`를 줍니다. 뒤의 것은 겹치면 숫자를 붙입니다.
+- 규칙에 어긋나면 400(`errors`에 칸마다), 겹치면 409(`username_taken`, `email_taken`)를 던집니다.
+- 이메일은 로그인 이름으로만 씁니다. 그 주소로 보낸 링크로 들어온 사람이면 `emailVerified: true`를 줍니다.
+- `onEvent`로 알리지 않습니다. 커밋했는지 이 함수는 모릅니다. 서비스의 기록에 남기세요.
+- 기본 조직에 넣습니다. 조직이 따로 있으면 `organizations: [{ id, role }]`을 줍니다.
+
+계정마다 서비스의 줄이 있어야 하면 `saveAccount`도 주세요. 첫 관리자와 `admin create`로 만든 사람이 여기로 옵니다.
+
+```ts
+createAuth({
+  // …
+  saveAccount: async (client, { id, username, orgId, organizationRole }) => {
+    // 조직별이 아닌 표에 쓸 것이 있으면 좁히기 전에 쓴다.
+    await enterTenantClient(client, orgId ?? ownOrgId, mode)
+    await client.query('INSERT INTO person (org_id, user_id, handle, role) VALUES ($1, $2, $3, $4)', [orgId ?? ownOrgId, id, username, organizationRole ?? 'admin'])
+  },
+})
+```
+
+- 던지면 계정도 만들어지지 않습니다.
+- `orgId`가 `null`이면 기본 조직이 없는 서버입니다. 자기 조직을 옮겨 온 서비스가 그렇습니다. 어느 조직에 넣을지 서비스가 정합니다.
 
 ### 이미 로그인이 있는 서비스
 
@@ -543,6 +663,7 @@ const previous = {
 - `adoptAccounts`는 옛 표를 기준으로 맞춥니다. 되돌렸다가 다시 올린 서버에서 그사이 바뀐 비밀번호를 가져옵니다. 그사이 **지운** 계정은 지우지 않으므로 다시 올린 뒤 한 번 더 지우세요.
 - `accounts`는 만든 순서로 주세요. 대소문자만 다른 이메일이 둘이면 앞의 계정이 그 이메일로 로그인하고, 나머지는 사용자 이름으로 로그인합니다. 어느 계정인지 `onWarning`으로 알립니다.
 - 옮긴 이메일은 로그인 이름으로만 씁니다. 확인된 이메일이 아니므로 `email_verified`는 `false`입니다.
+- 이 동안 새로 가입한 사람도 앞 버전에서 로그인할 수 있어야 합니다. `previous.savePassword`를 주면 `createAccount`의 결과와 `saveAccount`의 인자에 저장한 해시(`passwordHash`)가 오므로, 같은 트랜잭션에서 옛 표에도 넣으세요.
 - 옛 쿠키의 이름은 새 쿠키(`<service.name>.session_token`)와 달라야 합니다.
 - 관리자 토큰만 있던 서비스는 `adoptAccounts` 대신 `setup.verifyPreviousToken`을 주고, 없어진 변수를 `checkConfig`의 `retired`에 적습니다. 그러면 계정을 만들기 전에도 API가 토큰을 받고, 첫 설정을 옛 토큰으로도 할 수 있습니다.
 
