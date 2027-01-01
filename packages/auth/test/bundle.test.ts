@@ -30,7 +30,7 @@ async function bundled(source: string): Promise<{ files: string[]; imports: stri
 
 it('the screens carry no server code and need nothing but React', async () => {
   const { files, imports, code } = await bundled('react.ts')
-  expect(files).toEqual(['client.ts', 'react.ts'])
+  expect(files).toEqual(['client.ts', 'react.ts', 'webauthn.ts'])
   expect(imports).toEqual(['react'])
   expect(code).not.toMatch(/node:|better-auth|\bprocess\./)
 })

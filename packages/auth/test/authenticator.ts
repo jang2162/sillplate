@@ -105,3 +105,35 @@ export class SoftwarePasskey {
     }
   }
 }
+
+/** `navigator.credentials`의 모양으로 감싼다. 화면 쪽 코드가 글자와 바이트를 제대로 옮기는지 진짜 서명으로 본다. */
+export function browserCredentials(key: SoftwarePasskey): Pick<CredentialsContainer, 'create' | 'get'> {
+  const buffer = (text: string) => new Uint8Array(Buffer.from(text, 'base64url')).buffer
+  const text = (source: BufferSource) =>
+    b64(ArrayBuffer.isView(source) ? new Uint8Array(source.buffer, source.byteOffset, source.byteLength) : new Uint8Array(source))
+  const credential = (made: { id: string; response: Record<string, unknown> }, transports?: string[]) => {
+    const { transports: _, ...bytes } = made.response
+    return {
+      id: made.id,
+      rawId: buffer(made.id),
+      type: 'public-key',
+      authenticatorAttachment: 'platform',
+      getClientExtensionResults: () => ({}),
+      response: {
+        ...Object.fromEntries(Object.entries(bytes).map(([name, value]) => [name, typeof value === 'string' ? buffer(value) : null])),
+        ...(transports ? { getTransports: () => transports } : {}),
+      },
+    } as unknown as Credential
+  }
+  return {
+    async create(options) {
+      const { challenge, rp, user, excludeCredentials = [] } = options!.publicKey!
+      if (excludeCredentials.some(({ id }) => text(id) === b64(key.id))) throw new DOMException('registered', 'InvalidStateError')
+      return credential(key.register({ challenge: text(challenge), rp, user: { id: text(user.id) } }), ['internal', 'hybrid'])
+    },
+    async get(options) {
+      const { challenge, rpId } = options!.publicKey!
+      return credential(key.signIn({ challenge: text(challenge), rpId }))
+    },
+  }
+}

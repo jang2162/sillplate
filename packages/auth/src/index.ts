@@ -3,7 +3,16 @@ export type { AuthValues } from './config.ts'
 export { authGrants, authSource } from './source.ts'
 export { createAuth } from './auth.ts'
 export type { Auth, AuthEvent, AuthOptions, AuthResponse, AuthRoute, PreviousLogin, SetupAnswer } from './auth.ts'
-export type { FactorMethod, PublicAuthConfig, SecondFactorMethod, SecurityOverview, SessionUser, SignInPolicy } from './contract.ts'
+export type {
+  FactorMethod,
+  PublicAuthConfig,
+  SecondFactorMethod,
+  SecurityOverview,
+  SessionUser,
+  SignedIn,
+  SignInPolicy,
+  SignInResult,
+} from './contract.ts'
 export type { PasswordFormat, SecondFactorOptions, Session, WithCookies } from './types.ts'
 export type { AuthRequest } from './request.ts'
 export { readCookie } from './request.ts'

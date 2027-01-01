@@ -1,7 +1,9 @@
-import type { PublicAuthConfig, SessionUser, SignInPolicy } from './contract.ts'
+import type { PublicAuthConfig, SecurityOverview, SessionUser, SignedIn, SignInPolicy, SignInResult } from './contract.ts'
+import { browserCredentials, createPasskey, usePasskey } from './webauthn.ts'
+import type { CreationOptions, Credentials, RequestOptions } from './webauthn.ts'
 
 /**
- * 첫 설정, 로그인, 복구 화면이 서버를 부르는 법(docs/guides/setup-contract.md). 브라우저에서 돈다.
+ * 첫 설정, 로그인, 복구, 계정 보안 화면이 서버를 부르는 법(docs/guides/setup-contract.md). 브라우저에서 돈다.
  * 여기와 `react.ts`는 서버 쪽 파일을 import하지 않는다. 화면의 묶음에 DB와 비밀번호 코드가 들어간다(`test/bundle.test.ts`).
  */
 
@@ -13,6 +15,15 @@ export type AuthErrorKind =
   | 'setup_completed'
   | 'recovery_key_invalid'
   | 'invalid_credentials'
+  | 'second_factor_invalid'
+  | 'sign_in_expired'
+  | 'passkey_invalid'
+  | 'passkey_cancelled'
+  | 'passkey_unavailable'
+  | 'passkey_taken'
+  | 'setup_expired'
+  | 'confirmation_required'
+  | 'last_second_factor'
   | 'unauthenticated'
   | 'validation_failed'
   | 'too_many_attempts'
@@ -30,6 +41,15 @@ const MESSAGES: Record<AuthErrorKind, string> = {
   setup_completed: '이미 초기 설정을 마친 서버입니다. 로그인하세요.',
   recovery_key_invalid: '복구 키가 올바르지 않거나 만료되었습니다. 복구 링크는 한 번만 사용할 수 있습니다. 새 링크를 요청하세요.',
   invalid_credentials: '사용자 이름이나 비밀번호가 올바르지 않습니다.',
+  second_factor_invalid: '코드가 올바르지 않거나 이미 사용한 코드입니다.',
+  sign_in_expired: '로그인을 마칠 시간이 지났습니다. 비밀번호를 다시 입력하세요.',
+  passkey_invalid: '이 서버에서 사용할 수 없는 패스키입니다. 다른 방법으로 로그인하세요.',
+  passkey_cancelled: '패스키 확인을 마치지 못했습니다. 다시 시도하세요.',
+  passkey_unavailable: '이 브라우저나 주소에서는 패스키를 사용할 수 없습니다. 서버의 공개 주소로 접속했는지 확인하세요.',
+  passkey_taken: '이미 등록한 패스키입니다.',
+  setup_expired: '등록할 시간이 지났습니다. 처음부터 다시 등록하세요.',
+  confirmation_required: '계속하려면 본인 확인이 필요합니다.',
+  last_second_factor: '이 서버는 2단계 인증이 필수입니다. 다른 방법을 먼저 등록하세요.',
   unauthenticated: '로그인이 만료되었습니다. 다시 로그인하세요.',
   validation_failed: '입력한 내용을 확인하세요.',
   too_many_attempts: '시도 횟수를 초과했습니다. {minutes}분 뒤에 다시 시도하세요.',
@@ -81,20 +101,49 @@ export type AuthPageConfig = PublicAuthConfig['auth'] & { publicUrl: string | nu
 export type AuthClient = {
   config(): Promise<AuthPageConfig>
   checkSetup(proof: SetupProof): Promise<void>
-  finishSetup(proof: SetupProof, input: SetupInput): Promise<SessionUser>
-  signIn(input: { login?: string; password: string }): Promise<SessionUser>
+  /** `signed_in`이 아니면 아직 로그인하지 않았다. 2단계 인증을 마저 마친다. */
+  finishSetup(proof: SetupProof, input: SetupInput): Promise<SignInResult>
+  signIn(input: { login?: string; password: string }): Promise<SignInResult>
+  /** 비밀번호를 맞힌 뒤의 둘째 단계. 누구인지는 서버가 쿠키로 안다. */
+  secondStep(proof: CodeProof): Promise<SignedIn>
+  /** 비밀번호 없이도, 둘째 단계에서도 된다. **버튼을 누른 처리 안에서 바로 부른다.** 늦으면 브라우저가 창을 열지 않는다. */
+  signInWithPasskey(): Promise<SignedIn>
+  /** 이 브라우저와 주소에서 패스키를 쓸 수 있는가. */
+  supportsPasskeys(): boolean
   signOut(): Promise<void>
   /** 로그인하지 않았으면 null. */
   session(): Promise<SessionUser | null>
   changePassword(input: { currentPassword: string; newPassword: string }): Promise<void>
-  checkRecovery(key: string): Promise<{ username: string }>
+  /** `resetsSecondFactor`면 비밀번호를 정할 때 인증 앱, 복구 코드, 패스키가 모두 지워진다. */
+  checkRecovery(key: string): Promise<{ username: string; resetsSecondFactor: boolean }>
   recover(key: string, password: string): Promise<void>
+
+  /** 로그인한 사람의 보안 설정. */
+  security(): Promise<SecurityOverview>
+  /** 아래의 바꾸는 것들이 `confirmation_required`로 실패했을 때 본인임을 확인한다. 10분 동안 통한다. */
+  confirm(proof: { password: string; code?: string; recoveryCode?: string }): Promise<void>
+  confirmWithPasskey(): Promise<void>
+  /** 인증 앱에 넣을 키. `uri`는 QR 코드로 그릴 글자다. */
+  startTotp(): Promise<TotpSetup>
+  addTotp(input: { state: string; code: string }): Promise<SignedIn>
+  removeTotp(): Promise<void>
+  /** `name`은 목록에 보일 이름이다. */
+  addPasskey(name: string): Promise<SignedIn>
+  removePasskey(id: string): Promise<void>
+  /** 새로 발급한다. 앞의 것은 모두 못 쓰게 된다. */
+  newRecoveryCodes(): Promise<string[]>
 }
+
+/** 인증 앱의 코드, 또는 복구 코드. */
+export type CodeProof = { code: string } | { recoveryCode: string }
+export type TotpSetup = { secret: string; uri: string; state: string; expiresAt: string }
 
 export type AuthClientOptions = {
   fetch?: typeof fetch
   /** 기본 문구를 바꾼다. 다른 언어나 말끝을 쓰는 앱이 준다. */
   messages?: Partial<Record<AuthErrorKind, string>>
+  /** 기본은 `navigator.credentials`. */
+  credentials?: Credentials
 }
 
 /** 서버의 `reason`과 이름이 같은 것. */
@@ -104,10 +153,27 @@ const REASONS: ReadonlySet<string> = new Set<AuthErrorKind>([
   'setup_completed',
   'recovery_key_invalid',
   'invalid_credentials',
+  'second_factor_invalid',
+  'sign_in_expired',
+  'passkey_invalid',
+  'passkey_taken',
+  'setup_expired',
+  'confirmation_required',
+  'last_second_factor',
   'too_many_attempts',
   'https_required',
   'cross_origin',
 ])
+
+/** 브라우저의 창이 낸 오류의 이름. 여기 없는 것은 코드의 잘못이라 그대로 던진다. */
+const PROMPT_ERRORS: Record<string, AuthErrorKind | undefined> = {
+  // 사람이 닫았거나, 시간이 지났거나, 이 기기에 맞는 패스키가 없다. 브라우저는 이 셋을 가르쳐 주지 않는다.
+  NotAllowedError: 'passkey_cancelled',
+  AbortError: 'passkey_cancelled',
+  InvalidStateError: 'passkey_taken',
+  SecurityError: 'passkey_unavailable',
+  NotSupportedError: 'passkey_unavailable',
+}
 
 type Problem = { code?: unknown; reason?: unknown; requestId?: unknown; errors?: unknown }
 
@@ -164,12 +230,36 @@ export function createAuthClient(opts: AuthClientOptions = {}): AuthClient {
     return parsed
   }
 
-  const signedIn = (body: unknown): SessionUser => {
-    const { status, user } = (body ?? {}) as { status?: unknown; user?: SessionUser }
-    // 비밀번호가 맞아도 아직 로그인된 것이 아닐 수 있다(2차 인증).
-    if (status !== 'signed_in' || !user) throw new AuthError('unexpected', messages.unexpected)
-    return user
+  /** 서버가 `signed_in`이라고 하지 않으면 로그인한 것으로 보지 않는다. */
+  const signInResult = (body: unknown): SignInResult => {
+    const result = (body ?? {}) as Partial<SignedIn> & { methods?: unknown }
+    const more = body as SignInResult
+    if (more?.status === 'signed_in' && result.user) return more
+    const unfinished = more?.status === 'second_factor_required' || more?.status === 'second_factor_setup_required'
+    if (unfinished && Array.isArray(result.methods)) return more
+    throw new AuthError('unexpected', messages.unexpected)
   }
+
+  const signedIn = (body: unknown): SignedIn => {
+    const result = signInResult(body)
+    if (result.status !== 'signed_in') throw new AuthError('unexpected', messages.unexpected)
+    return result
+  }
+
+  const credentialsOf = () => opts.credentials ?? browserCredentials()
+  /** 서버에서 옵션을 받아 브라우저의 창을 띄우고, 서버에 보낼 것을 돌려준다. */
+  async function askBrowser<O>(path: string, prompt: (credentials: Credentials, options: O) => Promise<object>) {
+    const credentials = credentialsOf()
+    if (!credentials) throw new AuthError('passkey_unavailable', messages.passkey_unavailable)
+    const { options, state } = (await call('POST', path)) as { options: O; state: string }
+    try {
+      return { state, response: await prompt(credentials, options) }
+    } catch (e) {
+      const kind = PROMPT_ERRORS[(e as { name?: string } | null)?.name ?? '']
+      throw kind ? new AuthError(kind, messages[kind], { cause: e }) : e
+    }
+  }
+  const passkeyProof = () => askBrowser<RequestOptions>('/api/auth/passkeys/sign-in/options', usePasskey)
 
   /** 서버는 무엇이 틀렸는지 가르지 않고 `setup_key_invalid`로 답한다. 사람에게는 넣은 것의 이름으로 알린다. */
   async function withProof<T>(proof: SetupProof, work: () => Promise<T>): Promise<T> {
@@ -190,8 +280,12 @@ export function createAuthClient(opts: AuthClientOptions = {}): AuthClient {
       return { ...auth, publicUrl: typeof publicUrl === 'string' ? publicUrl : null }
     },
     checkSetup: (proof) => withProof(proof, async () => void (await call('POST', '/api/auth/setup/check', proof))),
-    finishSetup: (proof, input) => withProof(proof, async () => signedIn(await call('POST', '/api/auth/setup', { ...input, ...proof }))),
-    signIn: async (input) => signedIn(await call('POST', '/api/auth/sign-in', input)),
+    finishSetup: (proof, input) =>
+      withProof(proof, async () => signInResult(await call('POST', '/api/auth/setup', { ...input, ...proof }))),
+    signIn: async (input) => signInResult(await call('POST', '/api/auth/sign-in', input)),
+    secondStep: async (proof) => signedIn(await call('POST', '/api/auth/sign-in/second-factor', proof)),
+    supportsPasskeys: () => credentialsOf() !== null,
+    signInWithPasskey: async () => signedIn(await call('POST', '/api/auth/passkeys/sign-in', await passkeyProof())),
     signOut: async () => void (await call('POST', '/api/auth/sign-out')),
     async session() {
       try {
@@ -202,8 +296,22 @@ export function createAuthClient(opts: AuthClientOptions = {}): AuthClient {
       }
     },
     changePassword: async (input) => void (await call('POST', '/api/auth/change-password', input)),
-    checkRecovery: async (key) => (await call('POST', '/api/auth/recover/check', { key })) as { username: string },
+    checkRecovery: async (key) =>
+      (await call('POST', '/api/auth/recover/check', { key })) as { username: string; resetsSecondFactor: boolean },
     recover: async (key, password) => void (await call('POST', '/api/auth/recover', { key, password })),
+
+    security: async () => (await call('GET', '/api/auth/security')) as SecurityOverview,
+    confirm: async (proof) => void (await call('POST', '/api/auth/confirm', proof)),
+    confirmWithPasskey: async () => void (await call('POST', '/api/auth/confirm', { passkey: await passkeyProof() })),
+    startTotp: async () => (await call('POST', '/api/auth/totp/setup')) as TotpSetup,
+    addTotp: async (input) => signedIn(await call('POST', '/api/auth/totp', input)),
+    removeTotp: async () => void (await call('POST', '/api/auth/totp/remove')),
+    async addPasskey(name) {
+      const made = await askBrowser<CreationOptions>('/api/auth/passkeys/options', createPasskey)
+      return signedIn(await call('POST', '/api/auth/passkeys', { ...made, name }))
+    },
+    removePasskey: async (id) => void (await call('POST', '/api/auth/passkeys/remove', { id })),
+    newRecoveryCodes: async () => ((await call('POST', '/api/auth/recovery-codes')) as { recoveryCodes: string[] }).recoveryCodes,
   }
 }
 
