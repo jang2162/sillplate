@@ -1,0 +1,156 @@
+import { PassThrough } from 'node:stream'
+import { startPostgres } from '@sillplate/testing'
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { z } from 'zod'
+import { askNewPassword, authUsage, parseAuthCommand, runAuthCommand } from '../src/cli.ts'
+import type { Auth } from '../src/auth.ts'
+import { completedAuth, PASSWORD, rolesDatabase, SETUP, startAuth } from './helpers.ts'
+import type { TestDb } from './helpers.ts'
+
+let server: Awaited<ReturnType<typeof startPostgres>>
+let open: TestDb[] = []
+beforeAll(async () => {
+  server = await startPostgres()
+}, 180_000)
+afterEach(async () => {
+  for (const db of open) await db.close()
+  open = []
+})
+afterAll(async () => {
+  await server?.stop()
+})
+
+async function database(): Promise<TestDb> {
+  const db = await rolesDatabase(server.url)
+  open.push(db)
+  return db
+}
+
+async function run(auth: Auth, args: string[], password = PASSWORD) {
+  const out: string[] = []
+  const err: string[] = []
+  const command = parseAuthCommand(args)
+  if (!command) throw new Error(`not a command: ${args.join(' ')}`)
+  const code = await runAuthCommand(auth, command, {
+    out: (l) => out.push(l),
+    err: (l) => err.push(l),
+    askNewPassword: async () => password,
+  })
+  return { code, out: out.join('\n'), err: err.join('\n') }
+}
+
+describe('parseAuthCommand', () => {
+  it('knows its commands and nothing else', () => {
+    for (const args of [
+      'setup key',
+      'admin list',
+      'admin reset-link',
+      'admin reset-link owner',
+      'admin create owner',
+      'admin create owner 우리팀',
+      'admin grant owner',
+    ]) {
+      expect(parseAuthCommand(args.split(' ')), args).not.toBeNull()
+    }
+    for (const args of [
+      '',
+      'serve',
+      'setup',
+      'setup key x',
+      'admin',
+      'admin create',
+      'admin grant',
+      'admin list x',
+      'admin drop owner',
+      'admin reset-link a b',
+    ]) {
+      expect(parseAuthCommand(args.split(' ')), args).toBeNull()
+    }
+    expect(authUsage.length).toBe(5)
+  })
+})
+
+describe('commands', () => {
+  it('setup key prints a working key until the setup is done', async () => {
+    const { auth, call } = await startAuth(await database())
+    const printed = await run(auth, ['setup', 'key'])
+    expect(printed.code).toBe(0)
+    const key = /#([0-9A-Z-]{23})$/m.exec(printed.out)![1]!
+    expect((await call.post('/api/auth/setup', { key, ...SETUP })).status).toBe(200)
+    expect(await run(auth, ['setup', 'key'])).toMatchObject({ code: 1, out: '', err: expect.stringContaining('admin reset-link') })
+  })
+
+  it('admin create before the setup finishes it, so no key is printed afterwards', async () => {
+    const db = await database()
+    const answers: unknown[] = []
+    const setup = {
+      options: z.object({ publicRead: z.boolean().default(false) }),
+      save: async (_c: unknown, a: unknown) => void answers.push(a),
+    }
+    const { auth, call, key } = await startAuth(db, { setup })
+    expect(await run(auth, ['admin', 'create', 'Boss', '우리 팀'])).toMatchObject({ code: 0, out: expect.stringContaining('boss') })
+    expect(answers).toMatchObject([{ options: { publicRead: false } }])
+    expect((await db.pool.query('SELECT name FROM core.organization')).rows).toEqual([{ name: '우리 팀' }])
+    expect((await call.post('/api/auth/setup', { key: key(), ...SETUP })).status).toBe(409)
+    expect((await startAuth(db)).log).toEqual([])
+    expect((await call.post('/api/auth/sign-in', { login: 'boss', password: PASSWORD })).status).toBe(200)
+  })
+
+  it('admin create explains what is wrong and never shows the password', async () => {
+    const { auth } = await completedAuth(await database())
+    expect(await run(auth, ['admin', 'create', 'A B'])).toMatchObject({ code: 1, err: expect.stringContaining('사용자 이름은') })
+    const short = await run(auth, ['admin', 'create', 'second'], 'hunter2')
+    expect(short).toMatchObject({ code: 1, err: expect.stringContaining('12글자 이상') })
+    expect(short.out + short.err).not.toContain('hunter2')
+    expect(await run(auth, ['admin', 'create', 'owner.one'])).toMatchObject({ code: 1, err: expect.stringContaining('이미') })
+  })
+
+  it('admin list, grant and reset-link work on existing accounts', async () => {
+    const db = await database()
+    const { auth, call } = await completedAuth(db)
+    expect((await run(auth, ['admin', 'create', 'second'])).code).toBe(0)
+    await db.pool.query(`UPDATE core."user" SET role = 'user' WHERE username = 'second'`)
+    expect((await run(auth, ['admin', 'list'])).out).toBe('owner.one  admin\nsecond     user')
+    expect((await run(auth, ['admin', 'grant', 'Second'])).code).toBe(0)
+    expect((await run(auth, ['admin', 'list'])).out).toContain('second     admin')
+    expect(await run(auth, ['admin', 'grant', 'nobody'])).toMatchObject({ code: 1, err: expect.stringContaining('nobody') })
+
+    const printed = await run(auth, ['admin', 'reset-link', 'second'])
+    const key = /\/recover#([0-9A-Z-]{23})$/m.exec(printed.out)![1]!
+    expect((await call.post('/api/auth/recover', { key, password: 'a brand new passphrase' })).status).toBe(204)
+    expect(await run(auth, ['admin', 'reset-link'])).toMatchObject({ code: 1, err: expect.stringContaining('사용자 이름을 적으세요') })
+  })
+
+  it('reset-link needs no name on a single-account server, which refuses a second account', async () => {
+    const { auth, call, key } = await startAuth(await database(), { singleAccount: true })
+    await call.post('/api/auth/setup', { key: key(), password: PASSWORD })
+    expect((await run(auth, ['admin', 'reset-link'])).out).toContain('/recover#')
+    expect(await run(auth, ['admin', 'create', 'second'])).toMatchObject({ code: 1, err: expect.stringContaining('하나') })
+  })
+})
+
+describe('askNewPassword', () => {
+  const terminal = () => Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => undefined })
+
+  it('asks twice on a terminal and never echoes', async () => {
+    const shown = new PassThrough()
+    const text = () => String(shown.read() ?? '')
+    const ask = async (...lines: string[]) => {
+      const input = terminal()
+      const answer = askNewPassword(input as unknown as NodeJS.ReadStream, shown)
+      for (const line of lines) setImmediate(() => input.write(`${line}\r`))
+      return answer
+    }
+    expect(await ask(PASSWORD, PASSWORD)).toBe(PASSWORD)
+    const first = text()
+    expect(first).toContain('비밀번호')
+    expect(first).not.toContain('correct')
+    await expect(ask(PASSWORD, 'different')).rejects.toThrow('다릅니다')
+  })
+
+  it('reads the first line when it is not a terminal', async () => {
+    const input = new PassThrough()
+    input.end(`${PASSWORD}\nsecond line\n`)
+    expect(await askNewPassword(input as unknown as NodeJS.ReadStream, new PassThrough())).toBe(PASSWORD)
+  })
+})

@@ -26,6 +26,12 @@ When a variable gets a new name, list the old one in `renamed`. The app then ref
 checkConfig({ core: [coreBase], service, renamed: { NOTES_PUBLIC_URL: 'PUBLIC_URL' } })
 ```
 
+When a variable is gone without a new name, list it in `retired` with what to do instead. The app starts and warns. The warning never shows the value.
+
+```ts
+checkConfig({ core: [coreBase], service, retired: { NOTES_ADMIN_TOKEN: 'Sign in with the account from the first setup.' } })
+```
+
 `composeEnvironment` reads the output of `docker compose config --format json`, so that you can check the merged configuration before a deploy. `extendFragment` adds defaults that apply only when `DEPLOYMENT_MODE` is not `cloud`, and old names as aliases if you cannot reject them yet.
 
 ## Documentation

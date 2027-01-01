@@ -76,12 +76,17 @@ describe('core handlers', () => {
     expect((res.body as { checks: Record<string, string> }).checks.x).toBe('timeout')
   })
 
-  it('config is no-store', () => {
+  it('config is no-store', async () => {
     const h = createCoreHandlers({ publicConfig: () => ({ appName: 'x' }), readiness: [] })
-    const res = h.config()
+    const res = await h.config()
     expect(res).toMatchObject({ status: 200, body: { appName: 'x' } })
     expect(res.headers['Cache-Control']).toBe('no-store')
     expect(res.headers['Content-Type']).toBe('application/json')
+  })
+
+  it('config waits for values read from the database', async () => {
+    const h = createCoreHandlers({ publicConfig: async () => ({ auth: { setup: { required: true } } }), readiness: [] })
+    expect((await h.config()).body).toEqual({ auth: { setup: { required: true } } })
   })
 })
 

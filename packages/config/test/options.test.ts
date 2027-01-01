@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
-import { checkConfig, composeEnvironment, coreBase, encryptionConfig, env } from '../src/index.ts'
+import { checkConfig, composeEnvironment, coreBase, encryptionConfig, env, formatConfigCheck, loadConfig } from '../src/index.ts'
 import type { ConfigIssue } from '../src/index.ts'
 
 const service = z.object({
@@ -17,7 +17,7 @@ describe('renamed', () => {
     checkConfig({
       core: [coreBase],
       service,
-      env: { PUBLIC_URL, ...source },
+      env: { PUBLIC_URL, TRUST_PROXY: '10.0.0.0/8', ...source },
       renamed: { DATA_DIR: 'NOTES_DATA_DIR', NOTES_SECRET: 'NOTES_TOKEN' },
       ...extra,
     })
@@ -127,7 +127,7 @@ describe('composeEnvironment', () => {
   it('feeds checkConfig, which skips what it cannot read', () => {
     const { env: source, unread } = composeEnvironment(text, 'app')
     const required = z.object({ ...service.shape, NOTES_TOKEN: env(z.string().min(32), { description: 't', secret: true }) })
-    const r = checkConfig({ core: [coreBase], service: required, env: source, skip: unread })
+    const r = checkConfig({ core: [coreBase], service: required, env: { ...source, TRUST_PROXY: '10.0.0.0/8' }, skip: unread })
     expect(r).toMatchObject({ ok: true, warnings: ['NOTES_TOKEN은(는) 여기서 읽을 수 없어 검증하지 않았습니다.'] })
     expect(issuesOf(checkConfig({ core: [coreBase], service: required, env: source }))).toEqual([['NOTES_TOKEN_FILE', 'file_unreadable']])
   })
@@ -135,5 +135,58 @@ describe('composeEnvironment', () => {
   it('does not echo the input in errors', () => {
     expect(() => composeEnvironment('SUPERSECRET', 'app')).toThrow(/^(?!.*SUPERSECRET)/)
     expect(() => composeEnvironment(text, 'web')).toThrow('web (있는 서비스: db, app)')
+  })
+})
+
+describe('retired', () => {
+  const SECRET = 'retired-secret-value-0123456789'
+  const check = (source: Record<string, string>) =>
+    checkConfig({
+      core: [coreBase],
+      env: { PUBLIC_URL, TRUST_PROXY: '10.0.0.0/8', ...source },
+      retired: { NOTES_ADMIN_TOKEN: '로그인은 첫 설정에서 만든 계정으로 합니다.' },
+    })
+
+  it('starts with a warning that never shows the value', () => {
+    for (const name of ['NOTES_ADMIN_TOKEN', 'NOTES_ADMIN_TOKEN_FILE']) {
+      const r = check({ [name]: SECRET })
+      expect(r.ok).toBe(true)
+      expect(r.warnings).toEqual([`${name}은(는) 더 이상 쓰지 않습니다. 로그인은 첫 설정에서 만든 계정으로 합니다.`])
+      expect(JSON.stringify(r)).not.toContain(SECRET)
+    }
+  })
+
+  it('does not show the value in the startup output either', () => {
+    const lines: string[] = []
+    const env = { PUBLIC_URL, TRUST_PROXY: '10.0.0.0/8', NOTES_ADMIN_TOKEN: SECRET }
+    const values = loadConfig({ core: [coreBase], env, retired: { NOTES_ADMIN_TOKEN: '지우세요.' }, onWarning: (m) => lines.push(m) })
+    expect(lines).toHaveLength(1)
+    expect(JSON.stringify([lines, values])).not.toContain(SECRET)
+    const result = checkConfig({ core: [coreBase], env, retired: { NOTES_ADMIN_TOKEN: '지우세요.' } })
+    expect(formatConfigCheck(result, coreBase).text).not.toContain(SECRET)
+  })
+
+  it('stays quiet when the variable is gone or empty', () => {
+    expect(check({}).warnings).toEqual([])
+    expect(check({ NOTES_ADMIN_TOKEN: '' }).warnings).toEqual([])
+  })
+
+  it('refuses a name that is still in the schema', () => {
+    expect(() => checkConfig({ core: [coreBase], env: {}, retired: { PUBLIC_URL: 'x' } })).toThrow('PUBLIC_URL')
+  })
+})
+
+describe('TRUST_PROXY behind https', () => {
+  const warningsOf = (source: Record<string, string>, skip?: string[]) =>
+    checkConfig({ core: [coreBase], env: source, skip }).warnings.filter((w) => w.includes('TRUST_PROXY'))
+
+  it('warns when the public address is https and no proxy is trusted', () => {
+    expect(warningsOf({ PUBLIC_URL })).toEqual([expect.stringMatching(/^PUBLIC_URL이 https인데 TRUST_PROXY가 없습니다\./)])
+  })
+
+  it('stays quiet for http, a trusted proxy or an unread value', () => {
+    expect(warningsOf({ PUBLIC_URL: 'http://localhost:3000' })).toEqual([])
+    expect(warningsOf({ PUBLIC_URL, TRUST_PROXY: '10.0.0.0/8' })).toEqual([])
+    expect(warningsOf({ PUBLIC_URL }, ['TRUST_PROXY']).join()).not.toContain('https인데')
   })
 })

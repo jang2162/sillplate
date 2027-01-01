@@ -62,6 +62,7 @@ Run the reference app (`examples/reference-app`) with Docker Compose.
 
    ```bash
    sed -e 's|^PUBLIC_URL=.*|PUBLIC_URL=http://localhost:3000|' \
+     -e "s|^AUTH_SECRET=.*|AUTH_SECRET=$(openssl rand -base64 32)|" \
      -e "s|^SECRET_ENCRYPTION_KEYS=.*|SECRET_ENCRYPTION_KEYS=k1:$(openssl rand -base64 32)|" \
      examples/reference-app/.env.example > examples/reference-app/.env
    ```
@@ -90,13 +91,14 @@ docker compose -f examples/reference-app/compose.yaml down -v
 
 ## Configuration
 
-The core environment variables are listed in a table in [Core configuration (Korean)](docs/guides/configuration.md). The reference app requires `PUBLIC_URL` and `SECRET_ENCRYPTION_KEYS`.
+The core environment variables are listed in a table in [Core configuration (Korean)](docs/guides/configuration.md). The reference app requires `PUBLIC_URL`, `AUTH_SECRET`, and `SECRET_ENCRYPTION_KEYS`.
 
 ## Documentation
 
 - [Full guide (Korean)](docs/guides/saas-guidelines.md)
 - [Core configuration (Korean)](docs/guides/configuration.md)
 - [Service setup guide (Korean)](docs/guides/service-setup.md)
+- [First setup contract (Korean)](docs/guides/setup-contract.md)
 
 ## Contributing
 

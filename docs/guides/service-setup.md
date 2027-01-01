@@ -160,7 +160,7 @@ export function readConfig(source: Record<string, string | undefined>, onWarning
 - 오류마다 `code`(`required`, `invalid`, `renamed` 등)가 있습니다. 한국어가 아닌 언어로 보이려면 `code`와 `key`로 자기 문구를 고르세요.
 - 알려진 접두어로 시작하는데 스키마에 없는 변수는 오타로 경고합니다. compose만 읽는 `NOTES_HOST_PORT` 같은 이름은 `checkConfig`의 `ignore`에 적으세요.
 - `public`에 적은 키만 `GET /api/config`로 나갑니다.
-- `TRUST_PROXY`는 쉼표 목록이고, 시작할 때 항목마다 검사합니다. 모든 주소를 믿는 `/0`과 `true`, 합쳐서 모든 주소가 되는 목록, 홉 수는 거절합니다.
+- `TRUST_PROXY`는 쉼표 목록이고, 시작할 때 항목마다 검사합니다. 모든 주소를 믿는 `/0`과 `true`, 합쳐서 모든 주소가 되는 목록, 홉 수는 거절합니다. `PUBLIC_URL`이 `https`인데 비어 있으면 경고합니다.
 - 앱 코드는 `process.env`를 직접 읽지 않고 `readConfig`가 돌려준 값만 씁니다(ADR-0004 「검증」).
 
 core 공통 변수의 목록과 기본값은 [core 공통 설정](configuration.md)에 있습니다.
@@ -175,6 +175,7 @@ checkConfig({ core: coreFragments, service: serviceConfig, env: source, renamed:
 
 - 새 이름이 시크릿이면 옛 이름의 `_FILE`도 함께 봅니다.
 - 서버가 멈추는 규칙이므로 배포하기 전에 `preflight.sh`로 찾게 하세요(아래 「배포 템플릿」).
+- 새 이름 없이 없앤 변수는 `retired`에 이름과 대신 할 일을 적습니다. 값이 남아 있어도 뜨고, 값을 보이지 않는 경고를 남깁니다(ADR-0004 「없어진 이름은 경고만 한다」).
 - 한 번에 바꾸게 할 수 없으면 `renamed` 대신 `extendFragment`의 `aliases`로 옛 이름을 받을 수 있습니다. 경고를 남기고 새 이름이 이깁니다.
 
 이미 배포한 서비스는 `extendFragment`로 셀프호스트의 기본값을 지킬 수 있습니다(ADR-0004 「서비스가 core 변수를 넓히는 법」). 새 서비스는 쓰지 않습니다.
@@ -285,7 +286,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   })
   ```
 
-- 이미 있는 로그인이 `/api/auth/*`를 쓰면 `allowReserved`로 검사에서 빼세요. Fastify는 `registerCore(app, { …, allowReserved: ['/api/auth/*'] })`, Hono는 `checkRoutes(app, { allowReserved: ['/api/auth/*'] })`입니다. core의 `auth`를 들일 때 지웁니다. 새 라우트에는 쓰지 않습니다.
+- 이미 있는 로그인이 `/api/auth/*`를 쓰고 아직 `@sillplate/auth`를 들이지 않았으면 `allowReserved`로 검사에서 빼세요. Fastify는 `registerCore(app, { …, allowReserved: ['/api/auth/*'] })`, Hono는 `checkRoutes(app, { allowReserved: ['/api/auth/*'] })`입니다. `@sillplate/auth`를 들일 때 지웁니다. 새 라우트에는 쓰지 않습니다.
 - 입력 항목마다 사람에게 보일 문구는 `errors[].userMessage`에 싣습니다. `Retry-After` 같은 응답 헤더는 `headers`에 적습니다.
 
   ```ts
@@ -316,6 +317,153 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   - (Hono) 조직 단위 서브앱(`app.route('/api/v1/orgs/:orgSlug', org)`)에 `org.use(…)`나 `org.use('*', …)`를 걸면 `/api/v1/orgs/:orgSlug/*`로 합쳐져 거부됩니다. `basePath('/api/v1/orgs/:orgSlug')`에 건 미들웨어도 같습니다. 리소스마다 서브앱을 만들고 그 안에서 미들웨어를 겁니다(`notes.use(requireOrg)`, `org.route('/notes', notes)`).
   - (Hono) 그래서 조직 확인 미들웨어를 리소스마다 걸어야 하고, **하나를 빠뜨리면 그 리소스는 조직 확인 없이 열립니다.** 아래 「격리가 빠진 곳 찾기」의 시험을 두세요.
   - (Fastify) 이 제약이 없습니다. 플러그인 prefix `/api/v1/orgs/:orgSlug` 안에서 `addHook('preHandler', …)`로 조직 확인을 걸면 그 플러그인의 모든 리소스에 한 번에 적용됩니다. 훅은 라우트가 아니라 검사 대상이 아닙니다.
+
+## 로그인
+
+사람의 로그인, 첫 설정, 계정 복구는 `@sillplate/auth`가 맡습니다. 서버는 처음 뜰 때 로그에 한 번 쓰는 링크를 내고, 그것으로 조직 이름과 관리자 계정을 정합니다. 왜 이렇게 했는지는 [ADR-0011](../adr/0011-first-setup-and-sign-in.md)에, 주소와 응답은 [첫 설정 계약](setup-contract.md)에 있습니다.
+
+> [!NOTE]
+> `@sillplate/auth`는 아직 npm에 없습니다. 첫 배포 전까지는 이 저장소의 기준 앱에서만 씁니다.
+
+### 붙이기
+
+1. 설정 조각에 `authConfig`를 더합니다. 배포 전 검사가 Better Auth를 불러오지 않게 서브패스에서 가져옵니다.
+
+   ```ts
+   import { authConfig } from '@sillplate/auth/config'
+   import type { AuthValues } from '@sillplate/auth/config'
+
+   export const coreFragments: ConfigFragment[] = [coreBase, authConfig, encryptionConfig, dbConfig, telemetryConfig]
+   export type AppConfig = z.output<typeof serviceConfig> & CoreBaseValues & AuthValues & EncryptionValues & DbValues & TelemetryValues
+   ```
+
+2. `src/auth.ts`를 만듭니다. 서버와 명령이 같은 것을 씁니다.
+
+   ```ts
+   import { authSource, createAuth } from '@sillplate/auth'
+   import { coreDbSource } from '@sillplate/db'
+   import type { DbHandle } from '@sillplate/db'
+   import type { AppConfig } from './config.ts'
+
+   export const SOURCES = [coreDbSource, authSource]
+
+   export function createAppAuth(config: AppConfig, pool: DbHandle['pool'], onWarning: (message: string) => void) {
+     return createAuth({ pool, config, service: { name: 'notes', command: 'docker compose exec app notes' }, onWarning })
+   }
+   ```
+
+   이 문서의 다른 코드에서 `sources: [coreDbSource]`와 `SOURCES`를 모두 이것으로 바꿉니다. `grantAppLogin`의 `grants`에는 `...authGrants`를 펼쳐 넣습니다.
+
+3. 서버에 붙입니다. `registerCore` 뒤, 서비스의 라우트 앞입니다. 첫 설정을 마치기 전에는 이 자리가 모든 API를 401로 막습니다.
+
+   ```ts
+   import { registerAuth, sessionOf } from '@sillplate/auth/fastify' // Hono는 '@sillplate/auth/hono'의 mountAuth, sessionOf
+
+   await registerCore(app, {
+     publicConfig: async () => ({ ...publicConfig(config, schema), ...(await auth.publicConfig()) }),
+     readiness: dbReadiness(probe, SOURCES, { service }),
+   })
+   await registerAuth(app, auth)
+
+   app.get('/api/v1/hello', async (request, reply) => {
+     const session = await sessionOf(auth, request, reply)
+     if (!session) throw problems.unauthenticated()
+     return { message: `hello, ${session.user.name}` }
+   })
+   ```
+
+4. 포트를 잡은 뒤 키를 냅니다. **로거를 주지 마세요.** 키가 로그를 모으는 곳과 트레이스로 나갑니다.
+
+   ```ts
+   await app.listen({ host: config.HOST, port: config.PORT })
+   await auth.announceSetup((line) => process.stdout.write(`${line}\n`))
+   ```
+
+5. CLI에 명령을 더합니다. `parseAuthCommand`는 이 패키지의 명령이 아니면 `null`입니다. 사용법에는 `authUsage`를 이어 붙입니다.
+
+   ```ts
+   const command = parseAuthCommand(args)
+   if (command) return await runAuthCommand(createAppAuth(config, handle.pool, console.error), command, { out: console.log, err: console.error })
+   ```
+
+### 지킬 것
+
+- **토큰은 서비스가 먼저 확인합니다.** `sessionOf`는 세션 쿠키만 보고 `Authorization`을 읽지 않습니다. 토큰이 있으면 토큰으로 답을 정하고, 없을 때 `sessionOf`를 부르세요. 토큰으로 온 요청이 로그인, 토큰 발급, 비밀번호 변경을 할 수 없게 하세요.
+- `sessionOf`는 상태를 바꾸는 요청이 다른 화면에서 왔으면 403을 던집니다. 쿠키를 직접 읽어 로그인을 확인하면 이 확인이 빠집니다.
+- 로그인 없이 읽는 주소가 `/api/` 밖에 있으면(`/s/…`) `registerAuth(app, auth, { pages: (path) => !path.startsWith('/s/') })`로 첫 설정 전에 닫으세요. `/api/` 아래는 늘 닫힙니다.
+- 첫 설정에서 함께 물을 것은 `setup.options`에 Zod로 적고 `setup.save`에서 저장합니다. 모든 항목에 기본값이 있어야 하고, **기본값은 닫힌 쪽**이어야 합니다. CLI로 첫 설정을 마치면 기본값을 씁니다.
+
+  ```ts
+  createAuth({
+    // …
+    setup: {
+      options: z.object({ publicRead: z.boolean().default(false) }),
+      // 조직으로 좁힌 트랜잭션이다. 던지면 첫 설정이 없던 일이 된다.
+      save: (client, { orgId, options }) => client.query('UPDATE setting SET public_read = $2 WHERE org_id = $1', [orgId, options.publicRead]),
+    },
+  })
+  ```
+
+- 화면은 서비스가 그립니다. 화면이 지킬 것은 [첫 설정 계약](setup-contract.md) 「화면이 지킬 것」에 있습니다. **공개 주소가 `https`인데 화면이 `http`로 열렸으면 비밀값 칸을 그리기 전에 옮겨야 합니다.** 서버의 거절은 이미 늦습니다.
+- 프록시 뒤에 두면 `TRUST_PROXY`를 꼭 적으세요. 빠뜨리면 모든 사람이 한 주소로 보입니다.
+- 사용자를 가리키는 서비스의 열은 `REFERENCES core."user" (id)`로, 조직을 가리키는 열은 `REFERENCES core.organization (id)`로 외래 키를 걸 수 있습니다. 이미 데이터가 있으면 기본 조직의 줄이 생긴 뒤(첫 설정이나 `adoptAccounts` 뒤)에 겁니다.
+- 일어난 일은 `onEvent`로 받습니다. 비밀값과 로그인 칸에 친 글자는 들어 있지 않습니다.
+
+### 이미 로그인이 있는 서비스
+
+릴리스를 둘로 나눕니다. 첫째 릴리스에서는 앞 버전으로 되돌릴 수 있어야 합니다(ADR-0011 「이미 쓰는 서버를 옮기는 법」).
+
+```ts
+import { adoptAccounts, readCookie } from '@sillplate/auth'
+
+// migrate: 서비스의 마이그레이션 뒤에, 첫째 릴리스 동안 실행할 때마다 부른다.
+await adoptAccounts(pool, {
+  organizationName: '우리 팀',
+  accounts: users.map((u) => ({ id: u.id, email: u.email, name: u.name, role: u.admin ? 'admin' : 'user', passwordHash: u.password_hash })),
+})
+
+// createAuth의 previous: 첫째 릴리스에서만 준다.
+const previous = {
+  password: { hash: hashPassword, verify: (hash, password) => verifyPassword(password, hash) }, // 옛 코드의 함수
+  savePassword: (client, { userId, hash }) => client.query('UPDATE users SET password_hash = $2 WHERE id = $1', [userId, hash]),
+  sessions: {
+    find: (request) => ownerOfOldSession(readCookie(request, 'notes_session')),
+    revoke: async (request) => {
+      await deleteOldSession(readCookie(request, 'notes_session'))
+      return ['notes_session=; Max-Age=0; Path=/']
+    },
+    revokeAll: (client, userId) => client.query('DELETE FROM sessions WHERE user_id = $1', [userId]),
+  },
+}
+```
+
+- **옛 비밀번호와 로그인 상태가 그대로 통합니다.** 비밀번호를 바꾸면 옛 꼴로 만들어 두 곳에 쓰므로, 앞 버전으로 되돌려도 새 비밀번호로 들어옵니다.
+- `adoptAccounts`는 옛 표를 기준으로 맞춥니다. 되돌렸다가 다시 올린 서버에서 그사이 바뀐 비밀번호를 가져옵니다. 그사이 **지운** 계정은 지우지 않으므로 다시 올린 뒤 한 번 더 지우세요.
+- `accounts`는 만든 순서로 주세요. 대소문자만 다른 이메일이 둘이면 앞의 계정이 그 이메일로 로그인하고, 나머지는 사용자 이름으로 로그인합니다. 어느 계정인지 `onWarning`으로 알립니다.
+- 옮긴 이메일은 로그인 이름으로만 씁니다. 확인된 이메일이 아니므로 `email_verified`는 `false`입니다.
+- 옛 쿠키의 이름은 새 쿠키(`<service.name>.session_token`)와 달라야 합니다.
+- 관리자 토큰만 있던 서비스는 `adoptAccounts` 대신 `setup.verifyPreviousToken`을 주고, 없어진 변수를 `checkConfig`의 `retired`에 적습니다. 그러면 계정을 만들기 전에도 API가 토큰을 받고, 첫 설정을 옛 토큰으로도 할 수 있습니다.
+
+  ```ts
+  checkConfig({ …, retired: { NOTES_ADMIN_TOKEN: '로그인은 첫 설정에서 만든 계정으로 합니다. 이 줄을 지우세요.' } })
+  ```
+
+### 시험
+
+`@sillplate/testing/setup-contract`의 `checkSetupContract`가 떠 있는 서버를 밖에서 두드려 계약 전체를 확인합니다. 빈 서버에만 쓰세요. 기준 앱의 `test/contract.test.ts`처럼 서버를 프로세스로 띄우고 앱 전용 DB 로그인으로 접속하게 하면 배포한 것과 같습니다.
+
+```ts
+const checked = await checkSetupContract({
+  baseUrl: 'http://127.0.0.1:3000',
+  publicUrl: 'https://notes.example.test',
+  readLog: () => stdout,
+  run: (args) => runInContainer(['notes', ...args]),
+  protectedPaths: ['/api/v1/hello'],
+})
+expect(checked.length).toBeGreaterThan(0)
+```
+
+라우트만 시험할 때는 `auth.createAdmin({ username, password })`로 첫 설정을 마치고 `POST /api/auth/sign-in`으로 쿠키를 받으세요.
 
 ## 서비스 마이그레이션
 
@@ -1011,7 +1159,7 @@ pg_restore --exit-on-error -d notes notes.dump
 | [ADR-0004 설정](../adr/0004-configuration.md) | 서비스 변수는 `<서비스>_` 접두어를 씁니다. 앱 코드는 `process.env`를 읽지 않습니다. 시크릿은 `secret: true`로 선언합니다. `.env.example`을 스키마에서 생성합니다. 프론트엔드는 빌드 시점 값 대신 `GET /api/config`를 씁니다 | `loadConfig`, `checkConfig`, `formatConfigCheck`, `_FILE`, `renamed`, `extendFragment`, `composeEnvironment`, 생성 함수, `createSecretBox` |
 | [ADR-0005 마이그레이션](../adr/0005-db-migrations.md) | core 마이그레이션 뒤에 서비스 마이그레이션을 돌립니다. 서비스 도구는 `public`만 관리하고 `core`를 고치지 않습니다. 앞으로만 진행하고, 릴리스 N의 스키마는 N-1 코드와 호환되게 두 단계로 바꿉니다 | `runMigrations`(서비스 훅), `getMigrationStatus`, `assertMigrationsApplied` |
 | [ADR-0006 API·오류](../adr/0006-api-and-errors.md) | 공개 API는 `/api/v1/...`, `camelCase` 필드, RFC 9457 오류와 고정 `code`를 씁니다. 다른 조직의 리소스는 404로 답합니다. 예약 경로와 겹치는 라우트를 만들지 않습니다 | `registerCore`, `HttpProblem`, `problems`, `mapError`, `databaseFailure`, `clientAddress`, 요청 ID 처리 |
-| [ADR-0007 인증](../adr/0007-authentication-methods.md) | 서비스가 환경 변수 관리자 토큰 같은 자체 로그인을 만들지 않습니다. 인증은 core `auth`를 씁니다 | 없음(아래 「아직 core가 제공하지 않는 것」) |
+| [ADR-0007 인증](../adr/0007-authentication-methods.md), [ADR-0011 첫 설정과 로그인](../adr/0011-first-setup-and-sign-in.md) | 서비스가 환경 변수 관리자 토큰 같은 자체 로그인을 만들지 않습니다. 사람은 세션 쿠키로, 기계는 토큰으로 들어옵니다 | `createAuth`, `registerAuth`, `mountAuth`, `sessionOf`, `adoptAccounts`, `runAuthCommand`, `authConfig`, `authSource`, `authGrants`, `checkSetupContract` |
 
 `config check`·`migrate`·`migrate status`를 CLI로 내는 것은 ADR-0004 「검증」과 ADR-0005 「실행 방식」의 요구이고, 위 CLI는 그 명령을 냅니다. DB 모드는 `serve` 시작 로그와 `migrate status`에 나옵니다. ADR-0005 「RLS와 DB 역할」은 `config check`에도 모드를 표시하라고 합니다. 위 CLI의 `config check`는 DB에 접속하지 않으므로, 모드까지 보이려면 기준 앱 `examples/reference-app/src/cli.ts`의 `probeDbMode`처럼 짧은 연결로 `getDbMode`를 부르세요.
 
@@ -1036,8 +1184,10 @@ pg_restore --exit-on-error -d notes notes.dump
 
 ADR에는 정해져 있지만 지금 배포된 패키지에는 아직 없는 것입니다. 이것들을 서비스가 먼저 만들면 나중에 core와 갈라집니다.
 
-- 인증(`auth`): Better Auth 연결, 사용자명·비밀번호·TOTP·패스키, 최초 관리자 생성, `admin` CLI(ADR-0007).
-- 조직·멤버 테이블: `core.organization` 등이 아직 없습니다. 그래서 서비스 테이블이 `REFERENCES core.organization(id)`로 외래 키를 걸 수 없습니다. 그때까지 기본 조직 하나(`DEFAULT_ORG_ID`, `DEFAULT_ORG_SLUG`)를 쓰고, 주소의 `{orgSlug}`는 `default`만 받습니다(ADR-0010 「기본 조직」).
+- 2차 인증(TOTP)과 패스키, 이메일과 외부 계정 로그인, 가입과 초대(ADR-0007).
+- 로그인 화면. 상태와 요청을 맡는 공통 부분도 아직 없습니다.
+- 조직 여럿: 표(`core.organization`, `core.member`)는 `@sillplate/auth`에 있지만 만들고 초대하는 기능이 없습니다. 그때까지 기본 조직 하나(`DEFAULT_ORG_ID`, `DEFAULT_ORG_SLUG`)를 쓰고, 주소의 `{orgSlug}`는 `default`만 받습니다(ADR-0010 「기본 조직」).
+- 공통 API 토큰 표(`api-tokens`). 토큰은 서비스가 갖습니다.
 - 권한 확인 `authorize()`와 entitlements `allows()`(ADR-0002).
 - 감사 로그 `record()`, 도메인 이벤트·아웃박스, 고객 웹훅(ADR-0003).
 - 작업 큐(pg-boss), 오브젝트 스토리지 도우미, `registerTenantData`(ADR-0002 「DB 밖의 데이터와 core 공통 요구 사항」).

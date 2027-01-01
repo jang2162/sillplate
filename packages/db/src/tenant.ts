@@ -163,6 +163,17 @@ export async function withTenantClient<T>(
   return inClient(pool, opts, (execute) => enterTenant(execute, orgId, mode), fn)
 }
 
+/**
+ * 이미 열린 트랜잭션을 조직 하나로 좁힌다. 트랜잭션을 스스로 여는 core 패키지가 서비스의 함수를 그 안에서 부를 때 쓴다.
+ * 서비스는 `withTenant`·`withTenantClient`를 쓴다. 좁힌 것은 트랜잭션이 끝날 때 풀린다.
+ * 트랜잭션 밖에서 부르면 조직이 정해지지 않아 RLS가 아무 행도 보여 주지 않는다.
+ */
+export async function enterTenantClient(client: pg.ClientBase, orgId: string, mode: DbMode): Promise<void> {
+  assertMode(mode)
+  assertOrgId(orgId)
+  await enterTenant((text, params) => client.query(text, params), orgId, mode)
+}
+
 /** Kysely가 아닌 도구로 쓰는 `withSystem`. 지킬 것은 `withTenantClient`와 같다. */
 export async function withSystemClient<T>(
   pool: pg.Pool,

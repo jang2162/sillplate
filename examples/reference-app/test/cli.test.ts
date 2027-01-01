@@ -16,7 +16,7 @@ describe('reference-app cli', () => {
     const { err, io } = captureIo()
     expect(await runCli(['config', 'check'], {}, io)).toBe(1)
     const text = err.join('\n')
-    for (const key of ['PUBLIC_URL', 'DATABASE_URL', 'SECRET_ENCRYPTION_KEYS']) expect(text).toContain(key)
+    for (const key of ['PUBLIC_URL', 'DATABASE_URL', 'AUTH_SECRET', 'SECRET_ENCRYPTION_KEYS']) expect(text).toContain(key)
   })
 
   it('serve refuses with pending migrations', async () => {
@@ -29,9 +29,10 @@ describe('reference-app cli', () => {
     const env = validEnv(await createTestDatabase(server.url))
     const before = captureIo()
     expect(await runCli(['migrate', 'status'], env, before.io)).toBe(0)
-    expect(before.out).toContain('남은 파일 2건:')
+    expect(before.out).toContain('남은 파일 3건:')
     expect(before.out).toContain('  - @sillplate/db 0001_core_foundation.sql')
     expect(before.out).toContain('  - @sillplate/db 0002_service_adoption.sql')
+    expect(before.out).toContain('  - @sillplate/auth 0001_auth.sql')
 
     const migrate = captureIo()
     expect(await runCli(['migrate'], env, migrate.io)).toBe(0)
@@ -40,7 +41,7 @@ describe('reference-app cli', () => {
     const after = captureIo()
     expect(await runCli(['migrate', 'status'], env, after.io)).toBe(0)
     // Testcontainers 사용자는 슈퍼유저라 역할을 만들 수 있다.
-    expect(after.out).toEqual(['DB 모드: roles', '적용: 2건', '남은 파일: 없음'])
+    expect(after.out).toEqual(['DB 모드: roles', '적용: 3건', '남은 파일: 없음'])
   })
 
   it('config check reports the DB mode when the DB is reachable', async () => {
@@ -149,7 +150,30 @@ describe('reference-app cli', () => {
     })
     expect(await check({ REFAPP_HELLO: 'same', REFAPP_GREETING: 'same' })).toMatchObject({ code: 0 })
     expect(await check({ DEPLOYMENT_MODE: 'cloud' })).toMatchObject({ code: 1 })
+    // 이미 쓰는 서버를 올리기 전에 걸러야 하는 것: 새 필수 값이 없거나, 없어진 토큰이 남았거나, 프록시를 적지 않았다.
+    expect(await check({ AUTH_SECRET: '' })).toMatchObject({ code: 1, text: expect.stringContaining('AUTH_SECRET: 필수입니다') })
+    const leftover = await check({ REFAPP_ADMIN_TOKEN: 'leftover-token-value', TRUST_PROXY: '' })
+    expect(leftover.code).toBe(0)
+    for (const text of ['REFAPP_ADMIN_TOKEN은(는) 더 이상 쓰지 않습니다', 'TRUST_PROXY가 없습니다']) expect(leftover.text).toContain(text)
+    expect(leftover.text).not.toContain('leftover-token-value')
     expect(await runCli(['config', 'check', '--compose', 'app'], {}, captureIo().io)).toBe(1)
+  })
+
+  it('admin create makes the first admin before the server ever runs', async () => {
+    const env = validEnv(await createTestDatabase(server.url))
+    const early = captureIo()
+    expect(await runCli(['setup', 'key'], env, early.io)).toBe(1)
+    expect(early.err.join()).toContain('reference-app migrate')
+    await runCli(['migrate'], env, captureIo().io)
+
+    const { out, err, io } = captureIo()
+    const askNewPassword = async () => 'correct horse battery staple'
+    expect(await runCli(['admin', 'create', 'boss'], env, { ...io, askNewPassword }), err.join()).toBe(0)
+    expect(out.join()).not.toContain('correct horse')
+    const list = captureIo()
+    expect(await runCli(['admin', 'list'], env, list.io)).toBe(0)
+    expect(list.out).toEqual(['boss  admin'])
+    expect(await runCli(['setup', 'key'], env, captureIo().io)).toBe(1)
   })
 
   it('exits 2 on usage errors', async () => {
@@ -160,6 +184,8 @@ describe('reference-app cli', () => {
       ['serve', '--nope'],
       ['serve', '--compose', 'app'],
       ['grant-app-login'],
+      ['admin', 'create'],
+      ['setup'],
     ]) {
       const { err, io } = captureIo()
       expect(await runCli(argv, {}, io)).toBe(2)

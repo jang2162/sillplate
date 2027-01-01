@@ -1,5 +1,5 @@
 # 기준 앱 로컬 실행. 저장소 루트에서:
-#   cp examples/reference-app/.env.example examples/reference-app/.env   # PUBLIC_URL, SECRET_ENCRYPTION_KEYS 채우기
+#   cp examples/reference-app/.env.example examples/reference-app/.env   # PUBLIC_URL, AUTH_SECRET, SECRET_ENCRYPTION_KEYS 채우기
 #   docker compose -f examples/reference-app/compose.yaml up --build --wait
 # 호스트 포트는 REFAPP_HOST_PORT(기본 3000)로 바꾼다. 셸 환경으로 주고 .env에는 넣지 않는다(.env는 앱에도 들어간다).
 # 워크트리에서 띄울 때는 COMPOSE_PROJECT_NAME도 워크트리마다 다르게 준다. 띄울 때와 내릴 때 같은 값을 준다.

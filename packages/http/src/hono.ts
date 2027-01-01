@@ -1,4 +1,4 @@
-import type { Context, Hono } from 'hono'
+import type { Context, Handler, Hono, MiddlewareHandler } from 'hono'
 import { HTTPException } from 'hono/http-exception'
 import { applyMapError, CORE_PATHS, errorToProblem, problemHeaders, PROBLEM_CONTENT_TYPE, REQUEST_ID_HEADER } from './adapter-shared.ts'
 import type { MapError } from './adapter-shared.ts'
@@ -26,6 +26,12 @@ type CoreVariables = { Variables: { requestId: string } }
 
 // checkRoutes가 core 핸들러를 서비스 라우트와 구별하는 표식. 같은 경로·메서드의 서비스 라우트도 잡는다.
 const coreHandlers = new WeakSet<object>()
+
+/** 다른 core 패키지가 예약 경로에 다는 핸들러의 표식(`@sillplate/auth`의 `/api/auth/*`). 서비스의 라우트에는 쓰지 않는다. */
+export function coreHandler<H extends Handler | MiddlewareHandler>(handler: H): H {
+  coreHandlers.add(handler)
+  return handler
+}
 
 function requestIdOf(c: Context): string {
   // 미들웨어가 못 돈 경로(드물다)에서도 헤더와 본문이 같은 값을 갖게 한다.
@@ -68,8 +74,8 @@ export function mountCore(app: Hono<any>, opts: HonoCoreOptions): void {
 
   const health = (c: Context) => respond(c, handlers.health())
   const ready = async (c: Context) => respond(c, await handlers.ready({ requestId: requestIdOf(c), typeBaseUrl }))
-  const config = (c: Context) => respond(c, handlers.config())
-  for (const h of [health, ready, config]) coreHandlers.add(h)
+  const config = async (c: Context) => respond(c, await handlers.config())
+  for (const h of [health, ready, config]) coreHandler(h)
   app.get(CORE_PATHS[0], health)
   app.get(CORE_PATHS[1], ready)
   app.get(CORE_PATHS[2], config)
