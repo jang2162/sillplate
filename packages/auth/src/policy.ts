@@ -1,5 +1,7 @@
 import type { FieldError } from '@sillplate/http'
 import { isCommonPassword } from './common-passwords.ts'
+import { textsOf } from './texts.ts'
+import type { Texts } from './texts.ts'
 
 const USERNAME = /^[a-z0-9][a-z0-9_.-]{2,31}$/
 const MAX_USERNAME = 32
@@ -9,13 +11,13 @@ export const MAX_PASSWORD = 128
 export const normalizeUsername = (input: string) => input.trim().toLowerCase()
 
 /** 규칙은 ADR-0007 「계정 식별자」. 이미 `normalizeUsername`을 거친 값을 받는다. */
-export function usernameProblem(username: string): FieldError | null {
+export function usernameProblem(username: string, texts: Texts = textsOf()): FieldError | null {
   if (USERNAME.test(username)) return null
   return {
     path: 'username',
     code: 'invalid_format',
     message: 'Must be 3 to 32 characters: a-z, 0-9, "_", ".", "-", starting with a letter or a digit.',
-    userMessage: '사용자 이름은 3~32자여야 합니다. 영문 소문자, 숫자, _ . -만 사용하고 영문이나 숫자로 시작하세요.',
+    userMessage: texts.usernameFormat,
   }
 }
 
@@ -44,23 +46,17 @@ function isTrivial(password: string): boolean {
 }
 
 /** 새로 정하는 비밀번호만 본다. 로그인할 때는 보지 않는다. 규칙은 ADR-0007 「비밀번호」. */
-export function passwordProblem(password: string, names: readonly string[]): FieldError | null {
+export function passwordProblem(password: string, names: readonly string[], texts: Texts = textsOf()): FieldError | null {
   const problem = (code: string, message: string, userMessage: string): FieldError => ({ path: 'password', code, message, userMessage })
   const normalized = password.normalize('NFC')
   const length = [...normalized].length
   if (length < MIN_PASSWORD)
-    return problem('too_short', `Must be at least ${MIN_PASSWORD} characters.`, `비밀번호는 ${MIN_PASSWORD}자 이상이어야 합니다.`)
-  if (length > MAX_PASSWORD)
-    return problem('too_long', `Must be at most ${MAX_PASSWORD} characters.`, `비밀번호는 ${MAX_PASSWORD}자를 넘을 수 없습니다.`)
+    return problem('too_short', `Must be at least ${MIN_PASSWORD} characters.`, texts.passwordTooShort(MIN_PASSWORD))
+  if (length > MAX_PASSWORD) return problem('too_long', `Must be at most ${MAX_PASSWORD} characters.`, texts.passwordTooLong(MAX_PASSWORD))
   const lower = normalized.toLowerCase()
-  if (isCommonPassword(lower) || isTrivial(lower))
-    return problem('too_common', 'This password is too common.', '흔히 쓰는 비밀번호입니다. 다른 비밀번호를 입력하세요.')
+  if (isCommonPassword(lower) || isTrivial(lower)) return problem('too_common', 'This password is too common.', texts.passwordTooCommon)
   if (names.some((name) => name && lower.includes(name.toLowerCase()))) {
-    return problem(
-      'contains_name',
-      'Must not contain the username or the service name.',
-      '비밀번호에 사용자 이름이나 서비스 이름을 넣을 수 없습니다.',
-    )
+    return problem('contains_name', 'Must not contain the username or the service name.', texts.passwordContainsName)
   }
   return null
 }

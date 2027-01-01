@@ -4,27 +4,18 @@ import { HttpProblem } from '@sillplate/http'
 import type { Auth, SignInPolicyReport } from './auth.ts'
 import { CommandError } from './command-error.ts'
 import type { SignInPolicy } from './contract.ts'
+import { textsOf } from './texts.ts'
+import type { AuthLanguage, Texts } from './texts.ts'
 
-/** 서비스의 사용법에 이어 붙인다. */
-export const authUsage: readonly string[] = [
-  '  setup key       새 설정 키와 링크를 출력합니다. 이전 키는 무효가 됩니다',
-  '  admin create <사용자 이름> [조직 이름]',
-  '                  관리자를 만듭니다. 초기 설정 전이면 초기 설정도 끝납니다',
-  '  admin list      계정과 역할을 표시합니다',
-  '  admin grant <사용자 이름>',
-  '                  계정을 관리자로 지정합니다',
-  '  admin reset-link [사용자 이름] [--reset-2fa]',
-  '                  비밀번호를 변경하는 복구 링크를 출력합니다(24시간, 한 번)',
-  '                  --reset-2fa: 그 링크를 사용할 때 2단계 인증과 패스키도 지웁니다',
-  '  admin sign-in-policy [password|password-and-second-factor]',
-  '                  서버의 로그인 방식을 표시하거나 바꿉니다',
-]
+/** 서비스의 사용법에 이어 붙인다. 영어는 `authUsageIn('en')`. */
+export const authUsage: readonly string[] = textsOf('ko').usage
+export const authUsageIn = (language: AuthLanguage): readonly string[] => textsOf(language).usage
 
 const RESET_2FA = '--reset-2fa'
 
-const POLICIES: Record<SignInPolicy, { argument: string; label: string }> = {
-  password: { argument: 'password', label: '비밀번호' },
-  password_and_second_factor: { argument: 'password-and-second-factor', label: '비밀번호와 2단계 인증' },
+const ARGUMENTS: Record<SignInPolicy, string> = {
+  password: 'password',
+  password_and_second_factor: 'password-and-second-factor',
 }
 
 export type AuthCommand =
@@ -45,7 +36,7 @@ export function parseAuthCommand(args: readonly string[]): AuthCommand | null {
   }
   if (name === 'admin sign-in-policy') {
     const [argument, ...more] = given
-    const policy = (Object.keys(POLICIES) as SignInPolicy[]).find((p) => POLICIES[p].argument === argument)
+    const policy = (Object.keys(ARGUMENTS) as SignInPolicy[]).find((p) => ARGUMENTS[p] === argument)
     return more.length > 0 || (argument !== undefined && !policy) ? null : { name, policy }
   }
   const [first, second, ...rest] = given
@@ -61,7 +52,7 @@ export type AuthCliIo = {
   /** 표준 출력. 키와 링크가 나가므로 로거를 주지 않는다. */
   out(line: string): void
   err(line: string): void
-  /** 기본은 `askNewPassword`. */
+  /** 기본은 `askNewPassword`. 서버의 언어로 묻는다. */
   askNewPassword?(): Promise<string>
 }
 
@@ -72,18 +63,19 @@ export async function runAuthCommand(auth: Auth, command: AuthCommand, io: AuthC
     return 0
   } catch (e) {
     if (!(e instanceof HttpProblem) && !(e instanceof CommandError)) throw e
-    for (const line of messagesOf(e)) io.err(line)
+    for (const line of messagesOf(e, textsOf(auth.language))) io.err(line)
     return 1
   }
 }
 
-function messagesOf(e: HttpProblem | CommandError): string[] {
+function messagesOf(e: HttpProblem | CommandError, texts: Texts): string[] {
   if (e instanceof CommandError) return [e.message]
-  if (e.reason === 'username_taken') return ['이미 있는 사용자 이름입니다.']
+  if (e.reason === 'username_taken') return [texts.usernameTaken]
   return e.errors?.map((f) => f.userMessage ?? `${f.path}: ${f.message}`) ?? [e.message]
 }
 
 async function execute(auth: Auth, command: AuthCommand, io: AuthCliIo): Promise<void> {
+  const texts = textsOf(auth.language)
   switch (command.name) {
     case 'setup key':
       return auth.createSetupKey(io.out)
@@ -91,70 +83,77 @@ async function execute(auth: Auth, command: AuthCommand, io: AuthCliIo): Promise
       const accounts = await auth.listAccounts()
       const width = Math.max(0, ...accounts.map((a) => a.username.length))
       for (const { username, role } of accounts) io.out(`${username.padEnd(width)}  ${role}`)
-      if (accounts.length === 0) io.out('계정이 없습니다.')
+      if (accounts.length === 0) io.out(texts.noAccounts)
       return
     }
     case 'admin create': {
       const { username, organizationName } = command
-      await auth.createAdmin({ username, password: await (io.askNewPassword ?? askNewPassword)(), organizationName })
-      io.out(`관리자를 만들었습니다: ${username.toLowerCase()}`)
+      const ask = io.askNewPassword ?? (() => askNewPassword(process.stdin, process.stderr, auth.language))
+      await auth.createAdmin({ username, password: await ask(), organizationName })
+      io.out(texts.adminCreated(username.toLowerCase()))
       return
     }
     case 'admin grant':
       await auth.grantAdmin(command.username)
-      io.out(`관리자로 지정했습니다: ${command.username.toLowerCase()}`)
+      io.out(texts.adminGranted(command.username.toLowerCase()))
       return
     case 'admin sign-in-policy':
       return describePolicy(
         command.policy ? await auth.setSignInPolicy(command.policy) : { ...(await auth.signInPolicy()), changed: false },
         io,
+        texts,
       )
     case 'admin reset-link': {
       const { resetSecondFactor } = command
       const { username, url, key, secondFactor } = await auth.createRecoveryLink(command.username, { resetSecondFactor })
-      io.out(`${username} 계정의 복구 링크입니다. 24시간 안에 한 번만 사용할 수 있습니다. 이전에 발급한 링크는 무효가 됩니다.`)
-      if (resetSecondFactor) io.out('링크로 비밀번호를 정하면 인증 앱, 복구 코드, 패스키가 모두 지워집니다.')
-      else if (secondFactor) io.out(`2단계 인증은 그대로입니다. 인증 기기와 복구 코드를 모두 잃었으면 ${RESET_2FA}를 붙여 다시 발급하세요.`)
+      io.out(texts.recoveryLink(username))
+      if (resetSecondFactor) io.out(texts.recoveryDropsSecondFactor)
+      else if (secondFactor) io.out(texts.recoveryKeepsSecondFactor(RESET_2FA))
       io.out('')
       io.out(`  ${url}`)
       io.out('')
-      io.out(`다른 주소로 접속하면 그 주소의 /recover에서 키를 입력하세요: ${key}`)
+      io.out(texts.enterRecoveryKey(key))
     }
   }
 }
 
-function describePolicy({ policy, changed, accounts }: SignInPolicyReport & { changed: boolean }, io: AuthCliIo): void {
-  const { argument, label } = POLICIES[policy]
+function describePolicy({ policy, changed, accounts }: SignInPolicyReport & { changed: boolean }, io: AuthCliIo, texts: Texts): void {
+  const shown = `${texts.policy[policy]} (${ARGUMENTS[policy]})`
   const required = policy !== 'password'
   const names = (some: typeof accounts) => some.map((a) => a.username).join(', ')
   if (changed) {
-    io.out(`로그인 방식을 바꿨습니다: ${label} (${argument})`)
-    io.out('실행 중인 서버에는 10초 안에 적용됩니다.')
-    if (required) io.out('2단계 인증을 거치지 않은 로그인은 모두 끊었습니다.')
+    io.out(texts.policyChanged(shown))
+    io.out(texts.policyAppliesSoon)
+    if (required) io.out(texts.weakSessionsEnded)
   } else {
-    io.out(`로그인 방식: ${label} (${argument})`)
+    io.out(texts.policyIs(shown))
   }
   const on = accounts.filter((a) => a.secondFactor)
   if (!required) {
-    if (changed && on.length > 0) io.out(`2단계 인증을 켠 계정은 그대로 두 단계를 거칩니다: ${names(on)}`)
+    if (changed && on.length > 0) io.out(texts.stillTwoSteps(names(on)))
     return
   }
   const without = accounts.filter((a) => !a.secondFactor)
   if (without.length > 0) {
     io.out('')
-    io.out(`아직 2단계 인증을 등록하지 않은 계정: ${names(without)}`)
-    io.out('비밀번호를 아는 사람이 먼저 등록할 수 있습니다. 지금 바로 로그인해 등록하세요.')
+    io.out(texts.notEnrolled(names(without)))
+    io.out(texts.enrollNow)
   }
   const noCodes = on.filter((a) => a.recoveryCodes === 0)
   if (noCodes.length > 0) {
     io.out('')
-    io.out(`복구 코드가 없는 계정: ${names(noCodes)}`)
-    io.out('다음에 로그인하면 복구 코드가 나옵니다. 그 전에 기기를 잃으면 들어올 수 없으니 지금 로그인해 보관하세요.')
+    io.out(texts.noRecoveryCodes(names(noCodes)))
+    io.out(texts.signInForCodes)
   }
 }
 
 /** 터미널이면 글자를 보이지 않고 두 번 묻는다. 아니면 표준 입력의 첫 줄을 읽는다. */
-export async function askNewPassword(input: NodeJS.ReadStream = process.stdin, output: Writable = process.stderr): Promise<string> {
+export async function askNewPassword(
+  input: NodeJS.ReadStream = process.stdin,
+  output: Writable = process.stderr,
+  language?: AuthLanguage,
+): Promise<string> {
+  const texts = textsOf(language)
   const terminal = input.isTTY === true
   // readline이 친 글자를 되돌려 쓰는 곳이다. 아무 데도 쓰지 않는다.
   const silent = new Writable({ write: (_chunk, _encoding, done) => done() })
@@ -164,14 +163,14 @@ export async function askNewPassword(input: NodeJS.ReadStream = process.stdin, o
     if (terminal) output.write(prompt)
     const { value, done } = await iterator.next()
     if (terminal) output.write('\n')
-    if (done) throw new CommandError('비밀번호를 받지 못했습니다.')
+    if (done) throw new CommandError(texts.noPassword)
     return value
   }
   // 터미널을 raw 모드로 쓰는 동안 Ctrl+C는 신호가 아니라 글자로 온다.
   lines.on('SIGINT', () => lines.close())
   try {
-    const password = await ask('새 비밀번호(12자 이상): ')
-    if (terminal && password !== (await ask('한 번 더: '))) throw new CommandError('두 비밀번호가 다릅니다.')
+    const password = await ask(texts.askPassword)
+    if (terminal && password !== (await ask(texts.askAgain))) throw new CommandError(texts.passwordsDiffer)
     return password
   } finally {
     lines.close()

@@ -433,6 +433,7 @@ pnpm why vitest --prod # 아무것도 나오지 않아야 합니다
 
 - 화면은 서비스가 그립니다. 화면이 지킬 것은 [첫 설정 계약](setup-contract.md) 「화면이 지킬 것」에 있습니다. **공개 주소가 `https`인데 화면이 `http`로 열렸으면 비밀값 칸을 그리기 전에 옮겨야 합니다.** 서버의 거절은 이미 늦습니다. React면 아래 「화면」의 훅이 지킵니다.
 - 프록시 뒤에 두면 `TRUST_PROXY`를 꼭 적으세요. 빠뜨리면 모든 사람이 한 주소로 보입니다.
+- 서버가 내는 글(설정 안내, 명령의 출력, 입력 칸의 오류, 경고)은 한국어입니다. 영어로 쓰는 서비스는 `createAuth({ language: 'en' })`을 주고, 사용법에는 `authUsage` 대신 `authUsageIn('en')`을 이어 붙입니다. `adoptAccounts`에도 `language: 'en'`을 줍니다. 화면의 글은 아래 「화면」의 `messages`로 따로 바꿉니다.
 - 사용자를 가리키는 서비스의 열은 `REFERENCES core."user" (id)`로, 조직을 가리키는 열은 `REFERENCES core.organization (id)`로 외래 키를 걸 수 있습니다. 이미 데이터가 있으면 기본 조직의 줄이 생긴 뒤(첫 설정이나 `adoptAccounts` 뒤)에 겁니다.
 - 일어난 일은 `onEvent`로 받습니다. 비밀값과 로그인 칸에 친 글자는 들어 있지 않습니다.
 

@@ -13,6 +13,7 @@ import { assertValid, NO_STORE, parse, text, tooMany, unauthenticated } from './
 import { readCookie } from './request.ts'
 import type { AuthRequest } from './request.ts'
 import * as store from './store.ts'
+import type { Texts } from './texts.ts'
 import { tickets } from './ticket.ts'
 import { base32, createTotpSecret, otpauthUri, verifyTotp } from './totp.ts'
 import type { SecondFactorOptions, WithCookies } from './types.ts'
@@ -36,6 +37,7 @@ type Deps = {
   authSecret: string
   cookie: { name: string; secure: boolean }
   options: SecondFactorOptions | undefined
+  texts: Texts
   warn(message: string): void
   assertSafeTransport(request: AuthRequest): void
   clientOf(request: AuthRequest): Client
@@ -133,10 +135,7 @@ export function createSecondFactor(deps: Deps) {
       secret = box.decrypt(totp.secret, `totp:${account.id}`)
     } catch (e) {
       if (!(e instanceof SecretBoxError)) throw e
-      if (!warnedAboutKey)
-        deps.warn(
-          '저장된 인증 앱의 비밀값을 읽지 못했습니다. SECRET_ENCRYPTION_KEYS에서 옛 키를 지웠으면 다시 더하세요. 그동안은 복구 코드나 패스키로 로그인합니다.',
-        )
+      if (!warnedAboutKey) deps.warn(deps.texts.totpUnreadable)
       warnedAboutKey = true
       return false
     }
@@ -480,10 +479,7 @@ export function createSecondFactor(deps: Deps) {
     /** 서버가 뜰 때 한 번. 주소를 바꿔 쓸 수 없게 된 패스키를 알린다. */
     async warnAboutMovedPasskeys(): Promise<void> {
       const { elsewhere } = await store.summarizePasskeys(pool, rpId)
-      if (elsewhere > 0)
-        deps.warn(
-          `PUBLIC_URL의 호스트가 달라져 쓸 수 없는 패스키가 ${elsewhere}개 있습니다. 주소를 되돌리거나, 지금 주소(${rpId})에서 다시 등록하세요.`,
-        )
+      if (elsewhere > 0) deps.warn(deps.texts.passkeysMoved(elsewhere, rpId))
     },
   }
 }
