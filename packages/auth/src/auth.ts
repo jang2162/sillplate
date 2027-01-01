@@ -7,7 +7,6 @@ import { z } from 'zod'
 import { CommandError } from './command-error.ts'
 import type { PublicAuthConfig, SessionUser, SignInPolicy } from './contract.ts'
 import { createEngine } from './engine.ts'
-import type { PasswordFormat, Session, WithCookies } from './engine.ts'
 import { createKey, hashKey, sameHash } from './key.ts'
 import { isPrivateAddress, KeyLimiter, LoginLimiter } from './limits.ts'
 import { normalizeUsername, passwordProblem, usernameProblem } from './policy.ts'
@@ -23,6 +22,7 @@ import {
 } from './request.ts'
 import type { AuthRequest } from './request.ts'
 import * as store from './store.ts'
+import type { PasswordFormat, Session, WithCookies } from './types.ts'
 
 export type SetupAnswer<Options = unknown> = { orgId: string; userId: string; options: Options }
 

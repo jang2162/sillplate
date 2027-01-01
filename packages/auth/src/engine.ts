@@ -7,18 +7,13 @@ import { PostgresDialect } from 'kysely'
 import type pg from 'pg'
 import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
-import type { SessionUser } from './contract.ts'
+import type { PasswordFormat, Session, WithCookies } from './types.ts'
 
 /**
  * Better Auth를 감싼 자리. 비밀번호 확인, 세션, 쿠키 서명만 쓴다. 처리기(`auth.handler`)는 열지 않고 함수로만 부른다.
  * 쓰지 않는 주소가 열려 있으면 그 기능의 취약점까지 안게 된다(ADR-0011 「`@sillplate/auth`」).
  * 2차 인증과 패스키를 들일 때도 필요한 주소만 골라 `auth.ts`에 더한다.
  */
-
-export type PasswordFormat = {
-  hash(password: string): Promise<string>
-  verify(hash: string, password: string): Promise<boolean>
-}
 
 export type EngineOptions = {
   pool: pg.Pool
@@ -34,11 +29,6 @@ export type EngineOptions = {
 
 /** 요청에서 온 것 가운데 세션에 쓰는 것. */
 export type Client = { cookie?: string; userAgent?: string; address?: string }
-
-export type Session = { id: string; expiresAt: Date; user: SessionUser }
-
-/** `cookies`는 응답에 그대로 실을 `Set-Cookie` 값이다. */
-export type WithCookies<T> = { value: T; cookies: string[] }
 
 const NO_EMAIL_DOMAIN = '@noemail.invalid'
 /** Better Auth는 이메일을 필수로 둔다. 이메일이 없는 계정에 넣는 값이고 화면에는 보이지 않는다(ADR-0007 「계정 식별자」). */

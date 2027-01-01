@@ -1,6 +1,11 @@
+import { execFile } from 'node:child_process'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 import { rolldown } from 'rolldown'
-import { expect, it } from 'vitest'
+import { expect, it, onTestFinished } from 'vitest'
 
 /** 화면의 묶음에 든 파일과, 묶음 밖에서 가져오는 이름. */
 async function bundled(source: string): Promise<{ files: string[]; imports: string[]; code: string }> {
@@ -34,4 +39,33 @@ it('the check above would notice server code', async () => {
   const { files, imports } = await bundled('index.ts')
   expect(files).toContain('engine.ts')
   expect(imports).toEqual(expect.arrayContaining(['better-auth', 'node:crypto']))
+})
+
+/** 공개 진입점의 선언 파일에서 시작해 닿는 바깥 패키지의 이름. */
+async function declaredImports(entries: string[]): Promise<string[]> {
+  const root = fileURLToPath(new URL('..', import.meta.url))
+  const out = await mkdtemp(join(tmpdir(), 'auth-types-'))
+  onTestFinished(() => rm(out, { recursive: true, force: true }))
+  const flags = ['--emitDeclarationOnly', '--noCheck', '--composite', 'false', '--incremental', 'false', '--outDir', out]
+  await promisify(execFile)('pnpm', ['exec', 'tsc', '-p', root, ...flags], { cwd: root })
+  const seen = new Set<string>()
+  const packages = new Set<string>()
+  const visit = async (file: string): Promise<void> => {
+    if (seen.has(file)) return
+    seen.add(file)
+    const text = await readFile(join(out, file), 'utf8')
+    for (const [, id = ''] of text.matchAll(/(?:from |import\()["']([^"']+)["']/g)) {
+      if (id.startsWith('./')) await visit(id.slice(2).replace(/\.ts$/, '.d.ts'))
+      else packages.add(id)
+    }
+  }
+  for (const entry of entries) await visit(entry)
+  return [...packages].sort()
+}
+
+it('the public types do not reach Better Auth', async () => {
+  // 그쪽의 선언 파일은 bun:sqlite를 찾는다. skipLibCheck를 켜지 않은 서비스의 타입 검사가 떨어진다.
+  const packages = await declaredImports(['index.d.ts', 'config.d.ts', 'fastify.d.ts', 'hono.d.ts', 'react.d.ts'])
+  expect(packages).toContain('pg')
+  expect(packages.filter((name) => name.includes('better'))).toEqual([])
 })
