@@ -1,8 +1,9 @@
 import { createInterface } from 'node:readline'
 import { Writable } from 'node:stream'
 import { HttpProblem } from '@sillplate/http'
-import type { Auth } from './auth.ts'
+import type { Auth, SignInPolicyReport } from './auth.ts'
 import { CommandError } from './command-error.ts'
+import type { SignInPolicy } from './contract.ts'
 
 /** 서비스의 사용법에 이어 붙인다. */
 export const authUsage: readonly string[] = [
@@ -15,15 +16,23 @@ export const authUsage: readonly string[] = [
   '  admin reset-link [사용자 이름] [--reset-2fa]',
   '                  비밀번호를 변경하는 복구 링크를 출력합니다(24시간, 한 번)',
   '                  --reset-2fa: 그 링크를 사용할 때 2단계 인증과 패스키도 지웁니다',
+  '  admin sign-in-policy [password|password-and-second-factor]',
+  '                  서버의 로그인 방식을 표시하거나 바꿉니다',
 ]
 
 const RESET_2FA = '--reset-2fa'
+
+const POLICIES: Record<SignInPolicy, { argument: string; label: string }> = {
+  password: { argument: 'password', label: '비밀번호' },
+  password_and_second_factor: { argument: 'password-and-second-factor', label: '비밀번호와 2단계 인증' },
+}
 
 export type AuthCommand =
   | { name: 'setup key' | 'admin list' }
   | { name: 'admin create'; username: string; organizationName?: string }
   | { name: 'admin grant'; username: string }
   | { name: 'admin reset-link'; username?: string; resetSecondFactor: boolean }
+  | { name: 'admin sign-in-policy'; policy?: SignInPolicy }
 
 /** 이 패키지의 명령이 아니거나 인자가 틀리면 null. DB에 붙기 전에 부른다. */
 export function parseAuthCommand(args: readonly string[]): AuthCommand | null {
@@ -33,6 +42,11 @@ export function parseAuthCommand(args: readonly string[]): AuthCommand | null {
     const [username, ...more] = given.filter((a) => a !== RESET_2FA)
     if (more.length > 0 || username?.startsWith('-')) return null
     return { name, username, resetSecondFactor: given.includes(RESET_2FA) }
+  }
+  if (name === 'admin sign-in-policy') {
+    const [argument, ...more] = given
+    const policy = (Object.keys(POLICIES) as SignInPolicy[]).find((p) => POLICIES[p].argument === argument)
+    return more.length > 0 || (argument !== undefined && !policy) ? null : { name, policy }
   }
   const [first, second, ...rest] = given
   if (rest.length > 0 || given.includes(RESET_2FA)) return null
@@ -90,6 +104,11 @@ async function execute(auth: Auth, command: AuthCommand, io: AuthCliIo): Promise
       await auth.grantAdmin(command.username)
       io.out(`관리자로 지정했습니다: ${command.username.toLowerCase()}`)
       return
+    case 'admin sign-in-policy':
+      return describePolicy(
+        command.policy ? await auth.setSignInPolicy(command.policy) : { ...(await auth.signInPolicy()), changed: false },
+        io,
+      )
     case 'admin reset-link': {
       const { resetSecondFactor } = command
       const { username, url, key, secondFactor } = await auth.createRecoveryLink(command.username, { resetSecondFactor })
@@ -101,6 +120,36 @@ async function execute(auth: Auth, command: AuthCommand, io: AuthCliIo): Promise
       io.out('')
       io.out(`다른 주소로 접속하면 그 주소의 /recover에서 키를 입력하세요: ${key}`)
     }
+  }
+}
+
+function describePolicy({ policy, changed, accounts }: SignInPolicyReport & { changed: boolean }, io: AuthCliIo): void {
+  const { argument, label } = POLICIES[policy]
+  const required = policy !== 'password'
+  const names = (some: typeof accounts) => some.map((a) => a.username).join(', ')
+  if (changed) {
+    io.out(`로그인 방식을 바꿨습니다: ${label} (${argument})`)
+    io.out('실행 중인 서버에는 10초 안에 적용됩니다.')
+    if (required) io.out('2단계 인증을 거치지 않은 로그인은 모두 끊었습니다.')
+  } else {
+    io.out(`로그인 방식: ${label} (${argument})`)
+  }
+  const on = accounts.filter((a) => a.secondFactor)
+  if (!required) {
+    if (changed && on.length > 0) io.out(`2단계 인증을 켠 계정은 그대로 두 단계를 거칩니다: ${names(on)}`)
+    return
+  }
+  const without = accounts.filter((a) => !a.secondFactor)
+  if (without.length > 0) {
+    io.out('')
+    io.out(`아직 2단계 인증을 등록하지 않은 계정: ${names(without)}`)
+    io.out('비밀번호를 아는 사람이 먼저 등록할 수 있습니다. 지금 바로 로그인해 등록하세요.')
+  }
+  const noCodes = on.filter((a) => a.recoveryCodes === 0)
+  if (noCodes.length > 0) {
+    io.out('')
+    io.out(`복구 코드가 없는 계정: ${names(noCodes)}`)
+    io.out('다음에 로그인하면 복구 코드가 나옵니다. 그 전에 기기를 잃으면 들어올 수 없으니 지금 로그인해 보관하세요.')
   }
 }
 

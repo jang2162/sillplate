@@ -368,11 +368,14 @@ export type SignInStep =
   | 'recovery_code'
   /** 2단계 인증을 등록해야 로그인된다. `enrollable`을 `useEnrollment`에 넘긴다. */
   | 'enroll'
+  /** 로그인은 됐지만 복구 코드가 하나도 없어 새로 발급했다. `recoveryCodes`를 보이고 `finish`를 부른다. */
+  | 'recovery_codes'
 
 export type SignInState = {
   step: SignInStep
   methods: SecondFactorMethod[]
   enrollable: FactorMethod[]
+  recoveryCodes: string[]
   busy: boolean
   error: AuthError | null
   submitPassword(input: { login?: string; password: string }): Promise<void>
@@ -384,9 +387,11 @@ export type SignInState = {
   show(step: 'second_factor' | 'recovery_code'): void
   /** 비밀번호부터 다시. `error`는 그 화면에 보인다. */
   startOver(error?: AuthError): void
+  /** 복구 코드를 보관했다. */
+  finish(): void
 }
 
-/** 로그인. 로그인이 끝났을 때만 `onDone`을 부른다. 복구 코드로 들어왔으면 남은 수를 함께 준다. */
+/** 로그인. 로그인이 끝났을 때만 `onDone`을 부른다. 복구 코드로 들어왔으면 남은 수를 함께 준다. 하나도 안 남았으면 새로 발급해 먼저 보인다. */
 export function useSignIn(opts: {
   client?: AuthClient
   onDone(user: SessionUser, more: { recoveryCodesLeft: number | null }): void
@@ -394,12 +399,14 @@ export function useSignIn(opts: {
   const { client = defaultClient } = opts
   const latest = useLatest(opts)
   const { busy, run } = useSending()
-  const [state, setState] = useState<Pick<SignInState, 'step' | 'methods' | 'enrollable' | 'error'>>(AT_PASSWORD)
+  const [state, setState] = useState<
+    Pick<SignInState, 'step' | 'methods' | 'enrollable' | 'recoveryCodes' | 'error'> & { user: SessionUser | null }
+  >(AT_PASSWORD)
 
   const startOver = useCallback((error: AuthError | null = null) => setState({ ...AT_PASSWORD, error }), [])
 
   const send = useCallback(
-    (request: () => Promise<SignInResult>) =>
+    (request: () => Promise<SignInResult>, withRecoveryCode = false) =>
       run(async () => {
         setState((s) => ({ ...s, error: null }))
         let result: SignInResult
@@ -412,30 +419,38 @@ export function useSignIn(opts: {
           return
         }
         if (result.status === 'signed_in') {
-          return latest.current.onDone(result.user, { recoveryCodesLeft: result.recoveryCodesLeft ?? null })
+          const { user, recoveryCodesLeft: left } = result
+          if (left === 0) {
+            // 이미 로그인됐다. 코드를 만들지 못해도 막지 않는다. 다음 로그인이나 계정 보안에서 다시 만든다.
+            const recoveryCodes = await client.newRecoveryCodes().catch(() => null)
+            if (recoveryCodes) return setState({ ...AT_PASSWORD, step: 'recovery_codes', recoveryCodes, user })
+          }
+          return latest.current.onDone(user, { recoveryCodesLeft: withRecoveryCode || left === 0 ? (left ?? null) : null })
         }
         setState(
           result.status === 'second_factor_required'
-            ? { step: 'second_factor', methods: usable(client, result.methods), enrollable: [], error: null }
-            : { step: 'enroll', methods: [], enrollable: result.methods, error: null },
+            ? { ...AT_PASSWORD, step: 'second_factor', methods: usable(client, result.methods) }
+            : { ...AT_PASSWORD, step: 'enroll', enrollable: result.methods },
         )
       }),
     [run, client, latest, startOver],
   )
 
+  const { user, ...shown } = state
   return {
-    ...state,
+    ...shown,
     busy,
     submitPassword: useCallback((input) => send(() => client.signIn(input)), [send, client]),
     submitCode: useCallback((code) => send(() => client.secondStep({ code })), [send, client]),
-    submitRecoveryCode: useCallback((recoveryCode) => send(() => client.secondStep({ recoveryCode })), [send, client]),
+    submitRecoveryCode: useCallback((recoveryCode) => send(() => client.secondStep({ recoveryCode }), true), [send, client]),
     signInWithPasskey: useCallback(() => send(() => client.signInWithPasskey()), [send, client]),
     show: useCallback((step) => setState((s) => ({ ...s, step, error: null })), []),
     startOver,
+    finish: useCallback(() => user && latest.current.onDone(user, { recoveryCodesLeft: null }), [user, latest]),
   }
 }
 
-const AT_PASSWORD = { step: 'password' as const, methods: [], enrollable: [], error: null }
+const AT_PASSWORD = { step: 'password' as const, methods: [], enrollable: [], recoveryCodes: [], user: null, error: null }
 
 export type EnrollmentStep =
   /** `methods` 가운데 고른다. */

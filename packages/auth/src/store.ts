@@ -45,7 +45,7 @@ export type Instance = {
   key: { hash: Buffer; expiresAt: Date; expired: boolean } | null
 }
 
-/** `lock`은 첫 설정을 마치는 트랜잭션에서만 쓴다. 동시에 마치려는 둘을 차례로 세운다. */
+/** `lock`은 첫 설정을 마치거나 로그인 방식을 바꾸는 트랜잭션에서 쓴다. 동시에 하려는 둘을 차례로 세운다. */
 export async function readInstance(q: Queryable, opts: { lock?: boolean } = {}): Promise<Instance> {
   const { rows } = await q.query<
     Pick<Instance, 'completed' | 'adopted' | 'policy'> & { hash: Buffer | null; expires_at: Date; expired: boolean }
@@ -58,6 +58,18 @@ export async function readInstance(q: Queryable, opts: { lock?: boolean } = {}):
   if (!row) throw new Error('core.instance의 줄이 없습니다. 지우면 첫 설정이 다시 열릴 수 있어 시작하지 않습니다.')
   const key = row.hash ? { hash: row.hash, expiresAt: row.expires_at, expired: row.expired } : null
   return { completed: row.completed, adopted: row.adopted, policy: row.policy, key }
+}
+
+/**
+ * 수단을 더하거나 빼는 트랜잭션이 **맨 먼저** 부른다. 커밋할 때까지 방식이 바뀌지 않게 붙든다.
+ * 방식을 바꾸는 명령과 엇갈리면, 필수인 서버에 비밀번호만으로 열리는 계정이 남는다. 늘 이 줄을 먼저 잠가야 서로 기다리다 멈추지 않는다.
+ */
+export async function holdPolicy(client: pg.ClientBase): Promise<SignInPolicy> {
+  return (await client.query('SELECT sign_in_policy AS policy FROM core.instance FOR SHARE')).rows[0].policy
+}
+
+export async function setPolicy(q: Queryable, policy: SignInPolicy): Promise<void> {
+  await q.query('UPDATE core.instance SET sign_in_policy = $1', [policy])
 }
 
 /** 앞의 키를 밀어낸다. 첫 설정이 끝났으면 아무것도 하지 않고 false. */
@@ -117,6 +129,27 @@ export async function setSecondFactor(q: Queryable, userId: string, on: boolean)
   )
 }
 
+/** 패스키는 있지만 2단계 인증이 꺼진 계정을 모두 켠다. 지금 주소에서 쓸 수 있는 패스키만 센다. 못 쓰는 것으로 켜면 아무도 들어가지 못한다. */
+export async function turnOnWithPasskeys(client: pg.ClientBase, rpId: string): Promise<void> {
+  const { rows } = await client.query<{ id: string }>(
+    `SELECT id FROM core."user" u WHERE NOT second_factor
+       AND EXISTS (SELECT FROM core.passkey p WHERE p.user_id = u.id AND p.rp_id = $1) ORDER BY id FOR UPDATE`,
+    [rpId],
+  )
+  for (const { id } of rows) await setSecondFactor(client, id, true)
+}
+
+export type AccountFactors = { username: string; secondFactor: boolean; recoveryCodes: number }
+
+export async function listFactors(q: Queryable): Promise<AccountFactors[]> {
+  const { rows } = await q.query<AccountFactors>(
+    `SELECT username, second_factor AS "secondFactor",
+       (SELECT count(*)::int FROM core.recovery_code c WHERE c.user_id = u.id) AS "recoveryCodes"
+     FROM core."user" u ORDER BY username`,
+  )
+  return rows
+}
+
 /** 이미 있으면 이름을 바꾸지 않는다. */
 export async function insertDefaultOrganization(q: Queryable, name: string): Promise<void> {
   await q.query('INSERT INTO core.organization (id, slug, name) VALUES ($1, $2, $3) ON CONFLICT (id) DO NOTHING', [
@@ -171,6 +204,11 @@ export async function findById(q: Queryable, id: string, opts: { lock?: boolean 
 /** `keep`이 있으면 그 세션만 남긴다. */
 export async function deleteSessions(q: Queryable, userId: string, keep?: string): Promise<void> {
   await q.query('DELETE FROM core.session WHERE user_id = $1 AND id IS DISTINCT FROM $2::uuid', [userId, keep ?? null])
+}
+
+/** 2단계 인증을 거치지 않은 세션을 모두 끊는다. */
+export async function deleteWeakSessions(q: Queryable): Promise<void> {
+  await q.query('DELETE FROM core.session WHERE NOT second_factor')
 }
 
 /** 그 사람에게 앞에 낸 링크를 밀어낸다. */

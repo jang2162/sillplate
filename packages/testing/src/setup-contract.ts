@@ -367,6 +367,26 @@ export async function checkSetupContract(target: SetupContractTarget): Promise<s
       await expectSecondStep(await recoverWith())
       const reply = await recoverWith('--reset-2fa')
       expect(reply.json.status === 'signed_in', `2단계 인증이 지워지지 않았습니다: ${reply.text}`)
+      known = jar(reply.cookies)
+    })
+
+    await step('로그인 방식을 바꾸면 도는 서버가 따른다', async () => {
+      const policy = (...args: string[]) => target.run(['admin', 'sign-in-policy', ...args])
+      const shown = await policy('password-and-second-factor')
+      expect(singleAccount || shown.includes('contract-owner'), '아직 등록하지 않은 계정의 이름을 보이지 않습니다')
+      const until = Date.now() + 10_000
+      let status = 200
+      while (status !== 401 && Date.now() < until) {
+        status = (await session(known)).status
+        if (status !== 401) await new Promise((resolve) => setTimeout(resolve, 250))
+      }
+      expect(status === 401, '2단계 인증을 거치지 않은 세션이 10초 뒤에도 통합니다')
+      const reply = await signIn(PASSWORDS[2], known)
+      expect(reply.json.status === 'second_factor_setup_required', `등록을 요구하지 않습니다: ${reply.text}`)
+      expectProblem(await session(jar(reply.cookies)), 401, 'unauthenticated')
+      await policy('password')
+      const back = await signIn(PASSWORDS[2], known)
+      expect(back.json.status === 'signed_in', `비밀번호만으로 로그인되지 않습니다: ${back.text}`)
     })
   }
 

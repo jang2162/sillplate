@@ -41,6 +41,7 @@ docker compose logs app                                                  # `/set
 docker compose run --rm --no-deps app setup key                          # 새 링크. 앞의 것은 무효가 된다
 docker compose run --rm --no-deps app admin reset-link <사용자 이름>     # 비밀번호를 잃었을 때
 docker compose run --rm --no-deps app admin reset-link <사용자 이름> --reset-2fa    # 인증 기기와 복구 코드까지 잃었을 때
+docker compose run --rm --no-deps app admin sign-in-policy password-and-second-factor    # 모든 계정에 2단계 인증을 요구할 때
 ```
 
 - **프록시 뒤에 두면 `.env`의 `TRUST_PROXY`에 그 주소나 대역을 적습니다.** 빠뜨리면 모든 사람이 프록시의 주소 하나로 보여, 남이 틀린 비밀번호로 다른 사람의 새 브라우저까지 막을 수 있습니다. 서버의 로그와 `preflight.sh`가 경고합니다. 막혀도 `admin reset-link`는 됩니다.

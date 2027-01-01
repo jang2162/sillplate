@@ -325,6 +325,29 @@ describe('useSignIn', () => {
     expect(onDone).toHaveBeenCalledExactlyOnceWith(USER, { recoveryCodesLeft: 3 })
   })
 
+  it('shows new recovery codes to somebody who has none left', async () => {
+    const codes = ['7KQ2M-9TX4C-HB6RN']
+    const newRecoveryCodes = vi.fn(async () => codes)
+    const { result, onDone } = start({ signInWithPasskey: async () => ({ ...SIGNED_IN, recoveryCodesLeft: 0 }), newRecoveryCodes })
+    await act(() => result.current.signInWithPasskey())
+    expect(result.current).toMatchObject({ step: 'recovery_codes', recoveryCodes: codes, busy: false })
+    expect(onDone).not.toHaveBeenCalled()
+    act(() => result.current.finish())
+    expect(onDone).toHaveBeenCalledExactlyOnceWith(USER, { recoveryCodesLeft: null })
+  })
+
+  it('lets the person in when the codes could not be made, and does not count codes nobody used', async () => {
+    const failing = start({
+      signInWithPasskey: async () => ({ ...SIGNED_IN, recoveryCodesLeft: 0 }),
+      newRecoveryCodes: () => fail('offline'),
+    })
+    await act(() => failing.result.current.signInWithPasskey())
+    expect(failing.onDone).toHaveBeenCalledExactlyOnceWith(USER, { recoveryCodesLeft: 0 })
+    const plenty = start({ signInWithPasskey: async () => ({ ...SIGNED_IN, recoveryCodesLeft: 10 }) })
+    await act(() => plenty.result.current.signInWithPasskey())
+    expect(plenty.onDone).toHaveBeenCalledExactlyOnceWith(USER, { recoveryCodesLeft: null })
+  })
+
   it('asks for the password again when the second step took too long', async () => {
     const { result } = start({ signIn: async () => asks('totp'), secondStep: () => fail('sign_in_expired') })
     await act(() => result.current.submitPassword({ login: 'mina', password: 'x' }))
@@ -498,7 +521,15 @@ describe('useConfirmation', () => {
 
 describe('useSecurity', () => {
   it('keeps what it knows while it asks again', async () => {
-    const before: SecurityOverview = { required: false, confirmed: true, addable: ['totp'], totp: null, recoveryCodesLeft: 0, passkeys: [] }
+    const before: SecurityOverview = {
+      required: false,
+      enabled: false,
+      confirmed: true,
+      addable: ['totp'],
+      totp: null,
+      recoveryCodesLeft: 0,
+      passkeys: [],
+    }
     const security = vi
       .fn<AuthClient['security']>()
       .mockImplementationOnce(() => fail('offline'))

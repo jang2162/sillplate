@@ -462,7 +462,7 @@ function SetupForm({ config }: { config: AuthPageConfig }) {
 
 function SignInForm() {
   const signIn = useSignIn({ client: auth, onDone: (user) => enter(user) })
-  // signIn.step: 'password' | 'second_factor' | 'recovery_code' | 'enroll'
+  // signIn.step: 'password' | 'second_factor' | 'recovery_code' | 'enroll' | 'recovery_codes'
   // signIn.submitPassword({ login, password }), signIn.busy, signIn.error
 }
 ```
@@ -483,6 +483,7 @@ createAuth({ …, secondFactor: { encryptionKeys: config.SECRET_ENCRYPTION_KEYS 
 | 화면 | 쓰는 것 |
 | --- | --- |
 | 로그인의 코드 입력, 복구 코드 | `useSignIn`의 `second_factor`, `recovery_code` 단계. `signIn.methods`에 있는 것만 그린다 |
+| 로그인 뒤의 복구 코드 보기 | `useSignIn`의 `recovery_codes` 단계. 코드가 하나도 남지 않은 사람에게 새로 발급한 `signIn.recoveryCodes`를 보이고 `signIn.finish`를 부른다 |
 | 등록(로그인과 첫 설정의 `enroll` 단계) | `useEnrollment({ methods, onDone, onExpired })`. 인증 앱의 QR 코드와 복구 코드 보기까지 |
 | 첫 설정 뒤의 패스키 권유 | `useEnrollment({ methods: ['passkey'], … })`. `auth.supportsPasskeys()`가 참일 때만 |
 | 계정 보안 | `useSecurity`와 `useConfirmation` |
@@ -500,6 +501,8 @@ const enrollment = useEnrollment({ methods: ['totp', 'passkey'], client: confirm
 - **패스키를 부르는 함수는 버튼을 누른 처리 안에서 바로 부르세요.** 앞에 다른 요청을 기다리면 브라우저가 창을 열지 않을 수 있습니다.
 - 인증 앱의 QR 코드는 앱이 `totp.uri`로 그립니다. 화면 안에서 그리세요. 주소에 비밀값이 들어 있어 바깥의 QR 서비스로 보내면 안 됩니다.
 - 로그인 화면의 패스키 버튼은 `config.methods`에 `passkey`가 있고 `auth.supportsPasskeys()`가 참일 때 그립니다.
+- **첫 설정을 마친 서버의 로그인 방식은 `<서비스> admin sign-in-policy password-and-second-factor`로 바꿉니다.** 다시 켜지 않아도 로그인에는 바로, 이미 있는 세션에는 10초 안에 적용됩니다. 2단계 인증을 거치지 않은 로그인은 모두 끊깁니다. 명령이 보이는 계정은 바로 로그인해 등록하게 하세요. 그 전에는 비밀번호를 아는 사람이 먼저 등록할 수 있습니다.
+- 인증 앱을 빼도 패스키가 남아 있으면 2단계 인증은 켜진 채입니다. 계정 보안 화면은 `overview.enabled`로 알립니다.
 - **비밀번호를 서버에 보내는 CLI는 2단계 인증을 켠 계정으로 로그인하지 못합니다.** 답의 `status`가 `signed_in`이 아니면 웹에서 만든 토큰을 쓰라고 알리세요. 200만 보고 로그인된 것으로 여기면 안 됩니다.
 - `PUBLIC_URL`의 호스트를 바꾸면 등록한 패스키를 쓸 수 없습니다. 서버가 뜰 때 경고합니다.
 - `SECRET_ENCRYPTION_KEYS`를 바꿀 때는 새 키를 앞에 더하고 옛 키를 남기세요. 옛 키를 지우면 인증 앱의 코드가 통하지 않습니다.

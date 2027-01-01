@@ -29,7 +29,7 @@ export type SignedIn = {
   user: SessionUser
   /** 이 등록으로 2단계 인증이 켜졌을 때만. 다시 볼 수 없다. */
   recoveryCodes?: string[] | null
-  /** 복구 코드로 들어왔을 때만. */
+  /** 2단계 인증을 켠 계정일 때만. 0이면 화면이 새로 발급해 보인다. */
   recoveryCodesLeft?: number
 }
 
@@ -37,6 +37,8 @@ export type SignedIn = {
 export type SecurityOverview<Time = string> = {
   /** 이 서버는 2단계 인증이 필수다. 마지막 수단은 뺄 수 없다. */
   required: boolean
+  /** 비밀번호만으로는 들어올 수 없는 계정이다. 비밀번호만 쓰는 서버의 패스키는 켜지 않는다. */
+  enabled: boolean
   /** 본인임을 확인한 지 10분이 안 됐다. 아니면 바꾸기 전에 `POST /api/auth/confirm`이 필요하다. */
   confirmed: boolean
   addable: FactorMethod[]

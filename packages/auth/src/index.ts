@@ -2,7 +2,7 @@ export { authConfig } from './config.ts'
 export type { AuthValues } from './config.ts'
 export { authGrants, authSource } from './source.ts'
 export { createAuth } from './auth.ts'
-export type { Auth, AuthEvent, AuthOptions, AuthResponse, AuthRoute, PreviousLogin, SetupAnswer } from './auth.ts'
+export type { Auth, AuthEvent, AuthOptions, AuthResponse, AuthRoute, PreviousLogin, SetupAnswer, SignInPolicyReport } from './auth.ts'
 export type {
   FactorMethod,
   PublicAuthConfig,

@@ -61,7 +61,7 @@ ADR-0002 「감사 로그 대상」에 더해 아래를 기록한다.
 |---|---|
 | 인증 | `auth.login_succeeded`, `auth.login_failed`, `auth.mfa_enrolled`, `auth.mfa_removed`, `auth.mfa_requested`, `auth.passkey_added`, `auth.session_revoked` |
 | 조직·멤버 | `org.updated`, `org.deleted`, `org.restored`, `org.ownership_transferred`, `member.invited`, `member.added`, `member.removed`, `member.role_changed`, `member.deactivated` |
-| 보안 설정 | `security_policy.updated`, `sso.connection_created`, `sso.connection_updated`, `scim.token_rotated`, `domain.verified` |
+| 보안 설정 | `auth.sign_in_policy_changed`, `security_policy.updated`, `sso.connection_created`, `sso.connection_updated`, `scim.token_rotated`, `domain.verified` |
 | 접근 수단 | `api_key.created`, `api_key.revoked`, `webhook.endpoint_created` |
 | 데이터 | `data.exported`, `data.imported`, `audit_log.exported` |
 | 운영자 | `operator.impersonation_started`, `operator.impersonation_ended` |

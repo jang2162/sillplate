@@ -4,7 +4,7 @@ import { problems } from '@sillplate/http'
 import type pg from 'pg'
 import { z } from 'zod'
 import type { AuthEvent, AuthResponse, AuthRoute } from './auth.ts'
-import type { FactorMethod, SecondFactorMethod, SecurityOverview } from './contract.ts'
+import type { FactorMethod, SecondFactorMethod, SecurityOverview, SignInPolicy } from './contract.ts'
 import type { Client, StoredSession } from './engine.ts'
 import { createRecoveryCode, hashRecoveryCode } from './key.ts'
 import { CodeLimiter } from './limits.ts'
@@ -24,6 +24,7 @@ const CHALLENGE_MS = 5 * 60_000
 /** 보안 설정은 본인임을 확인한 지 이만큼 안에만 바꾼다. */
 const CONFIRMED_MS = 10 * 60_000
 const RECOVERY_CODES = 10
+export const REQUIRED: SignInPolicy = 'password_and_second_factor'
 
 /** 로그인한 것으로 본 근거. `password`와 `previous_cookie`는 2단계 인증이 필요한 계정을 열지 못한다. */
 export type Proof = 'password' | 'previous_cookie' | SecondFactorMethod
@@ -43,8 +44,10 @@ type Deps = {
   emit(action: AuthEvent['action'], user: AuthEvent['user'], request?: AuthRequest, more?: Partial<AuthEvent>): Promise<void>
   /** 세션 쿠키로 로그인한 사람. 없으면 null. */
   authenticate(request: AuthRequest): Promise<WithCookies<StoredSession | null>>
-  /** 모든 계정이 2단계 인증을 거쳐야 하는 서버인가. */
+  /** 모든 계정이 2단계 인증을 거쳐야 하는 서버인가. 10초까지 늦을 수 있다. */
   required(): boolean
+  /** 로그인 방식을 지금 다시 읽는다. */
+  refreshPolicy(): Promise<unknown>
   /** 세션을 만들고 로그인을 끝낸다. */
   complete(
     request: AuthRequest,
@@ -191,9 +194,7 @@ export function createSecondFactor(deps: Deps) {
     deps.assertSafeTransport(request)
     const account = await readStep(request)
     if (!account) throw signInExpired()
-    const proof = await proveCode(request, account, parse(codeBody, request.body))
-    const left = proof === 'recovery_code' ? { recoveryCodesLeft: await store.countRecoveryCodes(pool, account.id) } : {}
-    return deps.complete(request, account, proof, left)
+    return deps.complete(request, account, await proveCode(request, account, parse(codeBody, request.body)))
   }
 
   async function passkeySignIn(request: AuthRequest): Promise<AuthResponse> {
@@ -227,6 +228,7 @@ export function createSecondFactor(deps: Deps) {
    */
   async function whoMayAdd(request: AuthRequest) {
     if ((await deps.authenticate(request)).value) return requireConfirmed(request)
+    await deps.refreshPolicy()
     const account = await readStep(request)
     if (!account || !deps.required() || !(await mayEnroll(pool, account))) throw problems.unauthenticated()
     deps.assertSafeTransport(request)
@@ -246,11 +248,12 @@ export function createSecondFactor(deps: Deps) {
     save: (client: pg.PoolClient) => Promise<void>,
   ): Promise<AuthResponse> {
     const { session, userId } = actor
-    const turnsOn = method === 'totp' || deps.required()
     const { account, recoveryCodes } = await store.inTransaction(pool, async (client) => {
+      const required = (await store.holdPolicy(client)) === REQUIRED
+      const turnsOn = method === 'totp' || required
       const locked = await store.findById(client, userId, { lock: true })
       // 등록 화면을 연 뒤에 다른 사람이 먼저 등록했을 수 있다.
-      if (!locked || (!session && !(await mayEnroll(client, locked)))) throw problems.unauthenticated()
+      if (!locked || (!session && !(required && (await mayEnroll(client, locked))))) throw problems.unauthenticated()
       await save(client)
       if (!turnsOn) return { account: locked, recoveryCodes: null }
       const fresh = locked.secondFactor ? null : Array.from({ length: RECOVERY_CODES }, createRecoveryCode)
@@ -280,11 +283,13 @@ export function createSecondFactor(deps: Deps) {
   ): Promise<AuthResponse> {
     const { session, cookies, userId } = await requireConfirmed(request)
     await store.inTransaction(pool, async (client) => {
+      const required = (await store.holdPolicy(client)) === REQUIRED
       const account = (await store.findById(client, userId, { lock: true }))!
       if (!(await drop(client, userId))) throw problems.notFound()
-      const { totp, any } = await factorsOf(client, userId)
-      if (deps.required() && !any) throw lastFactor()
-      if (!deps.required() && account.secondFactor && !totp) {
+      const { any } = await factorsOf(client, userId)
+      if (required && !any) throw lastFactor()
+      // 하나라도 남으면 켜진 채로 둔다. 둘 가운데 하나를 뺐을 뿐인데 말없이 비밀번호만으로 열리면 안 된다.
+      if (account.secondFactor && !any) {
         await store.setSecondFactor(client, userId, false)
         await store.replaceRecoveryCodes(client, userId, [])
       }
@@ -399,8 +404,10 @@ export function createSecondFactor(deps: Deps) {
     const { value: session, cookies } = await deps.authenticate(request)
     if (!session) throw problems.unauthenticated()
     const { totp, passkeys } = await factorsOf(pool, session.user.id)
+    const enabled = (await store.findById(pool, session.user.id))?.secondFactor === true
     const body: SecurityOverview<Date> = {
       required: deps.required(),
+      enabled,
       confirmed: isConfirmed(session),
       addable,
       totp: totp && { createdAt: totp.createdAt },
@@ -459,6 +466,14 @@ export function createSecondFactor(deps: Deps) {
       await store.deletePasskeys(client, userId)
       await store.replaceRecoveryCodes(client, userId, [])
       await store.setSecondFactor(client, userId, false)
+    },
+    /**
+     * 필수로 바꾸는 트랜잭션에서. 패스키만 등록했던 계정을 켜고, 2단계 인증을 거치지 않은 세션을 끊는다.
+     * 그 계정의 복구 코드는 여기서 만들지 않는다. 본 사람이 없는 코드가 된다. 다음 로그인 때 본인에게 보인다.
+     */
+    async requireOfEverybody(client: pg.ClientBase): Promise<void> {
+      await store.turnOnWithPasskeys(client, rpId)
+      await store.deleteWeakSessions(client)
     },
     /** 로그인 화면에 패스키 버튼을 둘지. 등록한 사람이 하나라도 있으면 보인다. */
     passkeysInUse: async () => ceremonies.usable && (await store.summarizePasskeys(pool, rpId)).here,

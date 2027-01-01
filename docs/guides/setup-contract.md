@@ -116,15 +116,17 @@ mintage-stamp의 초기 설정이 필요합니다.
 
 | 요청 | 본문 | 성공 |
 | --- | --- | --- |
-| `POST /api/auth/sign-in/second-factor` | `{ "code" }` 또는 `{ "recoveryCode" }` | 200 `{ "status": "signed_in", "user" }`와 세션 쿠키. 복구 코드였으면 `recoveryCodesLeft`도 |
+| `POST /api/auth/sign-in/second-factor` | `{ "code" }` 또는 `{ "recoveryCode" }` | 200 `{ "status": "signed_in", "user" }`와 세션 쿠키. 2단계 인증을 켠 계정이면 남은 복구 코드의 수 `recoveryCodesLeft`도 |
 | `POST /api/auth/passkeys/sign-in/options` | 없음 | 200 `{ "options", "state" }`. 누구에게나 같은 답이다 |
-| `POST /api/auth/passkeys/sign-in` | `{ "state", "response" }` | 200 `{ "status": "signed_in", "user" }`와 세션 쿠키. 비밀번호 없이도, 둘째 단계에서도 쓴다 |
+| `POST /api/auth/passkeys/sign-in` | `{ "state", "response" }` | 위와 같다. 비밀번호 없이도, 둘째 단계에서도 쓴다 |
+
+**`recoveryCodesLeft`가 0이면 화면이 바로 `POST /api/auth/recovery-codes`를 불러 새 코드를 보입니다.** 마지막 코드를 썼거나, 패스키만 등록한 뒤에 서버가 2단계 인증을 필수로 바꾼 사람입니다. 기기를 잃으면 들어올 길이 없습니다.
 
 로그인한 사람의 보안 설정입니다.
 
 | 요청 | 본문 | 성공 |
 | --- | --- | --- |
-| `GET /api/auth/security` | | 200 `{ "required", "confirmed", "addable", "totp", "recoveryCodesLeft", "passkeys" }` |
+| `GET /api/auth/security` | | 200 `{ "required", "enabled", "confirmed", "addable", "totp", "recoveryCodesLeft", "passkeys" }`. `enabled`는 비밀번호만으로는 들어올 수 없는 계정인지다 |
 | `POST /api/auth/confirm` | `{ "password" }`에, 2단계 인증을 켰으면 `code`나 `recoveryCode`. 또는 `{ "passkey": { "state", "response" } }` | 204. 10분 동안 아래를 할 수 있다 |
 | `POST /api/auth/totp/setup` | 없음 | 200 `{ "secret", "uri", "state", "expiresAt" }`. 아직 켜지지 않았다 |
 | `POST /api/auth/totp` | `{ "state", "code" }` | 200 `{ "status": "signed_in", "user", "recoveryCodes" }`. 있던 인증 앱은 바뀐다 |
@@ -135,6 +137,7 @@ mintage-stamp의 초기 설정이 필요합니다.
 | `POST /api/auth/recovery-codes` | 없음 | 200 `{ "recoveryCodes" }`. 앞의 코드는 모두 못 쓴다 |
 
 - **`recoveryCodes`는 2단계 인증이 켜질 때만 오고 다시 볼 수 없습니다.** 이미 켜져 있었거나 켜지지 않았으면 `null`입니다. 화면은 이것을 보이기 전에 다른 곳으로 넘어가지 않습니다.
+- 수단을 빼도 다른 수단이 남아 있으면 2단계 인증은 켜진 채입니다. 마지막 수단을 뺄 때만 꺼집니다.
 - `state`는 서버가 만든 글자입니다. 화면은 읽지 않고 그대로 돌려보냅니다. 인증 앱 등록은 30분, 패스키는 5분 동안 통합니다.
 - `options`와 `response`는 WebAuthn의 JSON 꼴입니다. 바이트는 base64url입니다.
 - 복구 코드는 키와 같은 글자 15개(75비트)를 5글자씩 `-`로 이은 것입니다. 받을 때 맞추는 법과 저장하는 법도 키와 같습니다.
@@ -236,6 +239,9 @@ React로 그리는 화면은 `@sillplate/auth/react`가 이 셋을 지킵니다.
 | `<서비스> admin list` | 계정의 이름과 역할을 보인다. 관리자가 먼저다 |
 | `<서비스> admin grant <사용자 이름>` | 있는 계정을 관리자로 한다 |
 | `<서비스> admin reset-link <사용자 이름> [--reset-2fa]` | 복구 링크를 출력한다. 앞에 낸 링크는 무효가 된다. `--reset-2fa`면 그 링크를 **쓸 때** 인증 앱, 복구 코드, 패스키를 모두 지운다 |
+| `<서비스> admin sign-in-policy [password\|password-and-second-factor]` | 로그인 방식을 보이거나 바꾼다. 필수인 서버에서는 아직 등록하지 않은 계정과 복구 코드가 없는 계정의 이름도 보인다. `secondFactors`가 빈 서버에는 없어도 된다 |
+
+**로그인 방식을 바꾸면 도는 서버가 다시 켜지 않아도 따릅니다.** 로그인에는 바로, 이미 있는 세션에는 10초 안에 적용됩니다. 서버가 여러 대여도 같습니다. 필수로 바꾸면 2단계 인증을 거치지 않은 세션을 받지 않습니다. 비밀번호로 바꿔도 이미 켠 계정은 계속 두 단계를 거칩니다.
 
 계정이 하나뿐인 서버는 `setup key`와 사용자 이름 없는 `admin reset-link`만 있으면 됩니다.
 

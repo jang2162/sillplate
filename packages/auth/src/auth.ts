@@ -23,7 +23,7 @@ import {
   readCookie,
 } from './request.ts'
 import type { AuthRequest } from './request.ts'
-import { createSecondFactor } from './second-factor.ts'
+import { createSecondFactor, REQUIRED } from './second-factor.ts'
 import type { Proof } from './second-factor.ts'
 import * as store from './store.ts'
 import type { PasswordFormat, SecondFactorOptions, Session, WithCookies } from './types.ts'
@@ -65,6 +65,8 @@ export type AuthEvent = {
     | 'auth.passkey_added'
     | 'auth.passkey_removed'
     | 'auth.recovery_codes_replaced'
+    /** 명령으로 바꿨다. `user`는 null이다. */
+    | 'auth.sign_in_policy_changed'
   outcome: 'success' | 'failure' | 'denied'
   /** 계정을 모르면 null이다. 로그인 칸에 비밀번호를 친 것일 수 있어 친 글자는 싣지 않는다. */
   user: { id: string; username: string } | null
@@ -72,6 +74,8 @@ export type AuthEvent = {
   method?: 'password' | SecondFactorMethod
   /** `account_recovered`에서 2단계 인증까지 지웠는지. */
   secondFactorReset?: boolean
+  /** `sign_in_policy_changed`에서. */
+  signInPolicy?: { before: SignInPolicy; after: SignInPolicy }
   address?: string
   userAgent?: string
 }
@@ -113,6 +117,8 @@ export type AuthResponse = { status: number; headers: Record<string, string>; co
 export type AuthRoute = { method: 'GET' | 'POST'; path: string; handle(request: AuthRequest): Promise<AuthResponse> }
 
 const SINGLE_USERNAME = 'owner'
+/** 명령은 다른 프로세스에서 돈다. 로그인 방식을 이만큼만 기억하고 다시 읽는다. 세션을 만드는 자리는 기억한 것을 쓰지 않는다. */
+const POLICY_MS = 10_000
 const MAX_LOGIN_PASSWORD = 1024
 
 const setupCompleted = () => problems.conflict({ reason: 'setup_completed', detail: 'The first setup is already done.' })
@@ -130,6 +136,12 @@ const setupBody = z.object({
   password: text,
   options: z.unknown().optional(),
 })
+
+export type SignInPolicyReport = {
+  policy: SignInPolicy
+  /** 이름 차례. `secondFactor`가 꺼진 계정은 필수인 서버에서 비밀번호를 아는 사람이 먼저 등록할 수 있다. */
+  accounts: { username: string; secondFactor: boolean; recoveryCodes: number }[]
+}
 
 export type Auth = {
   /** 어댑터가 다는 `/api/auth/*`. */
@@ -160,6 +172,13 @@ export type Auth = {
   listAccounts(): Promise<{ username: string; role: 'admin' | 'user'; createdAt: Date }[]>
   /** `admin grant` 명령. */
   grantAdmin(username: string): Promise<void>
+  /** `admin sign-in-policy` 명령. 지금의 로그인 방식과 계정마다의 2단계 인증. 첫 설정 전이면 `CommandError`를 던진다. */
+  signInPolicy(): Promise<SignInPolicyReport>
+  /**
+   * 첫 설정에서 고른 로그인 방식을 바꾼다. 도는 서버의 로그인에는 바로, 이미 있는 세션에는 10초 안에 적용된다.
+   * 필수로 바꾸면 2단계 인증을 거치지 않은 세션이 끊기고, 패스키만 등록했던 계정이 켜진다. 비밀번호로 바꿔도 이미 켠 계정은 그대로다.
+   */
+  setSignInPolicy(policy: SignInPolicy): Promise<SignInPolicyReport & { changed: boolean }>
   /** `admin reset-link` 명령과, 다른 관리자가 화면에서 만드는 링크. 앞에 낸 링크는 무효가 된다. 계정이 하나면 이름을 뺄 수 있다. */
   createRecoveryLink(
     username?: string,
@@ -197,15 +216,22 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
   // 한 번 끝난 첫 설정은 다시 열리지 않으므로 끝난 것만 기억한다.
   let completed = cloud
   let policy: SignInPolicy = 'password'
-  const instanceState = async (): Promise<store.Instance> => {
-    if (completed) return { completed: true, adopted: false, policy, key: null }
+  let policyReadAt = 0
+  const remember = (read: SignInPolicy) => {
+    policy = read
+    policyReadAt = Date.now()
+  }
+  const instanceState = async ({ fresh = false } = {}): Promise<store.Instance> => {
+    const known = { completed: true, adopted: false, policy, key: null }
+    // 시계가 뒤로 가도 기억이 늘어나지 않게 절댓값으로 본다.
+    if (cloud || (completed && !fresh && Math.abs(Date.now() - policyReadAt) < POLICY_MS)) return known
     const instance = await store.readInstance(pool)
-    policy = instance.policy
-    completed = instance.completed
+    remember(instance.policy)
+    completed ||= instance.completed
     return instance
   }
 
-  const requiresSecondFactor = () => policy === 'password_and_second_factor'
+  const requiresSecondFactor = () => policy === REQUIRED
 
   const clientOf = (request: AuthRequest) => ({
     cookie: header(request, 'cookie'),
@@ -343,7 +369,7 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
       const options = (answers?.success ? answers.data : {}) as z.output<S>
       return finishSetup(client, { username, passwordHash, organizationName, policy: chosen!, options })
     })
-    policy = chosen!
+    remember(chosen!)
     completed = true
     await emit('auth.setup_completed', { id: userId, username }, request)
     const account = (await store.findById(pool, userId))!
@@ -372,13 +398,14 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
   ): Promise<AuthResponse> {
     const cookies = await openSession(request, account, proof)
     if (record) await emit('auth.login_succeeded', { id: account.id, username: account.username }, request, { method: proof })
+    const left = account.secondFactor ? { recoveryCodesLeft: await store.countRecoveryCodes(pool, account.id) } : {}
     const { id, username, name, email, role } = account
     const user: SessionUser = { id, username, name, email: realEmail(email), role }
     return {
       status: 200,
       headers: NO_STORE,
       cookies: [...cookies, rememberBrowser(id), ...second.clearStep(request)],
-      body: { status: 'signed_in', user, ...more },
+      body: { status: 'signed_in', user, ...left, ...more },
     }
   }
 
@@ -407,7 +434,7 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
       throw invalidCredentials()
     }
     attempt.release()
-    await instanceState() // 서버가 막 떠서 정책을 아직 읽지 않았을 수 있다.
+    await instanceState({ fresh: true }) // 명령이 방금 바꿨거나, 서버가 막 떠서 아직 읽지 않았을 수 있다.
     return second.needs(account) ? second.nextStep(request, account) : complete(request, account, 'password')
   }
 
@@ -417,6 +444,7 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
   async function adoptSession(request: AuthRequest): Promise<WithCookies<StoredSession | null>> {
     const userId = await opts.previous?.sessions?.find(request)
     const account = userId ? await store.findById(pool, userId) : null
+    await instanceState({ fresh: true }) // `signIn`과 같은 까닭.
     // 옛 로그인은 2단계 인증을 묻지 않았다. 필요한 사람은 다시 로그인한다.
     if (!account || second.needs(account)) return { value: null, cookies: [] }
     const cookies = await openSession(request, account, 'previous_cookie')
@@ -427,8 +455,8 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
   async function currentSession(request: AuthRequest): Promise<WithCookies<StoredSession | null>> {
     const client = clientOf(request)
     const found = await engine.readSession(client)
-    await instanceState() // `signIn`과 같은 까닭.
-    // 만드는 곳뿐 아니라 읽는 곳에서도 본다. 앞 버전으로 되돌린 동안 비밀번호만으로 만들어진 세션이 살아남지 않게 한다.
+    await instanceState()
+    // 만드는 곳뿐 아니라 읽는 곳에서도 본다. 앞 버전으로 되돌린 동안이나 방식을 바꾸는 순간에 비밀번호만으로 만들어진 세션이 살아남지 않게 한다.
     if (found.value && (found.value.needsSecondFactor || requiresSecondFactor()) && !found.value.secondFactor)
       return { value: null, cookies: [] }
     if (found.value || !client.cookie || !opts.previous?.sessions) return found
@@ -538,6 +566,7 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
     emit,
     authenticate,
     required: requiresSecondFactor,
+    refreshPolicy: () => instanceState({ fresh: true }),
     complete,
     checkPassword,
     endSessions,
@@ -598,6 +627,11 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
     }
     const instance = await instanceState()
     if (!instance.completed && !instance.adopted) throw problems.unauthenticated()
+  }
+
+  const setupFirst = () => new CommandError('초기 설정을 먼저 마치세요. 로그인 방식은 초기 설정에서 고릅니다.')
+  const assertOwnPolicy = () => {
+    if (cloud) throw new CommandError('cloud에는 서버 전체의 로그인 방식이 없습니다.')
   }
 
   const link = (page: 'setup' | 'recover', key: string) => `${publicUrl}/${page}#${key}`
@@ -706,6 +740,32 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
       const { id, username: name } = await requireAccount(username)
       await pool.query(`UPDATE core."user" SET role = 'admin', updated_at = now() WHERE id = $1`, [id])
       await emit('auth.admin_granted', { id, username: name })
+    },
+
+    async signInPolicy() {
+      assertOwnPolicy()
+      const { completed: done } = await instanceState({ fresh: true })
+      if (!done) throw setupFirst()
+      return { policy, accounts: await store.listFactors(pool) }
+    },
+
+    async setSignInPolicy(next) {
+      assertOwnPolicy()
+      if (next === REQUIRED && !second.offered)
+        throw new CommandError(
+          '이 서비스에는 2단계 인증을 등록하는 화면이 없습니다. 필수로 바꾸면 아무도 로그인할 수 없어 바꾸지 않았습니다.',
+        )
+      const before = await store.inTransaction(pool, async (client) => {
+        const instance = await store.readInstance(client, { lock: true })
+        if (!instance.completed) throw setupFirst()
+        await store.setPolicy(client, next)
+        if (next === REQUIRED) await second.requireOfEverybody(client)
+        return instance.policy
+      })
+      remember(next)
+      const changed = before !== next
+      if (changed) await emit('auth.sign_in_policy_changed', null, undefined, { signInPolicy: { before, after: next } })
+      return { policy: next, changed, accounts: await store.listFactors(pool) }
     },
 
     async createRecoveryLink(username, { resetSecondFactor = false } = {}) {

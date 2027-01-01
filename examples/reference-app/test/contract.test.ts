@@ -86,7 +86,8 @@ it('the running app keeps the first-setup contract and exports no secret', async
     protectedPaths: ['/api/v1/hello'],
   })
   expect(checked).toContain('2단계 인증을 켜면 비밀번호만으로 열리지 않는다')
-  expect(checked.length).toBeGreaterThanOrEqual(20)
+  expect(checked).toContain('로그인 방식을 바꾸면 도는 서버가 따른다')
+  expect(checked.length).toBeGreaterThanOrEqual(21)
 
   // 트레이스는 끝날 때 모두 나간다.
   server.kill('SIGTERM')
