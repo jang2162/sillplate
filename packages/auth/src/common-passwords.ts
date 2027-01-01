@@ -1,177 +1,119 @@
-// 흔한 비밀번호 가운데 12글자 이상인 것(소문자). 더 짧은 것은 길이에서 걸린다.
+import { createHash } from 'node:crypto'
+
+// 흔한 비밀번호 가운데 12글자 이상인 것의 표시(소문자로 바꾼 글자의 SHA-256 앞 6바이트, base64url). 더 짧은 것은 길이에서 걸린다.
+// 원문을 싣지 않는다. 목록에는 사람의 이름과 생일로 보이는 것이 섞여 있다. 흔하지 않은 것이 겹칠 확률은 1조분의 1보다 작다.
+//
 // 출처: danielmiessler/SecLists(MIT) f79c915의 Passwords/Common-Credentials에 있는 두 목록
 // `100k-most-used-passwords-NCSC.txt`, `xato-net-10-million-passwords-100000.txt`.
-// 다시 만들기: 두 파일을 합쳐 소문자로 바꾸고, 12~128글자이면서 공백, `@`, `.`, 따옴표, 역슬래시, `$HEX[`가 없는 줄만 정렬해 겹치는 것을 뺀다.
-// 사람의 이름이나 주소로 보이는 것을 싣지 않으려고 `@`와 `.`이 든 줄을 뺐다.
-const LIST = `
-000000000000 000000000000000 00000000000000000000 010203010203 010203040506 010203040506070809 011151zangetsu
-012345678910 014702580369 01telemike01 050605rostik 05081980bija 0528325452mr 07061985nina 070793monolit 0r968ji9ufj6
-102030102030 102030405060 102030405060708090 110331rahili 111111111111 1111111111111 11111111111111 111111111111111
-11111111111111111111 1111111111zz 111122223333 111222333000 111222333444 111222333444555 111222tianya 112233112233
-112233445566 11223344556677 1122334455667788 112233445566778899 11223344556677889900 112358132134 121212121212
-1213141516171819 122333444455555 1223505sayana 123012301230 123123123123 123123123123123 123123456456 123123qweqwe
-123321123321 1233211234567 123321456654 123321qweewq 123412341234 123451234512345 123456123456 123456654321
-123456654321a 12345671234567 1234567654321 12345677654321 1234567812345678 123456782000 1234567887654321 1234567890-=
-123456789000 12345678900987654321 123456789012 1234567890123 123456789012345 1234567890123456 12345678901234567890
-1234567890987654321 1234567890abc 1234567890qaz 1234567890qw 1234567890qwe 1234567890qwer 1234567890qwert
-1234567890qwerty 1234567890qwertyuiop 1234567890zzz 123456789101 1234567891011 123456789101112 12345678910a
-123456789123 1234567891234 12345678912345 123456789123456 1234567891234567 123456789123456789 1234567892000
-123456789789 12345678987654321 123456789987 123456789987654 1234567899876543 123456789987654321 123456789aaa
-123456789abc 123456789abcd 123456789abcde 123456789asd 123456789asdf 123456789azat 123456789lol 123456789love
-123456789qaz 123456789qqq 123456789qwe 123456789qwer 123456789qwert 123456789qwerty 123456789qwertyuio
-123456789qwertyuiop 123456789zxc 123456789zxcvbnm 123456789zzz 12345678qwertyu 12345678qwertyui 1234567qwerty
-1234567qwertyu 123456abcdef 123456asdfgh 123456qwerty 123456zxcvbn 12345qwertasdfg 1234qw1234qw 1234qwerasdf
-1234qwerasdfzxcv 123abc123abc 123admin321a 123asd123asd 123ewqasdcxz 123qazwsxedc 123qwe123qwe 123qwe456asd
-123qwe456rty 123qweasdzxc 123qwerty123 123qwerty456 123qwertyuiop 125712571257d 12qw34er56ty 1302alex1994 131313131313
-1324354657687980 141312190296q 1580welcamino 159357159357 159357258456 159753159753 159753258456 159753456852
-159753852456 193570356033 193711101994a 19761968serg 198719871987 198919891989 19960610ilja 1a2a3a4a5a6a 1a2b3c4d5e6f
-1a2s3d4f5g6h 1q2w3e1q2w3e 1q2w3e4r5t6y 1q2w3e4r5t6y7 1q2w3e4r5t6y7u 1q2w3e4r5t6y7u8 1q2w3e4r5t6y7u8i
-1q2w3e4r5t6y7u8i9o 1q2w3e4r5t6y7u8i9o0p 1q2w3e4r5t6z 1qa2ws3ed4rf 1qa2ws3ed4rf5tg 1qaz1qaz1qaz 1qaz2wsx3edc
-1qaz2wsx3edc4rfv 1qaz2wsx3edc4rfv5tgb 1qazxsw23edc 1qazxsw23edcvfr4 1rus27540102 1urkilbth674 1z2x3c4v5b6n
-222222222222 2222333344445555 23176djivanfros 23wkoa0fp78dk 277rte87hryloitru 2gether4ever 30secondstomars
-31217221027711 31321dj51982 31p5wtdyg/wgq 32615948worms 3454051maksim 37gudoplfs45 41d8cd98f00b 420842084208555
-44442013vkkv 4815162342lf 4815162342lost 520love101182 541233432442 5532361cnjqrf 555555555555 555555555555555
-59382113kevinp 595490067ua1 5qwerty67890 6215mila6215 654321123456 666666666666 6666666666empulgara 6dnwch275049
-741085209630 742617000027 753951852456 777777777777 777dashuta157 8-9899578642 80633459472qw 80966095182z
-827ccb0eea8a706c4c 830928urodziny 852456852456 858877108aop 8602229096klo 89058895869cth 89063032220m 89173371487v
-89216279708a 89231243658s 89876065093rax 89semtsriuty 9121318barssuki 9508402243id 951753852456 9749676621ok
-987654321123456789 999999999999 ???????????? ??????????????? a1a2a3a4a5a6 a1b2c3d4e5f6 a1s2d3f4g5h6 aaaaaaaaaaaa
-aaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa ababagalamaga abc123456789 abc123abc123 abc123def456 abcdef123456 abcdefghijkl
-abuse_123456_abuse accessibilit admin18533362 administrato administrator ahmed_orudzhov akkolesnikov aksjdlasdakj89879
-akucintakamu akusayangkamu alejandro123 aleks-270379 aleksandrova alena_plotnikova_1995 alertemailms alertpaydoubl
-alexander123 alexdelpiero alhamdulillah alija-gatina0 allahisgreat alleniverson almaz_kiramov alpha135792468
-alteclansing amadeusptfcor amazinggrace amerikanblend ametistfatal amoremiotiamo an83546921an13 anastasija3010
-andrewjackie andrey-1983_08 andrey1412ua antananarivu antonichmeli antoshenechka antsiferova1973 antusenok_zhekonya
-anytimetoday aqwleeb_6e0pk59 arabella24630 architecture arina-sharapova-80 arividerchi_shatalov armyach-aleksandra
-arquitectura arsik-di-noxcho95 arturamirov89 asabsmelik5g asd123456789 asd123asd123 asdasd123123 asdasd12313d
-asdasdasd123 asdasdasdasd asdfasdfasdf asdfgh123456 asdfghjkl123 asdfghjkl12345 asdfghjkl456 asdfghjkl:&#39:
-asdfghjkl;&#39; asdfghjklzxcvbnm asdfqwer1234 ashishbiyani asiamarketing assassinscreed auckland2010 avadakedavra
-avengedsevenfold avetisyanartur avrillavigne awdqseawdssa azerty123456 azertyuiop123 azsxdcfvgbhn aztyvl_ka44ze
-backstreetboys bad_boys_adience badiman28200 barcelona123 basketball10 basketball11 basketball12 basketball123
-basketball13 basketball22 basketball23 battlefield2 bbbbbbbbbbbb beloved_a_devil besiktas1903 bhrh0h2oof6xbqjeh
-billgeitslox biochemistry biotechnology birthvillage bismillah123 bismillah786 blackandwhite blackangel09021
-blackpanther blacksabbath blacksonblon blahblahblah blckd_sa_unpaidfee_oct06 bltynbabrfwbz bobthebuilder bolshoj_zmej
-bootylicious boy4u2ownnyc bpgjldsgjldthnf britneyspears bulka-a-shah bullnuts2003 businessbabe butterfinger
-butterfly123 butterscotch californication callscesetup cbvtycbyjrbz ceckbrcerfkbxyjcnm2 cfvfzcxfcnkbdfz cfvfzrhfcbdfz
-cgfhnfrvjcrdf cgfhnfrxtvgbjy changelangms charliebrown cheaphornybastard cheekymonkey cheerleading cheeseburger
-chesterfield chickenwing101 chocolate123 christian123 christopher1 ciaociaociao civilization cjdthitycndj cnfc35762209
-cnhjbntkmcndj cod12qw75rqyi59n combat123654 communication confidential constance626boilard1987 constitution
-construction contortionist cookiemonster coolbugi2000 corperfmonsy cosmopolitan counterstrike cradleoffilth
-cristianoronaldo crosscountry czps5nyndwcksc d1bd6bc58c1d74df41a957489c9942f5 d41d8cd98f00 d41d8cd98f00b204e980
-dallascowboys dancingqueen dantheman123 davidbeckham davidstrokov deepfrequency default_password degenerationx
-delirium9111 demon1q2w3e4r demon1q2w3e4r5t den1020834880 denis_nazarenko denya2531914 determination devilmaycry4
-dfczcghjcbnm dfg5fhg5vgfh1 dianochka1924 digitalprodu dima199219921 dimafilippov dimitr692010 diunilaobu8*
-dkflbvbhjdbx dkflbvbhjdyf dmitrii-skargo domainlock2005 dragonballgt dragonballz1 dragonmaster dragonslayer
-dreamcatcher dreamtheater drm199019902323 drozdovaksusha dvtcntyfdctulf e-eremeeva1976 e10adc3949ba59abbe56
-eanovozhilov easytocrack1 edwardcullen efimkin_igor efwe5tgwa5twhgd egorov_maxim elcubano1893a elenanesterova
-elizabeth123 elvira198927 elvispresley encyclopedia entertainment eremei_vasechkin ernestsantikov etravelmoleoptin
-eulacomplete evgenii-shenderovich evial_marina ezekiel11989 ezekiel11991 fallen_angel familiyafamiliya fatima753357
-fenerbahce1907 fenohasina39 fernandotorres ffffffffffff fggjkbyfhbq007 fgjrfkbgcbc34 filatovaev1981 finalfantasy
-finalfantasy7 financial123 findaupair007 fishbaracuda fisioterapia fjodorova-natashenka fkmnthyfnbdf fktrcfylhjdbx
-fktrcfylhjdf fktrcfylhjdyf flvbybcnhfnjh flvbybcnhfwbz foreveralone foreveryoung frankenstein frederiksberg
-friendofarriane friendofearning$1 friendofemily friendofeveryemailyouproc friendofgerly friendofjoan
-friendofthenext18peoplew friendofyoucanmake$200- friends4ever friendsforever fuckfuckfuck fucktheworld fuckthisshit
-fuckyoubitch fynfyfyfhbde g00dpa$$w0rd g13916055158 gaar_vitalik73 galatasaray1905 galina-davidyuk galinka_korneeva
-gankutsuou1989 gatina_albina gayassfagpastebinleaks geniusgenius genuineintel gettherefast gfhfktkjuhfv gfhjkm123456
-gfhjkmgfhjkm ghalina_1971 ghbdtnghbdtn ghbdtnrfrltkf ghhh47hj7649 ghjatccbjyfk ghjbpdjlcndj ghjcnhfycndj ghjcnjgbpltw
-ghjcnjgfhjkm ghjcnjghjcnj ghjcnjqgfhjkm ghjcnjrdfibyj ghjnbdjcnjzybt ghrimachiova64 ghtdtlvtldtl ghusieva1958
-gidrometeoburo gjkysqgbpltw glafira110169 goderdzikarxjxv gofuckyourself golovizina_elena goluboglazka08 goodcharlotte
-googlecheckou googlecheckout googletester grandchildren greenlantern gtasanandreas gthgtylbrekzh gthtrfnbgjkt
-gtnhjpfdjlcr gv5235523532 gvinpinka123 gygypyfyyyposhy hakunamatata hallucinationse hamulakvitaly handkerchief
-hannahmontana happybirthday happynewyear harleydavidson harrypotter1 hastalavista haveaniceday hawkesbury93
-hd764nw5d7e1vb1 hd764nw5d7e1vbv heartbreaker hedimaptfcor hedimaptfcorp heitor250493 helga_557634 hellogoodbye
-hellokitty123 hermina617berno1990f6i heterosexual hjpjxrf23062007 holidaysecure123 holidaysecure123$ homersimpson
-homesweethome howareyou123 huangfeisuny huangjin1987 hugo854lataille1988 i234i234i234 iampurehaha2 ichliebedich
-idedevicep0t ifuckyou1987 ignatova_1978_09 igorek-filatov ihateniggers ihatethisgame ijfrnhf7yhcy54bhy0cd iloveboobies
-ilovemyfamily ilovemyindia ilovemymother ilovethisgame iloveyou1234 iloveyou4ever iloveyoubaby iloveyousomuch
-imyaimyaimya inactive1996aug includecatal independence independiente indianajones informatique ingodwetrust
-installdevic installsqlst intelligence internacional international internazionale intervention ipo54tj45uy856
-iseedeadpeople islcollective ivankaterinchenko ivanovamotya jacksonville jafjkshf7y6w34rjd jamesbond007 jannaarhipova
-jaw138whet330 jeremiah2911 jesuschrist1 jesuslovesme jh5thrwgefsdfs jjjjjjjjjjjj jkiuztdftl57 john!20130605at1753
-jonasbrothers josephphone7 julia_eduardovna juliadronina1996 jundian2011xr justinbieber kafedra_oisp kartoffelpuffer
-khuljasimsim kikugalanetroot killkillkill kindergarten kingdomhearts kingdomhearts2 kirienko_svetlana kirik26trimyasov
-kirill999_97 knackwurst8853 kobebryant24 komltptfcorp konfetina-kis korostelev_3333 kotikova_n_m kotovichvalentina
-kotya_bagdan kovalevagn2057 kovalienko63 kovalskaya-t kovshikova1981 ktjynsq40147 kuchierova1994 kudrjashova62
-kudryavcevavalya kurmangazieva_gulmira kuznecovviktorr l33tsupah4x0r larterlarter laurel12creek lavidaesbella
-lavieestbelle leavemealone lebronjames23 leliane50934 len_rin_kagamine_02 levenyatko2007 lexaafanasiev84
-lhbjkjubz2957704 lightpower12345 linkedin1234 linkedin2010 linkedin2011 linkedin2012 linkedinlinkedin linkedinpass
-linkedinpassword littlefucker livelaughlove liverpool123 liverpool1892 lockingservi lol123456789 lookingforlove
-loop1206ssdsff lordoftherings lost4815162342 louisvuitton love123456789 love777321777 loveandpeace lovelovelove
-lpz93ssskqw8q lulu889jdddd lydcc20091314 lytdybrbdfvgbhf lytghjgtnhjdcr m01759766727 magma9824660 mahmudali1987
-mailcreated5240 maitland571ka1994 majiajun8888 maksimilian_nasirov malhotra493ozzy1991282151 malina_bratsk
-mamanjetaime manchester123 manchesterunited mandds1mg6bv8re manovitskaya manuliktatyana maprchem56458 marcoantonio
-marek14michal maria-demidchik mariaeduarda mariafernanda mariagoncharenko marielwfledlow marijuana420 marilynmanson
-marina_stryazhkova marinadeduxinaa marinamarina marinaorlova1991 masloboinikova1987 massimiliano masterbaiting
-masterbating masterblaster masturbation matrassesotk matveev792010 maurolarastefy maximova_elena77 mbtvibranike
-mediterraneo megaparol12345 memyselfandi mercedesbenz metallica123 metallica666 mevefalkcakk michaeljackson
-michelangelo microbiology migrationsandeep migrationschool mihail-saratov mihail_alekseevskiy406 mihailpezhemskii
-mikhailova-w mikhayildopy milankasanakoeva milanova-kira milay-ven2011 milena699803 mimamamemima minecraft123
-minnesota_hp mirellabroersma1987570 misericordia mishanna1936 mishaoooyeah miss-evgeniya-93 mississippi1
-mknaxhxeh8yp3tf mnenrad6983616 mod7tygrysow moderncombat modernwarfare modernwarfare2 mogychajagopa mojurus5575566
-molchanova_tlt momsanaladventure monaliza2786 morganstanley morozovavalya28 mortalkombat moscowcallin motherfucker
-motherfucker1 mozellbranou81e msoracle32re mybossmyhero1 mychemicalromance mynameiskhan mypassphrase n8zgt5p0shw=
-narashchivaiunoghti narutouzumaki nastenabendel nastina33592 nastyaanciferova nastyanastya natiichen999
-ne_e_pod_chehyl necronomicon needforspeed nemochkao1975 nemvxyheqdd5oqxyxyzi networkingpe never_desponding
-neversaymypassword neversaynever nevertarget7 newfoundland neworleans12345 newproject2004 newt7899onrs nguyen4thewin
-nhbujyjvtnhbz nhbybnhjnjkejk nhecsyfujkjdt nhfdvfnjkju123 nhfycajhvths nick1234-rem936 nightcrawler nikolay_thebest
-njhygtftb567 nmt89109328673 nondriversig ntktdbpjh1994 oksana130279 oksanaorgadykova olcrackmaster olechka061187
-olgastrashney olqa_motosova omnamahshivay onedirection ontheoutside opelastra123 optimusprime oriflame_1910
-orlandobloom over2yangshuo p030710p$e4o pakistan12345 pakistan1947 panathinaikos paraklast1974 paralelepipedo
-password1234 password12345 password123456 password1234567 password12345678 password123456789 password2010 password2011
-passwordassword passwordpassword passwordstandard pe#5gz29ptzmse peaceandlove peanutbutter perasperaadastra
-perfectexploiter pfqwtd27121988 philadelphia pincopallino plankova2012 playstation1 playstation2 playstation3
-pletnevakaterina pokemon12345 polikloh00000 polniypizdec0211 polniypizdec1102 polniypizdec110211 popokatepetl
-pornographic poseinfopass powerlifting powerrangers praisethelord prettyinpink productid20f professional
-professionaltools profissional projectsadminx prosto_chelkynchik prozukin-shift przyjaciolki ptybnxtvgbjy punksnotdead
-pyanzina_elena q18lg49iq8bhu q1q2q3q4q5q6 q1w2e3r4t5y6 q1w2e3r4t5y6u7 q1w2e3r4t5y6u7i8 q1w2e3r4t5y6u7i8o9
-q1w2e3r4t5y6u7i8o9p0 q2w3e4r5t6y7 q80661658441 qa27111985qa qawsedrftgyh qaz123456789 qaz123wsx456 qaz1wsx2edc3
-qazwsx123456 qazwsxedc123 qazwsxedc12345 qazwsxedcrfv qazwsxedcrfvtgb qazwsxqazwsx qazxswedc123 qazxswedcvfr
-qqqqqqqqqqqq queteimporta qw12er34ty56 qwaszxerdfcv qwaszxqwaszx qwe123456789 qwe123qwe123 qwe123rty456 qweasdqweasd
-qweasdzxc123 qwegta13091990 qwepoiasdlkj qweqwe123123 qwerasdf1234 qwerasdfzxcv qwertasdfgzxcvb qwerty112233
-qwerty123321 qwerty123456 qwerty1234567 qwerty12345678 qwerty123456789 qwerty1234567890 qwerty654321 qwerty777888
-qwertyasdfgh qwertykolakola qwertyqwerty qwertyuiop10 qwertyuiop12 qwertyuiop123 qwertyuiop1234 qwertyuiop12345
-qwertyuiop123456 qwertyuiop123456789 qwertyuiop1234567890 qwertyuiop789 qwertyuiop[] qwertyuiopasdfg qwertyuiopasdfgh
-qwertyuiopasdfghjkl qwertyuiopasdfghjkl151515 qwertyuiopasdfghjklzxcvbnm qwertyytrewq r3r3vi3wacc3ss r6a50de3ujwtog4
-rachelle289ariyoshi5251987 radhakrishna radhekrishna radion-dankov rahmudinov92 raisa_smelkova ramis_bairamov
-rashaun966krager1993 raskevichtanja raymonde336schwegel7331987 refillmotives regawf7ss1dm7rn regina-rebina
-registration relationship rendakova_sveta renesmeecallen residentevil residentevil4 resistant50m rfnthbyf1988
-rikitikitavi riodejaneiro rita_nizhnik_r riwr2hky4w3tjgg rockohamster rogovsasha123 rollercoaster rollingstones
-ronaldinho10 rtertuy77ijyhu7i runescape123 s8ylpe9jdpvym s9qxa9yn9cc= safronov_3112 sagopakajmer sakoshka_masha
-salocaluimsg samsungs5230 sanfrancisco santodomingo sasukeuchiha satisfaction saun24865709 scandinavian schmetterling
-schoolgirlie sdf7asdf6asdg8df sdf7asdf6asdg8df1 sdicmt7seytn sebastian106 sebastian123 seemnemaailm semina-alina
-seniseviyoru seniseviyorum seo21saafd23 serega_torov seregakalygin sergei1986inna sergej_de_sad sergey-ivanov
-sergey-personal sergey_brrr24 sergio-emperior serikpaevna_92 sevgeyq9v7kor sexonthebeach shahrukhkhan
-shakmakovataisiya1992 shaquillesecx10 sharmaine005foskett6071988 shea019bernabei1992 sheba417yorck1986vxm7
-shevcov_alesha shiningeagle shirankova42 shishmarev76 shootingstar showmethemoney shukshinasveta shukurova-ismigu
-siiifonjiknalivai silantyi1987 silmarillion silversurfer simonova5570 simonova_lyudmila_73 simonovskiy1970
-sivenkovklin skateboarding skrip-natalya slava_kulbidyuk slavik200887 sleepyhollow slipchenko2004 slonenok1009
-snowboarding sogevigdil1981 sojdlg123aljg solomaha-denis soloveibormalei somanypickles27 sonnenschein sonyericsson
-sorokina-999-01 sorokina7778 specialinsta spiderman123 spiridonmarkin1982 splintercell spongebob123
-spring938burston0001990 srcuqq1_2j1h3rbf sss-nastya-sss ssssssssssss stalker_lemurrr startfinding starwars03ja
-starwarsfan10 stefancelmare stefangreil1983 stella354926 stepanov_georgij stickdaddy77 stinkyfinger stone_mitich
-stratocaster stratovarius strawberries streetfighter stsnatasha2008 sulamifcherenchikova1979 sungatullinad
-supernatural sutenm123456 svetik_kryuchkov svetlana-mironova-13 svetlana26rus swaminarayan swamisamarth syncmaster740n
-systemofadown t_v_belyakova tagesgruppe2010 telechargement tema-bushelev tempesth1941 temppassword tequieromucho
-tfjunwptzsjp thecakeisalie thecrazymaxim thelordisgood thereisnospoon thisismypassword thunderstorm ticketmaster
-tielandros01 tinkerbell12 tivogliobene tkgsoo083bsr tobeornottobe tojiik85521133 total12scherz trafficracer
-transformers travelmoleoptin tundra_cool2 tygferrfddss typetogether tyumchenko_ok ukflbfnjh12345 unbelievable
-uninstallsql unitedkingdom unitedstates universitario uzumakinaruto valentinorossi valya-garanina valya-sidenko
-valya-valya-1982 vanessa141175 vanyarespekt varduhigohar varfolomeeva0990 varfolomey_72 varich-masha vbybcnthcndj
-venividivici veralipatnikova vesproongh12 vfhbyfvfhbyf vfrcbvvfrcbv vfvfvskfhfve victor_evdokimov
-victor_sakhalin1990-20 victorclavier victoria-berkat-energo victoria-dyatlova victoria392eliezrie1992frp victoria_002
-victoria_shkurco victoriandr01 vihlaeva2012 vihotsieva94 vika-selfish vitor1268123 vkovshut_annab1988fg
-vks1zz9v_7ceu69 vladcherktecktonik vladimirovna voliahim1891 voljanka1976 volkovanata77 volkovaolguna volkovoi_net
-volodya-ivanov-63 volohovich-t vtnhjgjkbnty vtuf36jhufpv wanshuai198202 warhammer40k wazzkaprivet weaknesspays
-webmaster123 websolutions websolutionssu webuivalidat weihnachtsbau welcome12345 werderbremen weronika1992
-whosyourdaddy whysoserious windowsvista winniethepooh winnipeg2612 witspass1234 wocao5201314 worldofwarcraft
-woshishei319 wrestlemania wwwksenechkawww xalitova1988 xantria10315 xenosaga1234 xtseo2011tdx xxxp455w0rd5
-xxxxxxxxxxxx yanchikchmoki yandi20080527 yegbpltw2012lol yemi19900911 yfdbufnjh10305070 yflz13041976 yjdjvjcrjdcr
-ytpfdbcbvjcnm yulia-dubrovina yulia_yulia_13 yulyasik2002 yushinazena2009 z1x2c3v4b5n6 z1x2c3v4b5n6m7 zabelina12391
-zabelinaalena zabihullin99 zabloczkaya2012 zabolotneva_ira zabolotnov1968 zabolotnova31337 zabotin_sasha zaq12wsxcde3
-zaq1xsw2cde3 zaqwsxcderfv zaqxswcde123 zaqxswcdevfr zarina_loves zarina_sabirova zarina_zhasan zarinaismailova
-zarinochka_b zaxarov-1976 zcfvfzkexifz zcfvfzrhfcbdfz zenit-talnah zghjcnjcegth zimmermann33 zmx870919123
-zqjphsyf6ctifgu zxc123456789 zxcasdqwe123 zxcvasdfqwer zxcvbn123456 zxcvbnm12345 zxcvbnm123456 zxcvbnm1234567
-zxcvbnm123456789 zxcvbnmasdfghjkl zxcvbnmmnbvcxz zxcvbnmzxcvbnm
+// 다시 만들기: 두 파일을 합쳐 소문자로 바꾸고 12~128글자인 줄만 남겨(`$HEX[`로 시작하는 것은 뺀다) 표시로 바꾼 뒤 정렬해 겹치는 것을 뺀다.
+const MARKS = `
+-3YdtYmU -416vYoA -5Hw_5q_ -7Yzeiun -BWuYXw2 -CQSfDnP -FydoUFr -GiwIUUF -GxNEC6m -OGRlPPy -S60fqm6 -UH1V-6J -VK3S2CD -anzn3zP
+-bAIFhu1 -cPOOaoN -hYhy-rK -kAWLYhY -kYJGnyg -m5eWhio -nBTySJc -oMFvccp -p9RM4iG -vCSG2Ej 00R2UruK 06HxM4Nj 08bGvk36 09fKPQ-I
+0CFIlF8o 0E4lX6S9 0I9BKfTm 0NrEyVeM 0SpNU-L6 0Sv4XM9U 0UAFE-hC 0XRuHOnR 0ZdlUfE9 0ak9-iZ5 0bNwf73G 0cOvOHbR 0cSFhM6B 0gJXyFwd
+0gmrgie7 0hDzasBP 0lsbU_7a 0pqr5qim 0x_uMUAV 1BNgPDFg 1GyMtq9K 1J9S1-FS 1LRYZNnW 1MQqFBTW 1N-kBL64 1Ng4dTcK 1OFplN-Q 1SR1upSS
+1X0TmhiL 1dOvShDF 1gbWN449 1iSzOzR2 1ig1fldd 1lbHylpx 1oLtTKTZ 1oa6Akrs 1uDTTvFj 1uPIP4JV 23rZUDNu 24tOZDA_ 28QwrbWW 29zwG_Us
+2CCFyO62 2EWqBsNp 2EqaaysP 2GyGUbeU 2K7MZSzk 2Kr8S4R8 2QWvE6gD 2TPFhBA8 2_wD12Ky 2iRuQPCs 2iWs-0xd 2jbja48K 2k7DNYoQ 2m3J2OGA
+2ol956Qx 2uJyOnrz 2vzOTH7U 2x7i68H1 2ykuvW0O 2ywn834e 32-5cNmk 34V-Fa8U 3AiFCR35 3Dw1WWZJ 3G8xMMNx 3I6PGJEc 3KHmOe97 3KIbqVH5
+3LCThQBe 3RDWGrjZ 3YIHjDTr 3YVFv5jj 3cl9TF0H 3gXxPE9K 3kWVpGF9 3lJILM4g 3mJ4q57R 3mxaQ7qj 3nNQcIP0 3p7bIETQ 3rXt4kK8 3rd1Kim5
+3uUhB_vm 3vq7g3Z7 3zI-ygsH 4-UoO4GX 42-r2h8D 480VAHYx 48prIl6m 491v24oH 4AD0D8Ts 4CPJ-KAp 4JjH-yI9 4NuRo_CT 4SHZrJJU 4SuC0djX
+4WiJe7ST 4_O246Cl 4bQ2iewu 4cbUfZ1h 4cpmvt8p 4dNi5_nj 4np2hrgC 4rluZA8S 51IA2baN 53O7XZAm 59IGlAKe 5ABeLBV4 5CjNDw27 5E_3DPEj
+5Gtw0zDr 5JozIW0Y 5LNp3y8b 5LcGVuGo 5UaHxy8V 5Xd_9fw4 5XtSaYgl 5_GylEY0 5__NK_6r 5b32k2ZK 5cQe-x53 5fp2kcLJ 5iioG4Ah 5jgYAZH7
+5kWRlclO 5pX_MKAd 5tcSd8ah 5x2Bh1zu 5xTMsjpR 5zKlbiTb 5zSZd1Ma 62lkAE-M 65mS4A7x 65p2UM1T 6A5PQqvK 6DF26u_M 6DNWMF6m 6EsTr7XP
+6FjJBYYS 6GGy6rZ5 6NXRuQ_7 6PENofXd 6PGtK96j 6QDwwKQK 6Ut2XPMt 6aL00OHw 6abgVwD0 6e7NLwoC 6f4s2ijh 6ikA-cbu 6joccsle 6lKmqJkP
+6lWVzeiN 6n-M9Ghk 6peeTSt1 6wzsIgm2 6xNnposF 6xtIxD-B 7047-XnU 71Ks4JDM 73SOf-Ts 74fMAyiA 77I1nhi7 79WMUNWL 7FZzBKYQ 7HGlfke2
+7JIzz6zg 7O97HmTH 7Q0VMyNg 7RANmIb0 7XKUVFi1 7_pANCdz 7am_udXh 7cI41Lfp 7cQ93Cgz 7dihl_76 7ii7HOuI 7kG2ZVs- 7rBaleNr 7unG4ZBv
+7vRJGK1B 7vocfgyW 7y2WAmlb 7y3wtTnG 8-3U9Pww 8-rFbqRk 83FDE_Hn 84TA5PiN 87LOGkh7 88iAEqyD 88lVTA2V 89CCxsoI 89CYSaO6 8B5zrXWj
+8FgzRJqJ 8IvXA_hq 8Jtk-4qy 8K8VNsK1 8KqZEOuQ 8Osokybt 8PP8zbOS 8VdsW0Lv 8Zfx7Ov- 8bXLgTwi 8byrHLSv 8dET-cCA 8fpdbCZC 8iN3BL50
+8iXXltJa 8kq8NLE_ 8lFcEz-y 8o2zblaK 8osXxChG 8q88jgAh 8uvVYlbK 8vuxkLUx 8xzUyKO8 92YmYVFh 97EVCfTW 97JixVwG 97zS1ONy 9B9-X7Bs
+9ESMW-G- 9HWfO45l 9JyLRDWO 9K4oaiE1 9KHFUdFk 9Lm4j_do 9OF6Wnaq 9UCM2nw7 9URNqshl 9YXjoMeX 9YfU1YZg 9ZV-Qx-G 9d4L3Mec 9fHOjyXX
+9jDISIvy 9kSz0HcC 9l5QoCtm 9qAOW9bw 9rF3s7_d 9sPRt-uj 9t0iTMNP 9uLyyFR5 9vXQ8Lhu 9xApE5M9 A-ImdnR8 A1XWPNs8 A5rRC6xb A6-lB659
+A6n94KyT ACX3VwTw AFSn3p1P AHf25iFX AIM0DVKk AKEkKpDs AKa3LUCJ ALR3dSD7 AM_kbSur AOOxYn_L APY4L4Rg ASLd667r AVAA9LWM AVNhAX3D
+AYTSjnw6 AYbheQUk Afccmiur AgoVQdiz AihFnxp9 AiyD6J5Z AktMLyeS Am-fX8VW Ank6rnI9 Aofm3ieY Ats4p202 AvUUgvVy AwB-kJb5 AyzBH-el
+B1VqonXX B1jcRh8p B1wyNF3Y B72cgyY0 B8SRdBp4 BAX6i8-2 BD3_jtpm BDEBmgYr BFAcAIlV BGDj5ypQ BIXfLDr4 BIbTNCKp BJWfqIEJ BMRK0And
+BMzGdEVf BNvdF3sk BRkl0D_Y BTQUFSSx BZYEkhFb BZqc7IGl B_UxYgNn BbtDKkv2 BiXlv6Ee Bkf0sL_U BmrWkKaV BrJ5cGBS BrZCIZjR BuRd8oCQ
+BxGo0gqY C-EFBuBe C2fGSk6W C30K1mM9 C4xfiwpb CAa6UML2 CGs_8kSH CM99tIwc CPdn-GdL CWunfGiL CXy2wyWu CZOPkSjQ Cad_ROuO CcQ2IqWk
+Cf4FlVo9 CfunlD4i CgqAt0wz CkL_P9GG Cmcki5rg CmgGIrZi CqgV_7Ph Cx2_8nFK CxqxzCBF CzXEDwdn D-LC5e8D D282WTfL D3PTa0sz DAG3Mxym
+DAO-Pk8A DAvqzviH DW_924eX DZQEOF6l DaC5Q_Mi Dcz_JoO7 DeBeRbnf Dgv9pfVh DjyxN6Ri DpRWx8g7 Du4YVImh DuB0g49U E5ECz9x8 EH3c6tVg
+EJRdEN-H ELpGatN0 ERFTYkEm EX1_gUg_ EfaqT052 EgNQRsSM EgdlISAJ Eo7cuB4q Epi0BcFr EsU3hu_8 Eu53Rt7N F0F-v-Bl F0elfdoY F0y3USFJ
+F4cyJzGn F4n5QS7k F6JMm1KM F8_fsP9y FIAQb6oj FIZKaiPe FL3Nb9ZB FLvj9yZI FQNDQxzt FQVncBQX FRrdPlmd FYy3_mk8 F_KUXHMs Fa-JUMiw
+FecNaI2P Fi58rA_T Fkb1qfjB FmjBH7gd FuU56IOi Fz4ySMmI G1Z4tbOA G3T9gp3e G3kqjOVb G9CjO2YF GAPGoz0m GF79TOh2 GFF79MVK GFR1XADN
+GIdiR-YM GL9u3ISA GNDYW9pZ GUgovfg4 GV25_i-O GViZMLZd GZHtdg8t G_5roDQQ Gc0ynyK4 GeQlB709 GghkLI57 GifKO4jv GmhC_8to GmvU2ded
+GqHX6UUn GwHjChn5 H0VOjOjX H0qObDuK H1qJLX4V HAnPFs2z HDEt1kJq HGmdBtlm HIgWjFJy HO5G7VT6 HShxXkzX H_CTiEZH HakTOrnb HeYguC71
+Hih1Rsti HjDsjFK_ Hju4lHVv HmP0Wvax HuLojkCm Hwouy0Ev Hx-dqQZw I4VHF6V0 I84H_ofb IBnDvW8Z IDdk4wB4 IE8upgUc IEvZj0no IFmu9HmW
+IGNyYHqS IMbaFEO1 IOOMHXBO IOfC6Jgn IOnBQizT IQaUKRs2 IUa16j2k IaqeWnt7 IdD0oBxD IdkX4dLn IeGYQEWY In6w9T6F InYPW5J2 IvP5t2xl
+IvWUef-L J-7Pl_MN J3pgFLCZ JBUiT_E8 JD0CPMKy JHRRn3ep JMqtZiVk JPT1oBVG JQFnDNBs JSfVzuKu JWahjNHq JY_7bz7z Jb8fKqhl Jg9S5sMA
+Jho1Hod3 JiiNmQRc Jkx51siD JlF1IF-6 JlTKHYHm JmkdLXSI JnXnMonA JsonbNPT JtkBygtm K2NT5WLf K6v-THCK KCZUEVNh KDrXhYia KGHvaW-l
+KIn1Rq-n KJ0vwgJn KKuJUVzi KNnnu7-B KO2tIRFo KOk1oGcL KSksAnlo KSlSP1C1 KSniL0ix KUOlZ7wF KWiED-5f KcnDDgYE KdobHkOX KeEhp1wZ
+KhrImWFP KjM0nn5g KkfXr7-8 KmKLRZOF KwqMI0u5 KyF_0m8F L-928T47 L0ac8Aci L19s5a4w L490GbkP LEAgk_Vm LEBRjkKh LHlJ3KQj LL8zjLqu
+LLOAnuPt LMWA8OHp LR-dsTkg LVQ7vBK3 LW7fi3CK LYpBMieq LZBmXjMW Lisk-O5A LpZo6YUy Lvp3ra9m M-HMrWNZ M0idJJt5 M2siYjHN M4G3o7WK
+M4NaWkqF M735BEiy M7HIolhl M828OHKz M9c-I0Ec MABfVs8v MDRuzyYk MEesuhNG MFXeDnQp MIlY6GXM MNvJ7HJA MPU63jNX MPy0Xqbg MSzrHl2H
+MVEIQob1 MVsgXm8f MZuuKP5O MfYed_JX MjjSsDJl Mon34USb MvCyTBIh Mwh3HLGx N-ctVHhL N9b7lC0x NBjZRoJO NDx5He2h NHyaOpHO NICmePC7
+NJ6jPSD0 NLjgkkWa NNzhKj7v NOEYK4oX NOrCxXvj NV8gOPD3 NbbQqqrj NcrWX_As NfkVZqaH NieZllxQ NnlUdIpN NoTPfUyr Npp2MI_6 NqoVqI56
+NsCWWkxd NwCt8fJf O02i4o6- O0hKzSpj O1HMEnaA O2YE0xAJ O3k-gOYF OJ1EtXak OLh7ENCN OOsYO3iz ORIOT7p2 OTQsxB15 OUiEMvhQ OV8pEHMc
+OWAzOom_ Ob0TBG98 ObQ3js_V ObQEwY94 OeJ4MZ6y OfqS_v4u OiLKtHLI OldFoF-H OoxvuXuX P1wLX5wy P7FyiWsX PFvbpOgy PG-KrEAW PN3iQzp0
+PWjZmd4Z PbxrL2_G Pckadn3K Pdjdp7jP Ph9CHQy3 Pk3Iy5_O PqRWtLPf PxPagRu1 PykvCZU9 Q0b_kvW1 Q3mx0goF Q5CHSC0h Q5o2MZ_O Q6Uw6x5Z
+Q7VnE8qZ QA45ut0H QAMRtnhu QCvSnDhn QEreIqxR QLOEEc7r QPWYzHZV QRims70K QVJQ_AUq QXA_6etm QZTRcG7R QavMr_Ub QdAvO_d- QfvrRvHK
+QgwH8YpQ Qhx213Vj QoXWacyO Qq8gUosW QqX0lcbF Qsw5oRYO R-YlB2Do R0zN6oGo R1Wyacse R4-c__x4 R7l9zLLS R8ZHsGHO R9r7aw9v R9yP_XUI
+RCfd-iAc RClLxJpR RF3sQ3fw RFcfp9Uf RM5nPA97 RO5MDIOz RTfjSMfu RamDEH40 RbCHFr89 Rchr_8uR Rd17P_B- RqKBzTVJ RxcveXp1 RzQ7aZDA
+S7XtUuVk S8g-C1Tn SB7DEMKn SF1naOg5 SH5CDJ3r SJH4VkgK SRTKy2wI SSKwtrV0 SVaZ8DPN SXTr97gK SdYhMl61 Sp1W4nO7 SpxT3tKa Sq83IwXG
+SrWBHoqg SrrBbl1s SsH1rv2b Sss-YmQc Sw52rOLx SzNlxkQe T1JDEwks T3VGelLb TC09Nj-- THPWx311 TKMDo799 TVTaat2f TVUYcU5p TW7qPGvf
+TYuV9TgB TbsYaFsl ThsS4r3F TwYBggFp TySMx7WL U4jSnjsP U5Rro8MS U6YMlDbZ UDv_ptOs UFy6TCur UJ00zPcM UL_uSccG ULs7WCQW UMEvtDBI
+UO4zXWup UPSAl-Pl URsYjqku UVu6nfUM UWao5BS_ U_xJNP41 UbdjaLOG UdW4SXoh UjryrxH_ VK2nDkPX VMwUVgeE VO8nlpyE VOQqCrOT VPpl8z7V
+VU-kK4mj VVuAry71 VXqul46c VZeedgdi VcFAEhxj VeO0J_ZB Vg0j1_Fx Vi1KukzB ViEngoRo Vnp_EYXa Vp0P-VO8 VpnNJ_dp VqRHRp0u VqTi3l-n
+VtMsQUQ0 VvSuNWOE VwhyHEcQ VzBCIS2H W0BicumJ W3c7BXHa W6EC3ISS W9etsCRG WAtpByQ_ WESL5NJ9 WG_JejRL WLqjxUr1 WLwdPuK_ WMax0yZT
+WOCYxMlF WPl0C3fL WW0VP9UR W_op5DX6 WeIPaUVi WfJx9jCT Wf_hKnDf WjJBCFCK WqDJQT4r WqDq5Sga X1DdcnTv X1cqDaQD X5cCeazi X9YFXARw
+XErmPxrc XI-vB5xY XJGxkQFx XMyXZqOk XN0vZQqm XNPmQmdO XS7NSbjH XVpwoteI XXvbpvj7 X_7S4b1W Xg3oK2Vm Xi3d6TrK Xk_467X- XlpEfLWa
+XmEOa02C XoG1SgF5 XpKG2oJh XspIkdry Xtx784aA Xv3SVBNT Xzs7YUlX Y8l4zhq4 YGvkvn2k YLkFVtcY YMWOtghZ YMi7bYkP YXA0wi22 YZYEa3f5
+YZhzEgwF Ym2Gq5E9 YmXbDIxd Yr9wXOnG YrLdJVia Ytm1ayOp YulqXaJJ Z6qyAxe0 Z76ybqU- Z9cQpZCg ZA_lVw3h ZGdlgLDc ZKgTa-2B ZbyGf2j_
+ZfKprgtD ZnjUPnQt Zo8DGmjY ZrETKgFz ZrU3SgEG ZseC6Plb ZtcrSOTA ZvH6gy1h ZzSYgPIk _-ww876u _3mewcfj _4EeDgXQ _EqsfcFA _HyXEWWA
+_KJ3axoO _Kx2tLLJ _MoogEXt _Tcv3hWY _U5-geH6 _XMhxAX4 _giFpMrd _iE2yxiz _j6Rr7Cl _pLo1saw _tNttdaM _x3WrMq6 a4QZn1Y5 aGc6PUy4
+aMHlW351 aRAmkJBv aXB-bRxa aXRV7E0I aZQRnEqq aa2kCIei aaXXNYgs afGz9q66 ahkM1O4D asQds6Sz asWf1bNI atZloD3F auIXFkoe avEQrGA-
+awqHnu2r axVxMkDo b-EyssrM b617Euss b9IuQagx b9gs8kar bEpLy0A4 bF8oWp7b bIb7r8pW bIeYGvNA bTH22fvt bTuDekhC bULK5AFy bVCO0gI1
+beLUs2OC boClvx9u bqDipIQp btZF7w4a bu37ltcn bunJO9Q3 bzoeQZSV c-4p0oWi c0duOCYx c5jPEPKa cAilD2lI cBu_2_SB cExFnGcy cIjiCl8c
+cJDBSbtI cM3P-YVl cORI7zCZ cTwIxDfY cUHdXSeD cVqXSRxq cW-f-Skx cXmwswmI c_TLTPPK ckcReMhf coH7ma4C cp72Qrni d1omnG96 d1ucIAAC
+d6iqLypT d7kOfpl4 d8rsHzzm dA_PdxT7 dBy4xkSX dDBWFrK8 dDqVPFEU dE1wUobA dHrnaqzn dK8eou_c dMK2isGt dNragaGc dNtoEV0Y dTDzz6xg
+dU33Tg97 dXaEIzzL d_TAtg7p demQMb8L djFgjWDJ djWRkbuM dkQLbtUU dlrZ9Mfm dlxf5rRl dmvZYUwT dn_GTOMd doxa667d dusXqPsX dv3LXvTI
+dy8P4bJu e7w0FUE- eAsQz6qs eIAGyvU1 eJuZ6SpL eLadHaig eP2L5alf eQUg7Z_o eTrBvR12 eWP5GRug eZNJmCYp e_ICeu95 eaIDc8Ws ecLCKAr0
+efeSjz3r egGt6kuK eioWlEPT ekg1MzDJ elHQZKGi ellWQqzt emt9O1kA enrb7Gas eoJLt0-y esLhR0py f56yKFY_ f9BvDiph fDbFsPtr fEnM3P2i
+fLB2elch fcrJGqyR fcxPiomg feohijg1 fhfzd5z8 fki4IPTI fp2iHuJp g3A1SQ8I g3JkiKGx g6_qUtkd g87kF9A- gBSQMHFd gDf1HKUf gNqfiAiV
+gOW1pVTM gSimHXY9 gVEt08LE gWogmzk5 gXSgXU4m gYmuyub9 ga44oNTw gdBv6RZh ggbSLwQ3 ghooAgWq ghx4P4yV giNKPeUg gjXANKTe goehApSS
+gpo0Jzb4 grpwG8gf gtwAQ5l8 gvczbpYg h2jO0l5j h5bCK3qQ h5e9TwzP h8PYBKSk h930NgPS h9l9FebD hCSAgczi hEFoxt5B hFul5BLQ hGBzcd5J
+hGFbGnvX hHZb16ZI hJR-Q7wj hJXlcFP9 hLauZUuW hMOQ2tXt hMk3LQhW hN4TaFZY hNxrXW40 hOvBuseH hTzmbO_N hdvlqeaB hhZYOCrr hlli3Yje
+hmJGfcfJ htHkWmkw hu3ZJ4Qc hyu9lIC8 i0cgpCGR i4GMsycP iFJSi0n8 iLsNjS3A iPWd5Icz iQekmbVK iS1GSJn0 iTACfTsO iTUmIaLl iXsxIHLC
+i_TexUXh ibAKLt9t idMVq6f4 idl0O3k7 ieUt88Qy imvmoeBd iujeAi4i iukC3QkR iummxnyI ivWWroym ivv9uNvl iy4MxS-M j1oAtWox j413nHxK
+j5jvHyYA j6Cs9iM7 jEcCCWuF jFyufA3Q jG6W96tq jJi_OH6b jOym_kMh jSlOtVbf jSzDmMeF jYSnUZm_ j_2ZZDNJ jflQJlOP jgh7NAEg jigv6K2M
+jjpLrfQc jl62A0gv jmJihlOA jsAvKYFY jvp2W3Q4 k-Qt1IOB k4SB6uJZ k9YpMB0o kBWzUCoh kHfRr2nH kJPBdvxo kJzeSic- kK7VqN96 kKiov4QC
+kPn22_Sf kSWMk5t_ kVoLsu7a kbJxqdna khBIh2d6 kiS60Fx9 kiam3ocr klBrONFD klMim0dK klsTp--b kvAG7lW8 kw7U0cZ9 kyv8udLq l2PxJyi8
+l9D4tlgD lA_wLTtv lD7-0u6h lEILKnjO lFcpmyms lFn1c6wW lM6jBeKp lT2kHTcn lTEk9ZZQ lY1RYCu_ lZpSXtSe l_jdamSE lbOvMJkm lbb-FbPP
+lc5w2e3j lcSovp0_ lfGiM3MZ lkh7Rd17 lmwu4tKm lqHbeEqa lx0AYLIv lyrRoT0K m3X4CAa9 m6-whcUM m7_LQ9XR mAKnSaiI mB-eQ1-1 mDV2-NY-
+mI-nRnnP mNXsBTWj mRfgDwVR mVE1vk46 mbYIhTep mmIu6vSm mmWdFJmQ mmtG45SQ mngFToRg n0wnkH0C n2yTjvBr n4Cl4UAX n4nV9ST9 n5TqfpCW
+n9jgLPB8 nB92nPC_ nCAA1E2N nD9eELKH nI9aSnd5 nK8khiPb nKE-RyUj nXXKc4yN nZ0M_-u2 n_gElE8E nbjNaXqJ nhXsgQ0k nlonFPd8 nnrDF7gt
+nokfic76 nt10Ev5l nu1C0H4p nua8piEy nwWzbjW1 o1kNgu5K o9FqiKYp oBuLE8gs oDZHVaOK oExMjJjF oLCk-dV4 oORrSNkl oTZyPxmP oXNEBirx
+oXYVnYDj oYrE5vvT ocqf-O6E odFgIvn6 okVv8GHE owRm_Sct ozpzfTg- p12DWHdW p2JWtkj_ p8P84K84 p9NR8945 p9PH5e9M pCu9MnQO pD85QkpP
+pEIQZwMG pKTBmYqk pL1PLWd- pLWaOTsQ pN1WWOwC panwwXjq pbdHQybf pdgv_DtC pe5w8VIl pgOXSuSz pi7LjE-W pievSUPD pjgzh05B pmLJUW9Y
+poBAeD8m povzsv7V q3E6dCPW q4O6m87b q4ueArMm q8SG2DrS qBmtdvmw qD_3o5Cp qEFSND5k qH88My7f qJbuu_8I qLNOuI0G qM2fntVb qMahwHTn
+qN1CeE8F qPGWnBKM qP_TiFBY qPuvgyUn qQogc3TS qR8Mwk_2 qSytromt qUL2dNqg qV5T7S8q qalaY6Qu qePA5ir_ qnxYPn07 qo-wg5ib qoBrEh79
+qtp4FT7r qv7rppWe qvqycxD2 r1VXfC_v r1f5ohtY r2gwrnYr rBJmd6d8 rECD7QgI rFGfKK44 rHZX5RTB rPRUiJeN rWAmFN4r rXyV191P rYk3fvyx
+rZkOpRT4 rZsHArxB ra-d7G_e rbgq50np rdDZ2uRM rdumoVWV rdx-lF1h rebKXADu rfGkZJnn rl3rhl05 rlrP7Xdy rrAKaGS4 rrIhZg_w ruEnHrbw
+rvuy5Svz rx7Tb9nE ryl2seG9 s0Vk8cTN s4KCJXic s6AHYjfS s8Ka6ltQ s8Y48HyJ s8YbximB sB6wAIBQ sBDvM3p6 sCToQFsS sCVvDvTf sCknNGBQ
+sQ5kJ4Au sQj9-Me2 sYONn0Jd s_iI_Y4r s_sohxuW sawILUuR snHnFSHS sowizQRQ sq8U9yFY sqERV-OV srY8RCKw ssN-0Zpd stE0nqP1 svqpFQpS
+swyDVPt3 t4RKeCgW t7lgY0NW t8X1zUvU tAEiPyU_ tEPsVKkf tHyT6vdD tIBZSYYb tJ23f3y8 tLt_I2ri tM1kivi9 tMTY0b-3 tO87Ct-9 tR176m0C
+tR5f1PcL tUZyVPMx tYZ6KnY2 tZQ-YEge tkfVIPzi tmkb0zsV tnXTBHm1 toyIBgi9 trkBAlXO ttSEWvDD tuUSvnbV u0q1TuLB u2wrwMJC u4tDvclA
+u6ZU2f4K u7uwKTZv u9SxMYDF uA2k0pUO uCK7k5Ba uDa-NY_K uLIwSyGg uLkUWqUO uNqCpJXm uNxB4FyS uPA8uVR4 uTAdOeBu uTo_XnP3 uWibRuBN
+uWwaA7mj uclQZA4b uhWbF8_5 uhfRdFgH unXNOeqp upST9kEZ urk1P9mJ urw9p4O3 uuebbviA v155MOVZ v64bMIf1 v8CJQCPm vFs_4y4j vFzWNGwF
+vKK0Gisl vLPfReva vOKWbAsN vQhetZpV vYL28C9I vegek4S3 virdill9 voUAQsD8 vqRbCWjW vqfwiHW7 vrktJsap vrth3XaR w5DPsQBP w5rzMWQN
+w7s9RC66 wBHpjgN_ wDM0CbzM wIDkJlsW wJwZJevW wMwhMWfm wQ6eO0w4 wQS74vhY wS5eW7ag wSf3qqVj wTi4yyFA wbWboMVu wg3_3aRY wgjgOTCj
+wnMQbycD wo7MTsbD wpDQW6ad wryCnylR wtT0PLDp x-QCJY7j x2LX3dW7 x6MxbAt1 x8jZvLAH x99EFi03 xALRO0qh xAxDtFJU xE-5czyL xFLlh1U4
+xH_hvv_e xJzwCUwE xL6-ePOE xNMI9vIK xRvBaOWF xUQHsClg xaLAosna xaXvC9Uj xbZ2yUQz xcCIEy5q xfIKZ50B xlWNLBFo xoaJszjY xqqHEBRX
+xrPlEC8m xsiD7c56 xw8yFBeZ y0Lkri71 y14PrHXJ y2hLkYnT y3mwKyCv y4b6y5Ir yCB57ISi yF9nuoAm yGR5ZNsB yJAAM4sB yJbErBmZ yK3kXtZP
+yKLeEKO8 yLMkeKtA yLZ5u42M yMOLnIc0 yQNOSa8s yQvA9tN9 yRKG4aqS yT5noXVD yTJA5Tvv yVz5Njn3 y_33mXDP yfCNrgOk yjNbtQAM ynaH083t
+yrGOXAzf ys_VJEAD yuuoJt2J yzYlHz5x z-sZl3l6 z2WCqstT z34bFNOk z6P0R6ap z8rw94KM zBAhI0E1 zFcSmkVJ zI_xKCCj zK2zRuJh zKkYQ00B
+zPgIAUNm zQKkXV_D zTQNGlxB zTkmRNkI zV4mTtNE zXlMs6JQ zazZD_UI zgRWDrfC zi78QMjJ zmQoco-K zo36KQNc zphqbLvt
 `
 
-export const COMMON_PASSWORDS: ReadonlySet<string> = new Set(LIST.trim().split(/\s+/))
+const marks: ReadonlySet<string> = new Set(MARKS.trim().split(/\s+/))
+
+/** 소문자로 바꾼 비밀번호를 준다. */
+export function isCommonPassword(lower: string): boolean {
+  return marks.has(createHash('sha256').update(lower).digest().subarray(0, 6).toString('base64url'))
+}

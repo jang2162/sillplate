@@ -38,6 +38,8 @@ describe('passwords', () => {
     for (const bad of [
       'PasswordPassword',
       'qwertyuiop123',
+      'ManchesterUnited',
+      'louisvuitton',
       'aaaaaaaaaaaaaa',
       'abcabcabcabcabc',
       '123456789012345',
