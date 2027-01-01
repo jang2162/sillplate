@@ -85,7 +85,8 @@ it('the running app keeps the first-setup contract and exports no secret', async
     },
     protectedPaths: ['/api/v1/hello'],
   })
-  expect(checked.length).toBeGreaterThanOrEqual(15)
+  expect(checked).toContain('2단계 인증을 켜면 비밀번호만으로 열리지 않는다')
+  expect(checked.length).toBeGreaterThanOrEqual(20)
 
   // 트레이스는 끝날 때 모두 나간다.
   server.kill('SIGTERM')
@@ -93,7 +94,10 @@ it('the running app keeps the first-setup contract and exports no secret', async
   const traces = Buffer.concat(exported).toString('latin1')
   expect(traces).toContain('/api/auth/setup')
   secrets.push(...(log.out.match(/[0-9A-Z]{5}(-[0-9A-Z]{5}){3}/g) ?? []))
-  expect(new Set(secrets).size).toBe(3)
+  expect(new Set(secrets).size).toBe(5)
+  // 인증 앱의 비밀값과 복구 코드. 값은 계약 시험만 알아 꼴로 찾는다.
+  expect(traces).toContain('/api/auth/totp')
+  expect(traces).not.toMatch(/otpauth:|[0-9A-HJKMNP-TV-Z]{5}(-[0-9A-HJKMNP-TV-Z]{5}){2}/)
   const passwords = ['첫설정계약 비밀번호 one', '첫설정계약 비밀번호 two', '첫설정계약 비밀번호 three'].map((p) =>
     Buffer.from(p).toString('latin1'),
   )

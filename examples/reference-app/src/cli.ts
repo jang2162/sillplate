@@ -59,6 +59,9 @@ type Command =
 function parseCommand(argv: string[]): Command {
   let positionals: string[]
   let compose: string | undefined
+  // 로그인 명령의 옵션(`--reset-2fa`)은 그 패키지가 읽는다.
+  const auth = parseAuthCommand(argv)
+  if (auth) return { name: 'auth', command: auth }
   try {
     const parsed = parseArgs({ args: argv, allowPositionals: true, strict: true, options: { compose: { type: 'string' } } })
     positionals = parsed.positionals
@@ -74,8 +77,6 @@ function parseCommand(argv: string[]): Command {
   if (positionals[0] === 'grant-app-login' && positionals[1] && positionals.length === 2) {
     return { name: 'grant-app-login', login: positionals[1] }
   }
-  const auth = parseAuthCommand(positionals)
-  if (auth) return { name: 'auth', command: auth }
   throw new UsageError(`알 수 없는 명령입니다: ${joined}`)
 }
 

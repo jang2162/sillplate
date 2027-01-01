@@ -9,5 +9,11 @@ export const SOURCES = [coreDbSource, authSource]
 
 /** 서버와 명령(`setup key`, `admin …`)이 같은 것을 쓴다. */
 export function createAppAuth(config: AppConfig, pool: DbHandle['pool'], onWarning: (message: string) => void): Auth {
-  return createAuth({ pool, config, service: { name: 'reference-app', command: 'reference-app' }, onWarning })
+  return createAuth({
+    pool,
+    config,
+    service: { name: 'reference-app', command: 'reference-app' },
+    secondFactor: { encryptionKeys: config.SECRET_ENCRYPTION_KEYS },
+    onWarning,
+  })
 }

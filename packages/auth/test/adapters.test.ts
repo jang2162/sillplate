@@ -10,7 +10,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import type { Auth } from '../src/auth.ts'
 import * as fastify from '../src/fastify.ts'
 import * as hono from '../src/hono.ts'
-import { jar, PASSWORD, rolesDatabase, SETUP, startAuth } from './helpers.ts'
+import { authenticatorClock, jar, PASSWORD, rolesDatabase, SECOND_FACTOR, SETUP, startAuth } from './helpers.ts'
 
 let server: Awaited<ReturnType<typeof startPostgres>>
 let cleanup: (() => Promise<unknown>)[] = []
@@ -65,10 +65,13 @@ const frameworks: Record<string, (auth: Auth) => Promise<string>> = {
 }
 
 describe.each(Object.keys(frameworks))('%s', (name) => {
-  const start = async (config: Parameters<typeof startAuth>[2] = { PUBLIC_URL: 'http://127.0.0.1' }) => {
+  const start = async (
+    config: Parameters<typeof startAuth>[2] = { PUBLIC_URL: 'http://127.0.0.1' },
+    extra: Parameters<typeof startAuth>[1] = {},
+  ) => {
     const db = await rolesDatabase(server.url)
     cleanup.push(() => db.close())
-    const started = await startAuth(db, {}, config)
+    const started = await startAuth(db, extra, config)
     const base = await frameworks[name]!(started.auth)
     const call = (path: string, init: RequestInit & { json?: unknown } = {}) => {
       const { json, headers, ...rest } = init
@@ -116,6 +119,21 @@ describe.each(Object.keys(frameworks))('%s', (name) => {
     const out = await call('/api/auth/sign-out', { method: 'POST', headers: { cookie } })
     expect([out.status, await out.text()]).toEqual([204, ''])
     expect((await call('/api/v1/notes', { headers: { cookie } })).status).toBe(401)
+  })
+
+  it('keeps the routes of the service closed until the second factor is there', async () => {
+    const clock = authenticatorClock()
+    const { call, key } = await start(undefined, { secondFactor: SECOND_FACTOR })
+    const json = { key: key(), ...SETUP, signInPolicy: 'password_and_second_factor' }
+    const step = await call('/api/auth/setup', { json })
+    expect([step.status, (await step.json()).status]).toEqual([200, 'second_factor_setup_required'])
+    const cookie = jar(step.headers.getSetCookie())
+    expect((await call('/api/v1/notes', { headers: { cookie } })).status).toBe(401)
+    const app = await (await call('/api/auth/totp/setup', { method: 'POST', headers: { cookie } })).json()
+    const done = await call('/api/auth/totp', { json: { state: app.state, code: clock.next(app.secret) }, headers: { cookie } })
+    expect(done.status).toBe(200)
+    expect((await call('/api/v1/notes', { headers: { cookie } })).status).toBe(401)
+    expect((await call('/api/v1/notes', { headers: { cookie: jar(done.headers.getSetCookie()) } })).status).toBe(200)
   })
 
   it('answers broken bodies, unknown paths and limits in the shared error format', async () => {
