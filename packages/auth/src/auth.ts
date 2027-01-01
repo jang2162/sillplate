@@ -278,7 +278,14 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
       // 사람이 정한 값일 수 있어 키와 달리 한도를 넘으면 견주지 않는다.
       const attempt = keys.begin(clientOf(request).address)
       if (!attempt.ok) throw tooMany(attempt.retryAfterMs)
-      if (!instance.adopted || !(await opts.setup?.verifyPreviousToken?.(previousToken))) throw invalidSetupKey()
+      let matches: boolean | undefined
+      try {
+        matches = instance.adopted && (await opts.setup?.verifyPreviousToken?.(previousToken))
+      } catch (e) {
+        attempt.release() // 견주지 못한 것은 맞혀 본 것이 아니다.
+        throw e
+      }
+      if (!matches) throw invalidSetupKey()
       attempt.release()
       return { expiresAt: null, holds: () => true }
     }

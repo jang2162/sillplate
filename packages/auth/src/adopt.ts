@@ -21,11 +21,14 @@ export type AdoptedAccount = {
 }
 
 export type Adoption = {
+  /** 만든 순서로 준다. 대소문자만 다른 이메일처럼 둘이 겹치면 앞의 계정이 그 이메일을 갖는다. */
   accounts: AdoptedAccount[]
   /** 서비스가 이미 갖고 있던 조직. 주지 않으면 기본 조직을 만든다. */
   organizations?: { id: string; slug: string; name: string; kind?: 'personal' | 'team' }[]
   /** 기본 조직의 이름. */
   organizationName?: string
+  /** 이메일이 겹쳐 사용자 이름으로만 로그인하게 된 계정을 알린다. 기본은 `console.warn`. 이메일은 싣지 않는다. */
+  onWarning?(message: string): void
 }
 
 /**
@@ -35,10 +38,15 @@ export type Adoption = {
  * 다시 올린 서버에서 그사이 바뀐 비밀번호와 이메일을 가져온다. 비밀번호가 달라진 사람의 세션은 끊는다.
  * 그사이 앞 버전에서 **지운** 계정은 지우지 않는다. 되돌린 동안 사람을 내보냈으면 다시 올린 뒤 한 번 더 지워야 한다.
  *
+ * core의 이메일은 대소문자를 가리지 않고 하나뿐이다. 겹치면 이미 그 이메일을 쓰는 계정이, 없으면 앞의 계정이 갖는다.
+ * 나머지는 사용자 이름으로 로그인하고 `onWarning`으로 알린다. 옛 앱의 이메일은 그대로라 앞 버전으로 되돌리면 전처럼 로그인한다.
+ *
  * 계정이 하나라도 있으면 첫 설정이 끝난 것이 된다. 없으면 아무것도 하지 않는다.
  */
-export async function adoptAccounts(pool: pg.Pool, { accounts, organizations, organizationName }: Adoption): Promise<void> {
+export async function adoptAccounts(pool: pg.Pool, adoption: Adoption): Promise<void> {
+  const { accounts, organizations, organizationName, onWarning = console.warn } = adoption
   if (accounts.length === 0) return
+  const warnings: string[] = []
   await store.inTransaction(pool, async (client) => {
     await store.readInstance(client, { lock: true })
     for (const { id, slug, name, kind = 'team' } of organizations ?? []) {
@@ -52,18 +60,57 @@ export async function adoptAccounts(pool: pg.Pool, { accounts, organizations, or
     if (!organizations) await store.insertDefaultOrganization(client, organizationName?.trim() || 'Default')
 
     const taken = new Set((await client.query<{ username: string }>('SELECT username FROM core."user"')).rows.map((r) => r.username))
-    for (const account of accounts) await adoptAccount(client, account, taken)
+    const owners = await assignEmails(client, accounts)
+    for (const account of accounts) await adoptAccount(client, account, owners, taken)
+    for (const { id, email } of accounts) {
+      const owner = owners.get(normalizeEmail(email) ?? '')
+      if (!owner || owner === id) continue
+      const [loser, holder] = [await store.findById(client, id), await store.findById(client, owner)]
+      warnings.push(
+        `${loser?.username} 계정(${id})의 이메일은 ${holder?.username} 계정과 겹칩니다. 이 계정은 이메일이 아니라 사용자 이름 ${loser?.username}(으)로 로그인합니다. 쓰는 사람에게 알려 주세요.`,
+      )
+    }
     await store.completeSetup(client)
   })
+  // 커밋한 뒤에 알린다. 되돌려진 일을 알리지 않는다.
+  for (const warning of warnings) onWarning(warning)
 }
 
-async function adoptAccount(client: pg.ClientBase, account: AdoptedAccount, taken: Set<string>): Promise<void> {
+const normalizeEmail = (email: string | null | undefined): string | null => email?.trim().toLowerCase() || null
+
+/** 이메일마다 누구의 것인지 정한다. 내놓을 이메일은 여기서 비운다. 둘이 서로 바꾼 것도 차례와 상관없이 옮길 수 있다. */
+async function assignEmails(client: pg.ClientBase, accounts: AdoptedAccount[]): Promise<Map<string, string>> {
+  const wanted = new Map(accounts.map((a) => [a.id, normalizeEmail(a.email)]))
+  const owners = new Map<string, string>()
+  const { rows } = await client.query<{ id: string; email: string }>('SELECT id, email FROM core."user"')
+  for (const { id, email } of rows) {
+    const next = wanted.get(id)
+    if (next && next !== email) {
+      await client.query('UPDATE core."user" SET email = $2, email_sign_in = false, email_verified = false WHERE id = $1', [
+        id,
+        placeholderEmail(id),
+      ])
+    } else {
+      owners.set(email, id)
+    }
+  }
+  for (const [id, email] of wanted) if (email && !owners.has(email)) owners.set(email, id)
+  return owners
+}
+
+async function adoptAccount(
+  client: pg.ClientBase,
+  account: AdoptedAccount,
+  owners: ReadonlyMap<string, string>,
+  taken: Set<string>,
+): Promise<void> {
   const { id, passwordHash, role = 'user' } = account
-  const email = account.email?.trim().toLowerCase() || null
+  const wantedEmail = normalizeEmail(account.email)
+  const email = wantedEmail && owners.get(wantedEmail) === id ? wantedEmail : null
   const existing = await store.findById(client, id)
   if (!existing) {
     const wanted = normalizeUsername(account.username ?? '')
-    const username = wanted && !usernameProblem(wanted) && !taken.has(wanted) ? wanted : deriveUsername(wanted || email || '', taken)
+    const username = wanted && !usernameProblem(wanted) && !taken.has(wanted) ? wanted : deriveUsername(wanted || wantedEmail || '', taken)
     taken.add(username)
     await client.query('INSERT INTO core."user" (id, username, name, email, email_sign_in, role) VALUES ($1, $2, $3, $4, $5, $6)', [
       id,

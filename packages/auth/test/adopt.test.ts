@@ -339,6 +339,71 @@ describe('adoptAccounts', () => {
     expect((await db.pool.query('SELECT slug FROM core.organization')).rows).toEqual([{ slug: 'acme' }])
   })
 
+  describe('when two accounts want one email', () => {
+    const [FIRST, SECOND, THIRD] = [randomUUID(), randomUUID(), randomUUID()]
+    const account = async (id: string, email: string, password: string) => ({ id, email, passwordHash: await colon.hash(password) })
+    const adopt = async (db: TestDb, accounts: Awaited<ReturnType<typeof account>>[]) => {
+      const warnings: string[] = []
+      await adoptAccounts(db.owner.pool, { accounts, onWarning: (m) => warnings.push(m) })
+      return warnings
+    }
+    const emails = async (db: TestDb) =>
+      (await db.pool.query(`SELECT username, email, email_sign_in AS sign_in FROM core."user" ORDER BY username`)).rows.map((r) => [
+        r.username,
+        r.email.replace(/^[0-9a-f-]{36}@/, '<id>@'),
+        r.sign_in,
+      ])
+
+    it('the first keeps it, the other signs in by username, and the warning says who', async () => {
+      const db = await upgraded(colon, [])
+      const accounts = [
+        await account(FIRST, 'Kim@example.com', 'password of first'),
+        await account(SECOND, 'kim@Example.com ', 'password of second'),
+      ]
+      // 실행할 때마다 같은 답이어야 한다. 순서가 바뀌어도 이미 쓰던 사람의 이메일을 빼앗지 않는다.
+      for (const list of [accounts, accounts, accounts.toReversed()]) {
+        expect(await adopt(db, list)).toEqual([
+          expect.stringMatching(new RegExp(`^kim-2 계정\\(${SECOND}\\)의 이메일은 kim 계정과 겹칩니다\\.`)),
+        ])
+        expect(await emails(db)).toEqual([
+          ['kim', 'kim@example.com', true],
+          ['kim-2', '<id>@noemail.invalid', false],
+        ])
+      }
+      const { call } = await startAuth(db, { previous: { password: colon } })
+      const status = async (login: string, password: string) => (await call.post(SIGN_IN, { login, password })).status
+      expect(await status('KIM@example.com', 'password of first')).toBe(200)
+      expect(await status('kim@example.com', 'password of second')).toBe(401)
+      expect(await status('kim-2', 'password of second')).toBe(200)
+    })
+
+    it('an account that only core knows keeps its email', async () => {
+      const db = await upgraded(colon, [])
+      await db.pool.query(
+        `INSERT INTO core."user" (id, username, name, email, email_verified) VALUES ($1, 'verified', 'v', 'kim@example.com', true)`,
+        [THIRD],
+      )
+      expect(await adopt(db, [await account(FIRST, 'kim@example.com', 'password of first')])).toEqual([
+        expect.stringContaining('verified 계정과 겹칩니다'),
+      ])
+      expect(await emails(db)).toEqual([
+        ['kim', '<id>@noemail.invalid', false],
+        ['verified', 'kim@example.com', false],
+      ])
+    })
+
+    it('two people who swapped emails while the previous version was back get them swapped', async () => {
+      const db = await upgraded(colon, [])
+      const list = (a: string, b: string) => Promise.all([account(FIRST, a, 'password of first'), account(SECOND, b, 'password of second')])
+      expect(await adopt(db, await list('kim@example.com', 'lee@example.com'))).toEqual([])
+      expect(await adopt(db, await list('lee@example.com', 'kim@example.com'))).toEqual([])
+      expect(await emails(db)).toEqual([
+        ['kim', 'lee@example.com', true],
+        ['lee', 'kim@example.com', true],
+      ])
+    })
+  })
+
   it('does nothing on a server without accounts, so a new server still asks for the setup', async () => {
     const db = await rolesDatabase(server.url)
     open.push(db)
@@ -395,6 +460,21 @@ describe('a server that only had an admin token', () => {
     const all = await Promise.all(Array.from({ length: 40 }, (_, i) => call.post(FINISH, { previousToken: `guess${i}`, ...SETUP })))
     expect(compared).toBe(10)
     expect(all.filter((r) => r.status === 429)).toHaveLength(30)
+  })
+
+  it('does not count an attempt it could not compare', async () => {
+    let down = true
+    const flaky = {
+      verifyPreviousToken: async (token: string) => {
+        if (down) throw new Error('database is restarting')
+        return token === TOKEN
+      },
+    }
+    const { call } = await startAuth(await upgraded(colon, []), { setup: flaky })
+    for (let i = 0; i < 12; i++)
+      await expect(call.post(FINISH, { previousToken: TOKEN, ...SETUP })).rejects.toThrow('database is restarting')
+    down = false
+    expect((await call.post(FINISH, { previousToken: TOKEN, ...SETUP })).status).toBe(200)
   })
 
   it('is not asked for a token on a new server', async () => {
