@@ -101,6 +101,11 @@ export type SecretsReport = {
   left: Record<string, number>
   /** 읽지 못한 계정과, 그 값을 잠근 키. 키를 이미 뺐거나 값이 망가졌다. */
   unreadable: { username: string; key: string }[]
+  /**
+   * 이 서버가 아는 키가 첫 키 하나뿐이면 true, 아니면 없다. 그때는 `left`가 비어 있어도 **옛 키를 빼도 된다는 뜻이 아니다.**
+   * 새 키를 더했는데 서버가 아직 읽지 않은 것일 수 있다(`docker compose restart`는 바뀐 `.env`를 읽지 않는다).
+   */
+  onlyKey?: true
 }
 
 export type AuthEvent = {
