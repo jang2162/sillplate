@@ -44,7 +44,13 @@ const frameworks: Record<string, (auth: Auth) => Promise<string>> = {
     cleanup.push(() => app.close())
     return app.listen({ host: '127.0.0.1', port: 0 })
   },
-  async hono(auth) {
+  // 전역 Request를 바꾸지 않는 서비스도 있다. 한 번 바꾸면 이 프로세스에서는 돌아오지 않으므로 앞에 둔다.
+  'hono with the global Request left alone': honoApp({ overrideGlobalObjects: false }),
+  hono: honoApp({ overrideGlobalObjects: true }),
+}
+
+function honoApp(options: { overrideGlobalObjects: boolean }) {
+  return async (auth: Auth) => {
     const app = new Hono()
     mountCore(app, coreOptions(auth))
     hono.mountAuth(app, auth, { pages })
@@ -57,11 +63,11 @@ const frameworks: Record<string, (auth: Auth) => Promise<string>> = {
     app.get('/s/:id', (c) => c.text('shared'))
     app.notFound((c) => c.html('<page>'))
     checkRoutes(app)
-    const node = serve({ fetch: app.fetch, port: 0, hostname: '127.0.0.1' })
+    const node = serve({ fetch: app.fetch, port: 0, hostname: '127.0.0.1', ...options })
     cleanup.push(() => new Promise((resolve) => node.close(resolve)))
     await new Promise((resolve) => node.once('listening', resolve))
     return `http://127.0.0.1:${(node.address() as AddressInfo).port}`
-  },
+  }
 }
 
 describe.each(Object.keys(frameworks))('%s', (name) => {
@@ -149,6 +155,21 @@ describe.each(Object.keys(frameworks))('%s', (name) => {
     const limited = await post('{"key":"00000-00000-00000-00000"}')
     expect([limited.status, (await limited.json()).reason]).toEqual([429, 'too_many_attempts'])
     expect(Number(limited.headers.get('retry-after'))).toBeGreaterThan(0)
+  })
+
+  it('reads a body that comes without a length, and stops at the limit', async () => {
+    const { call } = await start()
+    const chunked = (...chunks: string[]) =>
+      call('/api/auth/setup/check', {
+        method: 'POST',
+        body: new Blob(chunks).stream(),
+        headers: { 'content-type': 'application/json' },
+        duplex: 'half',
+      } as RequestInit)
+    const wrong = await chunked('{"key":"00000-', '00000-00000-00000"}')
+    expect([wrong.status, (await wrong.json()).reason]).toEqual([401, 'setup_key_invalid'])
+    const large = await chunked(...Array<string>(70).fill('x'.repeat(1000)))
+    expect([large.status, (await large.json()).code]).toEqual([413, 'bad_request'])
   })
 
   it('reads the peer and its X-Forwarded headers', async () => {

@@ -1,7 +1,6 @@
 import { HttpProblem } from '@sillplate/http'
 import { coreHandler } from '@sillplate/http/hono'
 import type { Context, Hono } from 'hono'
-import { bodyLimit } from 'hono/body-limit'
 import { HTTPException } from 'hono/http-exception'
 import type { Auth } from './auth.ts'
 import type { Session } from './types.ts'
@@ -40,8 +39,28 @@ const sendCookies = (c: Context, cookies: string[]) => {
   for (const cookie of cookies) c.header('set-cookie', cookie, { append: true })
 }
 
+/**
+ * `hono/body-limit`을 쓰지 않는다. 길이를 적지 않은 본문을 전역 `Request`로 다시 싸는데, `overrideGlobalObjects: false`로 띄운
+ * `@hono/node-server`의 요청은 그렇게 쌀 수 없어 500이 된다.
+ */
+async function limitedText(c: Context): Promise<string> {
+  const tooLarge = () => new HTTPException(413)
+  if (Number(c.req.header('content-length')) > BODY_LIMIT) throw tooLarge()
+  const { body } = c.req.raw
+  if (!body) return ''
+  const chunks: Uint8Array[] = []
+  let size = 0
+  for await (const chunk of body as ReadableStream<Uint8Array> & AsyncIterable<Uint8Array>) {
+    size += chunk.byteLength
+    // 던지면 나머지를 읽지 않는다.
+    if (size > BODY_LIMIT) throw tooLarge()
+    chunks.push(chunk)
+  }
+  return Buffer.concat(chunks).toString('utf8')
+}
+
 async function jsonBody(c: Context): Promise<unknown> {
-  const text = await c.req.text()
+  const text = await limitedText(c)
   if (text === '') return undefined
   try {
     return JSON.parse(text)
@@ -56,12 +75,6 @@ export function mountAuth(app: Hono<any>, auth: Auth, opts: MountAuthOptions = {
     await auth.gate(toAuthRequest(c), opts.pages)
     await next()
   })
-  const limit = bodyLimit({
-    maxSize: BODY_LIMIT,
-    onError: () => {
-      throw new HTTPException(413)
-    },
-  })
   for (const { method, path, handle } of auth.routes) {
     const handler = coreHandler(async (c: Context) => {
       const { status, headers, cookies, body } = await handle(toAuthRequest(c, method === 'POST' ? await jsonBody(c) : undefined))
@@ -70,7 +83,7 @@ export function mountAuth(app: Hono<any>, auth: Auth, opts: MountAuthOptions = {
       return body === undefined ? c.body(null, status as 204) : c.json(body, status as 200)
     })
     if (method === 'GET') app.get(path, handler)
-    else app.post(path, coreHandler(limit), handler)
+    else app.post(path, handler)
   }
 }
 
