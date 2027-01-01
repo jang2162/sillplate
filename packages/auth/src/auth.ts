@@ -139,9 +139,51 @@ const setupBody = z.object({
   options: z.unknown().optional(),
 })
 
-export type Auth = ReturnType<typeof createAuth>
+/** `/api/config`에 싣는 것. 화면은 이것만 보고 그린다. */
+export type PublicAuthConfig = {
+  auth: {
+    /** `cloud`에서는 첫 설정이 없어 null. */
+    setup: { required: false } | { required: true; signInPolicies: SignInPolicy[]; previousToken: boolean } | null
+    methods: string[]
+    secondFactors: string[]
+    singleAccount: boolean
+  }
+}
 
-export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>) {
+export type Auth = {
+  /** 어댑터가 다는 `/api/auth/*`. */
+  routes: AuthRoute[]
+  /**
+   * 모든 요청이 라우트보다 먼저 지나는 문. 첫 설정을 마치기 전의 새 서버는 화면과 첫 설정 말고 모두 401이다.
+   * `pages`는 그때도 열어 둘 화면 파일이다(소문자로 맞춘 경로). `/api/` 아래는 무엇을 주든 닫힌다.
+   * 옮겨 온 서버는 계정을 만들기 전에도 서비스의 토큰을 받아야 하므로 닫지 않는다.
+   */
+  gate(request: AuthRequest, pages?: (path: string) => boolean): Promise<void>
+  /**
+   * 세션 쿠키로 로그인한 사람. 없으면 null. 토큰(`Authorization`)은 보지 않는다. 서비스가 자기 토큰을 먼저 확인하고, 없을 때 부른다.
+   * 상태를 바꾸는 요청이 다른 화면에서 왔으면 403을 던진다. `cookies`는 응답에 실어야 한다(세션의 기간을 늘린 쿠키).
+   */
+  authenticate(request: AuthRequest): Promise<WithCookies<Session | null>>
+  /** `registerCore`의 `publicConfig`에 펼쳐 넣는다. */
+  publicConfig(): Promise<PublicAuthConfig>
+  /**
+   * 서버가 뜰 때 한 번 부른다. 첫 설정이 끝나지 않았으면 새 키를 낸다.
+   * `print`는 표준 출력에 바로 쓴다. 로거를 주면 키가 로그를 모으는 곳과 트레이스로 나간다.
+   */
+  announceSetup(print: (line: string) => void): Promise<void>
+  /** `setup key` 명령. */
+  createSetupKey(print: (line: string) => void): Promise<void>
+  /** `admin create` 명령. 첫 설정 전이면 첫 설정이 끝난다. 규칙에 어긋나면 `HttpProblem`(400, 409)을 던진다. */
+  createAdmin(input: { username: string; password: string; organizationName?: string }): Promise<void>
+  /** `admin list` 명령. 관리자가 먼저다. */
+  listAccounts(): Promise<{ username: string; role: 'admin' | 'user'; createdAt: Date }[]>
+  /** `admin grant` 명령. */
+  grantAdmin(username: string): Promise<void>
+  /** `admin reset-link` 명령과, 다른 관리자가 화면에서 만드는 링크. 앞에 낸 링크는 무효가 된다. 계정이 하나면 이름을 뺄 수 있다. */
+  createRecoveryLink(username?: string): Promise<{ username: string; url: string; key: string }>
+}
+
+export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>): Auth {
   const { pool, service, config } = opts
   const publicUrl = config.PUBLIC_URL
   const cloud = config.DEPLOYMENT_MODE === 'cloud'
@@ -374,10 +416,6 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
     return pending
   }
 
-  /**
-   * 세션 쿠키로 로그인한 사람. 없으면 null. 토큰(`Authorization`)은 보지 않는다. 서비스가 자기 토큰을 먼저 확인하고, 없을 때 부른다.
-   * 상태를 바꾸는 요청이 다른 화면에서 왔으면 403을 던진다. `cookies`는 응답에 실어야 한다(세션의 기간을 늘린 쿠키).
-   */
   async function authenticate(request: AuthRequest): Promise<WithCookies<Session | null>> {
     const session = await currentSession(request)
     if (session.value && changesState(request)) assertSameOrigin(request)
@@ -481,11 +519,6 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
     )
   }
 
-  /**
-   * 모든 요청이 라우트보다 먼저 지나는 문. 첫 설정을 마치기 전의 새 서버는 화면과 첫 설정 말고 모두 401이다.
-   * `pages`는 그때도 열어 둘 화면 파일이다(소문자로 맞춘 경로). `/api/` 아래는 무엇을 주든 닫힌다.
-   * 옮겨 온 서버는 계정을 만들기 전에도 서비스의 토큰을 받아야 하므로 닫지 않는다.
-   */
   async function gate(request: AuthRequest, pages: (path: string) => boolean = () => true): Promise<void> {
     watchProxy(request)
     if (completed && !cloud) return
@@ -539,7 +572,6 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
     gate,
     authenticate,
 
-    /** `registerCore`의 `publicConfig`에 펼쳐 넣는다. */
     async publicConfig() {
       const { completed: done, adopted } = await instanceState()
       const previousToken = adopted && opts.setup?.verifyPreviousToken !== undefined
@@ -554,10 +586,6 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
       }
     },
 
-    /**
-     * 서버가 뜰 때 한 번 부른다. 첫 설정이 끝나지 않았으면 새 키를 낸다.
-     * `print`는 표준 출력에 바로 쓴다. 로거를 주면 키가 로그를 모으는 곳과 트레이스로 나간다.
-     */
     async announceSetup(print: (line: string) => void): Promise<void> {
       const { completed: done, adopted } = await instanceState()
       if (done) return
@@ -570,7 +598,6 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
       await printSetupKey(print, adopted)
     },
 
-    /** `setup key` 명령. */
     async createSetupKey(print: (line: string) => void): Promise<void> {
       if (cloud) throw new CommandError('cloud에는 첫 설정이 없습니다.')
       const { adopted } = await instanceState()
@@ -578,7 +605,6 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
         throw new CommandError(`이미 첫 설정을 마쳤습니다. 들어올 수 없으면 ${service.command} admin reset-link를 쓰세요.`)
     },
 
-    /** `admin create` 명령. 첫 설정 전이면 첫 설정이 끝난다. 규칙에 어긋나면 `HttpProblem`(400, 409)을 던진다. */
     async createAdmin(input: { username: string; password: string; organizationName?: string }): Promise<void> {
       const username = normalizeUsername(input.username)
       assertValid([usernameProblem(username), passwordProblem(input.password, names(username))])
@@ -598,7 +624,6 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
       await emit('auth.account_created', { id: userId, username })
     },
 
-    /** `admin list` 명령. 관리자가 먼저다. */
     async listAccounts(): Promise<{ username: string; role: 'admin' | 'user'; createdAt: Date }[]> {
       const { rows } = await pool.query(
         `SELECT username, role, created_at AS "createdAt" FROM core."user" ORDER BY role = 'admin' DESC, username`,
@@ -606,14 +631,12 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
       return rows
     },
 
-    /** `admin grant` 명령. */
     async grantAdmin(username: string): Promise<void> {
       const { id, username: name } = await requireAccount(username)
       await pool.query(`UPDATE core."user" SET role = 'admin', updated_at = now() WHERE id = $1`, [id])
       await emit('auth.admin_granted', { id, username: name })
     },
 
-    /** `admin reset-link` 명령과, 다른 관리자가 화면에서 만드는 링크. 앞에 낸 링크는 무효가 된다. */
     async createRecoveryLink(username?: string): Promise<{ username: string; url: string; key: string }> {
       const account = await requireAccount(username)
       const key = createKey()
