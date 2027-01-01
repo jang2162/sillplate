@@ -12,7 +12,7 @@ import type { PasswordFormat, Session, WithCookies } from './types.ts'
 /**
  * Better Auth를 감싼 자리. 비밀번호 확인, 세션, 쿠키 서명만 쓴다. 처리기(`auth.handler`)는 열지 않고 함수로만 부른다.
  * 쓰지 않는 주소가 열려 있으면 그 기능의 취약점까지 안게 된다(ADR-0011 「`@sillplate/auth`」).
- * 2차 인증과 패스키를 들일 때도 필요한 주소만 골라 `auth.ts`에 더한다.
+ * 2단계 인증과 패스키에도 그쪽 플러그인을 쓰지 않는다(ADR-0012 「Better Auth의 플러그인을 쓰지 않는다」).
  */
 
 export type EngineOptions = {
@@ -27,14 +27,22 @@ export type EngineOptions = {
   previousPassword?: PasswordFormat
 }
 
+export type StoredSession = Session & {
+  /** 2단계 인증을 거쳐 만든 세션인가. */
+  secondFactor: boolean
+  confirmedAt: Date | null
+  /** 이 계정은 비밀번호만으로 들어올 수 없다. */
+  needsSecondFactor: boolean
+}
+
 /** 요청에서 온 것 가운데 세션에 쓰는 것. */
 export type Client = { cookie?: string; userAgent?: string; address?: string }
 
 const NO_EMAIL_DOMAIN = '@noemail.invalid'
 /** Better Auth는 이메일을 필수로 둔다. 이메일이 없는 계정에 넣는 값이고 화면에는 보이지 않는다(ADR-0007 「계정 식별자」). */
 export const placeholderEmail = (userId: string) => userId + NO_EMAIL_DOMAIN
-/** 어떤 계정의 것도 아닌 이메일. 없는 계정도 같은 길(해시 계산까지)을 지나게 한다. */
-const NOBODY = `nobody${NO_EMAIL_DOMAIN}`
+/** 화면에 보일 이메일. */
+export const realEmail = (email: string) => (email.endsWith(NO_EMAIL_DOMAIN) ? null : email)
 
 // 세션에 적을 주소를 넘기는 머리말. 요청의 머리말은 옮기지 않으므로 바깥에서 꾸밀 수 없다.
 const ADDRESS_HEADER = 'x-sillplate-address'
@@ -57,11 +65,12 @@ export function createEngine(opts: EngineOptions) {
   }
 
   const issueSession = createAuthEndpoint.serverOnly(
-    { method: 'POST', body: z.object({ userId: z.string() }) },
+    { method: 'POST', body: z.object({ userId: z.string(), secondFactor: z.boolean(), confirmedAt: z.date().nullable() }) },
     async (ctx): Promise<void> => {
       const user = await ctx.context.internalAdapter.findUserById(ctx.body.userId)
       if (!user) throw new Error('세션을 만들 계정이 없습니다.')
-      const session = await ctx.context.internalAdapter.createSession(user.id)
+      const { secondFactor, confirmedAt } = ctx.body
+      const session = await ctx.context.internalAdapter.createSession(user.id, false, { secondFactor, confirmedAt })
       await setSessionCookie(ctx, { session, user })
     },
   )
@@ -71,23 +80,21 @@ export function createEngine(opts: EngineOptions) {
     // `secret`으로 주면 환경 변수 BETTER_AUTH_SECRETS가 이긴다.
     secrets: [{ version: 1, value: opts.secret }],
     database: { dialect: new PostgresDialect({ pool: opts.pool }), type: 'postgres', schemaName: 'core' },
-    emailAndPassword: {
-      enabled: true,
-      disableSignUp: true,
-      // 새 비밀번호의 규칙은 policy.ts가 본다. 로그인에서는 옛 앱이 받던 더 긴 것도 받는다.
-      maxPasswordLength: 1024,
-      password: { hash: passwords.hash, verify: ({ hash, password }) => passwords.verify(hash, password) },
-    },
     user: {
       fields: { emailVerified: 'email_verified', ...TIMES },
       additionalFields: {
         username: { type: 'string', required: true, input: false },
         role: { type: 'string', required: true, input: false },
         emailSignIn: { type: 'boolean', required: true, input: false, fieldName: 'email_sign_in' },
+        secondFactor: { type: 'boolean', required: true, input: false, fieldName: 'second_factor' },
       },
     },
     session: {
       fields: { userId: 'user_id', expiresAt: 'expires_at', ipAddress: 'ip_address', userAgent: 'user_agent', ...TIMES },
+      additionalFields: {
+        secondFactor: { type: 'boolean', required: true, input: false, fieldName: 'second_factor' },
+        confirmedAt: { type: 'date', required: false, input: false, fieldName: 'confirmed_at' },
+      },
       expiresIn: (opts.sessionDays ?? 30) * 86_400,
       updateAge: (opts.refreshAfterHours ?? 24) * 3_600,
       // 켜면 끊은 세션이 쿠키에 남은 동안 살아 있다.
@@ -133,41 +140,39 @@ export function createEngine(opts: EngineOptions) {
     options,
     passwords,
 
-    /** 비밀번호가 틀렸거나 계정이 없으면 null. `email`이 null이어도 있는 계정과 같은 만큼 일한다. */
-    async signIn(email: string | null, password: string, client: Client): Promise<WithCookies<{ userId: string }> | null> {
-      try {
-        const { headers, response } = await auth.api.signInEmail({
-          body: { email: email ?? NOBODY, password },
-          headers: headersOf(client, false),
-          returnHeaders: true,
-        })
-        return { value: { userId: response.user.id }, cookies: headers.getSetCookie() }
-      } catch (e) {
-        if (e instanceof APIError && e.statusCode < 500) return null
-        throw unwrap(e)
-      }
+    /** `hash`가 null이어도(없는 계정) 있는 계정과 같은 만큼 일한다. */
+    async verifyPassword(hash: string | null, password: string): Promise<boolean> {
+      if (hash !== null) return passwords.verify(hash, password)
+      await passwords.hash(password)
+      return false
     },
 
-    /** 비밀번호 없이 세션을 만든다. 첫 설정을 마친 사람과 옛 쿠키를 가진 사람에게만 쓴다. */
-    async issueSession(userId: string, client: Client): Promise<string[]> {
-      const { headers } = await auth.api.issueSession({ body: { userId }, headers: headersOf(client, false), returnHeaders: true })
+    /** 세션을 만든다. 누구에게 만들어도 되는지는 보지 않는다. **`auth.ts`의 `openSession`만 부른다.** */
+    async issueSession(userId: string, client: Client, proven: { secondFactor: boolean; confirmedAt: Date | null }): Promise<string[]> {
+      const { headers } = await auth.api.issueSession({
+        body: { userId, ...proven },
+        headers: headersOf(client, false),
+        returnHeaders: true,
+      })
       return headers.getSetCookie()
     },
 
     /** 서명한 쿠키의 세션. 기간을 늘릴 때가 되면 `cookies`에 새 쿠키가 온다. */
-    async readSession(client: Client): Promise<WithCookies<Session | null>> {
+    async readSession(client: Client): Promise<WithCookies<StoredSession | null>> {
       try {
         const { headers, response } = await auth.api.getSession({ headers: headersOf(client, true), returnHeaders: true })
         const cookies = headers.getSetCookie()
         if (!response) return { value: null, cookies }
         const { session, user } = response
-        const email = user.email.endsWith(NO_EMAIL_DOMAIN) ? null : user.email
         const { id, username, name } = user
         return {
           value: {
             id: session.id,
             expiresAt: session.expiresAt,
-            user: { id, username, name, email, role: user.role === 'admin' ? 'admin' : 'user' },
+            user: { id, username, name, email: realEmail(user.email), role: user.role === 'admin' ? 'admin' : 'user' },
+            secondFactor: session.secondFactor,
+            confirmedAt: session.confirmedAt ?? null,
+            needsSecondFactor: user.secondFactor,
           },
           cookies,
         }

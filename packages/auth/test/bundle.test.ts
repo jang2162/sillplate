@@ -67,6 +67,6 @@ it('the public types do not reach Better Auth', async () => {
   // 그쪽의 선언 파일은 bun:sqlite를 찾는다. skipLibCheck를 켜지 않은 서비스의 타입 검사가 떨어진다.
   const packages = await declaredImports(['index.d.ts', 'config.d.ts', 'fastify.d.ts', 'hono.d.ts', 'react.d.ts'])
   expect(packages).toContain('pg')
-  expect(packages.filter((name) => name.includes('better'))).toEqual([])
+  expect(packages.filter((name) => name.includes('better') || name.includes('webauthn'))).toEqual([])
   // 선언 파일을 모두 만든다. 바쁜 컴퓨터에서는 기본 제한(5초)을 넘긴다.
 }, 60_000)

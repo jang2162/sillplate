@@ -13,3 +13,11 @@ export type Session = { id: string; expiresAt: Date; user: SessionUser }
 
 /** `cookies`는 응답에 그대로 실을 `Set-Cookie` 값이다. */
 export type WithCookies<T> = { value: T; cookies: string[] }
+
+export type SecondFactorOptions = {
+  /**
+   * `SECRET_ENCRYPTION_KEYS`. 인증 앱의 비밀값을 암호화해 저장한다. `AUTH_SECRET`과 나누어 그것을 바꿔도 인증 앱이 그대로다.
+   * 키를 바꿀 때는 새 키를 앞에 더하고 옛 키를 남긴다. 옛 키를 지우면 그 키로 저장한 인증 앱은 코드를 확인하지 못한다.
+   */
+  encryptionKeys: string
+}

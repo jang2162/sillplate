@@ -1,15 +1,17 @@
 import { DEFAULT_ORG_ID } from '@sillplate/config'
 import { enterTenantClient, getDbMode } from '@sillplate/db'
-import { clientAddress, HttpProblem, problems, trustsProxy } from '@sillplate/http'
-import type { FieldError } from '@sillplate/http'
+import { clientAddress, problems, trustsProxy } from '@sillplate/http'
+import type { HttpProblem } from '@sillplate/http'
 import type pg from 'pg'
 import { z } from 'zod'
 import { CommandError } from './command-error.ts'
-import type { PublicAuthConfig, SessionUser, SignInPolicy } from './contract.ts'
-import { createEngine } from './engine.ts'
+import type { PublicAuthConfig, SecondFactorMethod, SessionUser, SignInPolicy } from './contract.ts'
+import { createEngine, realEmail } from './engine.ts'
+import type { StoredSession } from './engine.ts'
 import { createKey, hashKey, sameHash } from './key.ts'
 import { isPrivateAddress, KeyLimiter, LoginLimiter } from './limits.ts'
 import { normalizeUsername, passwordProblem, usernameProblem } from './policy.ts'
+import { assertValid, NO_STORE, parse, text, tooMany, unauthenticated, zodErrors } from './problem.ts'
 import {
   BROWSER_MARK_DAYS,
   browserMarks,
@@ -21,8 +23,10 @@ import {
   readCookie,
 } from './request.ts'
 import type { AuthRequest } from './request.ts'
+import { createSecondFactor } from './second-factor.ts'
+import type { Proof } from './second-factor.ts'
 import * as store from './store.ts'
-import type { PasswordFormat, Session, WithCookies } from './types.ts'
+import type { PasswordFormat, SecondFactorOptions, Session, WithCookies } from './types.ts'
 
 export type SetupAnswer<Options = unknown> = { orgId: string; userId: string; options: Options }
 
@@ -53,9 +57,21 @@ export type AuthEvent = {
     | 'auth.password_changed'
     | 'auth.recovery_link_created'
     | 'auth.account_recovered'
+    /** 비밀번호가 맞았다. 이 뒤에 로그인이 이어지지 않으면 비밀번호가 새어 나간 것일 수 있다. */
+    | 'auth.second_factor_requested'
+    | 'auth.second_factor_failed'
+    | 'auth.totp_added'
+    | 'auth.totp_removed'
+    | 'auth.passkey_added'
+    | 'auth.passkey_removed'
+    | 'auth.recovery_codes_replaced'
   outcome: 'success' | 'failure' | 'denied'
   /** 계정을 모르면 null이다. 로그인 칸에 비밀번호를 친 것일 수 있어 친 글자는 싣지 않는다. */
   user: { id: string; username: string } | null
+  /** 로그인(`login_succeeded`, `login_failed`)이 무엇으로 끝났는지. */
+  method?: 'password' | SecondFactorMethod
+  /** `account_recovered`에서 2단계 인증까지 지웠는지. */
+  secondFactorReset?: boolean
   address?: string
   userAgent?: string
 }
@@ -81,6 +97,11 @@ export type AuthOptions<S extends z.ZodType = z.ZodType> = {
     verifyPreviousToken?(token: string): Promise<boolean>
   }
   previous?: PreviousLogin
+  /**
+   * 2단계 인증과 패스키를 등록하게 한다. **등록, 코드 입력, 복구 코드 화면을 만든 뒤에 주세요.** 주면 첫 설정에 「비밀번호와 2단계 인증」이 나온다.
+   * 빼도 이미 등록한 사람에게는 계속 묻는다.
+   */
+  secondFactor?: SecondFactorOptions
   /** 감사 기록에 남길 일. 커밋한 뒤 부른다. 비밀값은 들어 있지 않다. */
   onEvent?(event: AuthEvent): unknown
   /** 기본은 `console.warn`. */
@@ -91,42 +112,13 @@ export type AuthResponse = { status: number; headers: Record<string, string>; co
 
 export type AuthRoute = { method: 'GET' | 'POST'; path: string; handle(request: AuthRequest): Promise<AuthResponse> }
 
-/** 2차 인증이 나오면 `password_and_second_factor`가 는다. 화면은 이 목록에 있는 것만 보인다. */
-const SIGN_IN_POLICIES: SignInPolicy[] = ['password']
 const SINGLE_USERNAME = 'owner'
 const MAX_LOGIN_PASSWORD = 1024
-const NO_STORE = { 'Cache-Control': 'no-store' }
 
-const unauthenticated = (reason: string, detail: string) => problems.unauthenticated({ reason, detail })
 const setupCompleted = () => problems.conflict({ reason: 'setup_completed', detail: 'The first setup is already done.' })
 const invalidSetupKey = () => unauthenticated('setup_key_invalid', 'The setup key is wrong or was replaced.')
 const invalidRecoveryKey = () => unauthenticated('recovery_key_invalid', 'The recovery key is wrong, used or expired.')
 const invalidCredentials = () => unauthenticated('invalid_credentials', 'The name or the password is wrong.')
-const tooMany = (retryAfterMs: number) =>
-  new HttpProblem({
-    status: 429,
-    code: 'rate_limited',
-    title: 'Too many requests',
-    reason: 'too_many_attempts',
-    headers: { 'Retry-After': String(Math.ceil(retryAfterMs / 1000)) },
-  })
-
-function assertValid(errors: (FieldError | null | undefined)[]): void {
-  const found = errors.filter((e) => e != null)
-  if (found.length > 0) throw new HttpProblem({ status: 400, code: 'validation_failed', title: 'Validation failed', errors: found })
-}
-
-const zodErrors = (issues: readonly { path: PropertyKey[]; message: string }[], prefix: string[] = []): FieldError[] =>
-  issues.map((i) => ({ path: [...prefix, ...i.path].map(String).join('.'), code: 'invalid_type', message: i.message }))
-
-/** 꼴이 다르면 400. 어댑터의 오류 처리에 기대지 않는다. */
-function parse<T extends z.ZodType>(schema: T, body: unknown): z.output<T> {
-  const parsed = schema.safeParse(body)
-  if (!parsed.success) assertValid(zodErrors(parsed.error.issues))
-  return parsed.data as z.output<T>
-}
-
-const text = z.string().max(4096)
 const proofBody = z
   .object({ key: text.optional(), previousToken: text.optional() })
   .refine((b) => (b.key === undefined) !== (b.previousToken === undefined), 'Send exactly one of key and previousToken.')
@@ -169,7 +161,10 @@ export type Auth = {
   /** `admin grant` 명령. */
   grantAdmin(username: string): Promise<void>
   /** `admin reset-link` 명령과, 다른 관리자가 화면에서 만드는 링크. 앞에 낸 링크는 무효가 된다. 계정이 하나면 이름을 뺄 수 있다. */
-  createRecoveryLink(username?: string): Promise<{ username: string; url: string; key: string }>
+  createRecoveryLink(
+    username?: string,
+    opts?: { /** 링크를 쓸 때 인증 앱, 복구 코드, 패스키를 모두 지운다. */ resetSecondFactor?: boolean },
+  ): Promise<{ username: string; url: string; key: string }>
 }
 
 export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>): Auth {
@@ -201,12 +196,16 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
 
   // 한 번 끝난 첫 설정은 다시 열리지 않으므로 끝난 것만 기억한다.
   let completed = cloud
+  let policy: SignInPolicy = 'password'
   const instanceState = async (): Promise<store.Instance> => {
-    if (completed) return { completed: true, adopted: false, key: null }
+    if (completed) return { completed: true, adopted: false, policy, key: null }
     const instance = await store.readInstance(pool)
+    policy = instance.policy
     completed = instance.completed
     return instance
   }
+
+  const requiresSecondFactor = () => policy === 'password_and_second_factor'
 
   const clientOf = (request: AuthRequest) => ({
     cookie: header(request, 'cookie'),
@@ -214,15 +213,10 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
     address: addressOf({ remoteAddress: request.remoteAddress, headers: request.headers as Record<string, string | string[] | undefined> }),
   })
 
-  const emit = async (
-    action: AuthEvent['action'],
-    user: AuthEvent['user'],
-    request?: AuthRequest,
-    outcome: AuthEvent['outcome'] = 'success',
-  ) => {
+  const emit = async (action: AuthEvent['action'], user: AuthEvent['user'], request?: AuthRequest, more: Partial<AuthEvent> = {}) => {
     const { address, userAgent } = request ? clientOf(request) : {}
     try {
-      await opts.onEvent?.({ action, outcome, user, address, userAgent })
+      await opts.onEvent?.({ action, outcome: 'success', user, address, userAgent, ...more })
     } catch (e) {
       // 일은 이미 끝났다. 여기서 실패로 답하면 기록이 고장 난 서버에 아무도 들어가지 못한다.
       warn(`${action}을 기록하지 못했습니다: ${e instanceof Error ? e.message : String(e)}`)
@@ -231,6 +225,7 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
 
   const names = (username: string) => [username, service.name]
 
+  const browserOf = (request: AuthRequest, userId: string) => marks.read(readCookie(request, markCookie), userId)
   /** 로그인을 대신하지 않는 표시라 `/api/auth`에서만 보낸다. */
   const rememberBrowser = (userId: string) =>
     `${markCookie}=${marks.create(userId)}; Max-Age=${BROWSER_MARK_DAYS * 86_400}; Path=/api/auth; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}`
@@ -314,7 +309,7 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
     const single = opts.singleAccount === true
     const organizationName = body.organizationName?.trim() || (single ? service.name : '')
     const username = normalizeUsername(body.username ?? (single ? SINGLE_USERNAME : ''))
-    const policy = SIGN_IN_POLICIES.find((p) => p === (body.signInPolicy ?? 'password'))
+    const chosen = policies.find((p) => p === (body.signInPolicy ?? 'password'))
     const answers = optionsSchema?.safeParse(body.options ?? {})
     assertValid([
       organizationName === ''
@@ -327,7 +322,7 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
               userMessage: '조직 이름은 100자를 넘을 수 없습니다.',
             }
           : null,
-      policy
+      chosen
         ? null
         : {
             path: 'signInPolicy',
@@ -346,13 +341,45 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
       if (instance.completed) throw setupCompleted()
       if (!proof.holds(instance)) throw invalidSetupKey()
       const options = (answers?.success ? answers.data : {}) as z.output<S>
-      return finishSetup(client, { username, passwordHash, organizationName, policy: policy!, options })
+      return finishSetup(client, { username, passwordHash, organizationName, policy: chosen!, options })
     })
+    policy = chosen!
     completed = true
     await emit('auth.setup_completed', { id: userId, username }, request)
-    const cookies = await engine.issueSession(userId, clientOf(request))
-    const user: SessionUser = { id: userId, username, name: username, email: null, role: 'admin' }
-    return { status: 200, headers: NO_STORE, cookies: [...cookies, rememberBrowser(userId)], body: { status: 'signed_in', user } }
+    const account = (await store.findById(pool, userId))!
+    if (second.needs(account)) return second.nextStep(request, account)
+    return complete(request, account, 'password', {}, false)
+  }
+
+  /**
+   * **세션을 만드는 곳은 여기뿐이다.** 비밀번호만으로 들어올 수 없는 계정이면 무엇을 확인했는지 보고 스스로 거절한다.
+   * 부르는 쪽이 판단을 빠뜨려도 비밀번호만으로 열리지 않는다.
+   */
+  async function openSession(request: AuthRequest, account: store.AccountRow, proof: Proof): Promise<string[]> {
+    const secondFactor = proof === 'totp' || proof === 'recovery_code' || proof === 'passkey'
+    if (second.needs(account) && !secondFactor) throw new Error(`${proof}만으로는 세션을 만들 수 없는 계정입니다.`)
+    const confirmedAt = proof === 'previous_cookie' ? null : new Date()
+    return engine.issueSession(account.id, clientOf(request), { secondFactor, confirmedAt })
+  }
+
+  /** 로그인을 끝낸다. 세션과, 이 브라우저를 알아보는 표시는 여기서만 나간다. */
+  async function complete(
+    request: AuthRequest,
+    account: store.AccountRow,
+    proof: Exclude<Proof, 'previous_cookie'>,
+    more: Record<string, unknown> = {},
+    record = true,
+  ): Promise<AuthResponse> {
+    const cookies = await openSession(request, account, proof)
+    if (record) await emit('auth.login_succeeded', { id: account.id, username: account.username }, request, { method: proof })
+    const { id, username, name, email, role } = account
+    const user: SessionUser = { id, username, name, email: realEmail(email), role }
+    return {
+      status: 200,
+      headers: NO_STORE,
+      cookies: [...cookies, rememberBrowser(id), ...second.clearStep(request)],
+      body: { status: 'signed_in', user, ...more },
+    }
   }
 
   async function signIn(request: AuthRequest): Promise<AuthResponse> {
@@ -362,57 +389,54 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
     const login = normalizeUsername(written ?? '')
     const account = written === undefined ? await store.findOnlyAccount(pool) : await store.findByLogin(pool, login)
     const client = clientOf(request)
-    const browser = account ? marks.read(readCookie(request, markCookie), account.id) : undefined
+    const browser = account ? browserOf(request, account.id) : undefined
     const attempt = logins.begin({ login, address: client.address, browser })
     if (!attempt.ok) throw tooMany(attempt.retryAfterMs)
 
-    const known = account ? { id: account.id, username: account.username } : null
-    let signedIn
+    let matches: boolean
     try {
-      signedIn = password.length > MAX_LOGIN_PASSWORD ? null : await engine.signIn(account?.email ?? null, password, client)
+      matches = password.length <= MAX_LOGIN_PASSWORD && (await engine.verifyPassword(account?.passwordHash ?? null, password))
     } catch (e) {
       // 견주지 못한 것은 맞혀 본 것이 아니다.
       attempt.release()
       throw e
     }
-    if (!signedIn || !known) {
-      await emit('auth.login_failed', known, request, 'failure')
+    if (!matches || !account) {
+      const known = account && { id: account.id, username: account.username }
+      await emit('auth.login_failed', known, request, { outcome: 'failure', method: 'password' })
       throw invalidCredentials()
     }
     attempt.release()
-    await emit('auth.login_succeeded', known, request)
-    const session = await engine.readSession({ ...client, cookie: cookieHeader(signedIn.cookies) })
-    if (!session.value) throw new Error('방금 만든 세션을 읽지 못했습니다.')
-    return {
-      status: 200,
-      headers: NO_STORE,
-      cookies: [...signedIn.cookies, rememberBrowser(known.id)],
-      body: { status: 'signed_in', user: session.value.user },
-    }
+    return second.needs(account) ? second.nextStep(request, account) : complete(request, account, 'password')
   }
 
   /** 옛 쿠키 하나로 동시에 온 요청들이 세션을 하나씩 만들지 않게 한다. */
-  const adopting = new Map<string, Promise<WithCookies<Session | null>>>()
+  const adopting = new Map<string, Promise<WithCookies<StoredSession | null>>>()
 
-  async function adoptSession(request: AuthRequest): Promise<WithCookies<Session | null>> {
+  async function adoptSession(request: AuthRequest): Promise<WithCookies<StoredSession | null>> {
     const userId = await opts.previous?.sessions?.find(request)
-    if (!userId || !(await store.findById(pool, userId))) return { value: null, cookies: [] }
-    const client = clientOf(request)
-    const cookies = await engine.issueSession(userId, client)
-    const { value } = await engine.readSession({ ...client, cookie: cookieHeader(cookies) })
-    return { value, cookies: [...cookies, rememberBrowser(userId)] }
+    const account = userId ? await store.findById(pool, userId) : null
+    // 옛 로그인은 2단계 인증을 묻지 않았다. 필요한 사람은 다시 로그인한다.
+    if (!account || second.needs(account)) return { value: null, cookies: [] }
+    const cookies = await openSession(request, account, 'previous_cookie')
+    const { value } = await engine.readSession({ ...clientOf(request), cookie: cookieHeader(cookies) })
+    return { value, cookies: [...cookies, rememberBrowser(account.id)] }
   }
 
-  async function currentSession(request: AuthRequest): Promise<WithCookies<Session | null>> {
+  async function currentSession(request: AuthRequest): Promise<WithCookies<StoredSession | null>> {
     const client = clientOf(request)
     const found = await engine.readSession(client)
+    await instanceState() // 서버가 막 떠서 정책을 아직 읽지 않았을 수 있다.
+    // 만드는 곳뿐 아니라 읽는 곳에서도 본다. 앞 버전으로 되돌린 동안 비밀번호만으로 만들어진 세션이 살아남지 않게 한다.
+    if (found.value && (found.value.needsSecondFactor || requiresSecondFactor()) && !found.value.secondFactor)
+      return { value: null, cookies: [] }
     if (found.value || !client.cookie || !opts.previous?.sessions) return found
     const pending = adopting.get(client.cookie) ?? adoptSession(request).finally(() => adopting.delete(client.cookie!))
     adopting.set(client.cookie, pending)
     return pending
   }
 
-  async function authenticate(request: AuthRequest): Promise<WithCookies<Session | null>> {
+  async function authenticate(request: AuthRequest): Promise<WithCookies<StoredSession | null>> {
     const session = await currentSession(request)
     if (session.value && changesState(request)) assertSameOrigin(request)
     return session
@@ -429,9 +453,25 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
   /** 새 비밀번호를 저장하고 세션을 끊는다. 옮기는 동안에는 옛 표와 옛 세션까지 같은 트랜잭션이다. */
   async function replacePassword(client: pg.ClientBase, userId: string, hash: string, keepSession?: string): Promise<void> {
     await store.savePassword(client, userId, hash)
-    await store.deleteSessions(client, userId, keepSession)
     await opts.previous?.savePassword?.(client, { userId, hash })
+    await endSessions(client, userId, keepSession)
+  }
+
+  /** 그 사람의 세션을 끊는다. `keep`은 남긴다. */
+  async function endSessions(client: pg.ClientBase, userId: string, keep?: string): Promise<void> {
+    await store.deleteSessions(client, userId, keep)
     await opts.previous?.sessions?.revokeAll(client, userId)
+  }
+
+  /** 로그인한 사람에게 비밀번호를 다시 묻는다. 틀리면 그 세션의 횟수로 세고 던진다. */
+  async function checkPassword(request: AuthRequest, session: StoredSession, password: string): Promise<store.AccountRow> {
+    const { id, username } = session.user
+    const attempt = logins.begin({ login: username, address: clientOf(request).address, browser: `session ${session.id}` })
+    if (!attempt.ok) throw tooMany(attempt.retryAfterMs)
+    const account = await store.findById(pool, id)
+    if (!account?.passwordHash || !(await engine.passwords.verify(account.passwordHash, password))) throw invalidCredentials()
+    attempt.release()
+    return account
   }
 
   async function changePassword(request: AuthRequest): Promise<AuthResponse> {
@@ -440,11 +480,7 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
     assertSafeTransport(request)
     const { currentPassword, newPassword } = parse(z.object({ currentPassword: text, newPassword: text }), request.body)
     const { user } = session
-    const attempt = logins.begin({ login: user.username, address: clientOf(request).address, browser: `session ${session.id}` })
-    if (!attempt.ok) throw tooMany(attempt.retryAfterMs)
-    const account = await store.findById(pool, user.id)
-    if (!account?.passwordHash || !(await engine.passwords.verify(account.passwordHash, currentPassword))) throw invalidCredentials()
-    attempt.release()
+    await checkPassword(request, session, currentPassword)
     const problem = passwordProblem(newPassword, names(user.username))
     assertValid([problem && { ...problem, path: 'newPassword' }])
     const hash = await engine.passwords.hash(newPassword)
@@ -468,14 +504,36 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
     const hash = await engine.passwords.hash(password)
     await store.inTransaction(pool, async (client) => {
       if (!(await store.consumeRecovery(client, key))) throw invalidRecoveryKey()
+      if (link.resetsSecondFactor) await second.reset(client, link.userId)
       await replacePassword(client, link.userId, hash)
     })
-    await emit('auth.account_recovered', { id: link.userId, username: link.username }, request)
-    // 로그인시키지 않는다. 2차 인증을 건너뛰는 길이 된다. 이 브라우저가 남의 실패에 막히지 않게 표시만 준다.
+    const { userId: id, username, resetsSecondFactor: secondFactorReset } = link
+    await emit('auth.account_recovered', { id, username }, request, { secondFactorReset })
+    // 로그인시키지 않는다. 2단계 인증을 건너뛰는 길이 된다. 이 브라우저가 남의 실패에 막히지 않게 표시만 준다.
     return { status: 204, headers: NO_STORE, cookies: [rememberBrowser(link.userId)] }
   }
 
   const ok = (body: unknown): AuthResponse => ({ status: 200, headers: NO_STORE, cookies: [], body })
+
+  const second = createSecondFactor({
+    pool,
+    publicUrl,
+    serviceName: service.name,
+    authSecret: config.AUTH_SECRET,
+    cookie: { name: `${secure ? '__Secure-' : ''}${cookiePrefix}.sign_in_step`, secure },
+    options: opts.secondFactor,
+    warn,
+    assertSafeTransport,
+    clientOf,
+    browserOf,
+    emit,
+    authenticate,
+    required: requiresSecondFactor,
+    complete,
+    checkPassword,
+    endSessions,
+  })
+  const policies: SignInPolicy[] = second.offered ? ['password', 'password_and_second_factor'] : ['password']
 
   const routes: AuthRoute[] = [
     { method: 'POST', path: '/api/auth/setup/check', handle: async (r) => ok({ expiresAt: (await proveSetup(r)).expiresAt }) },
@@ -497,10 +555,11 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
       path: '/api/auth/recover/check',
       handle: async (request) => {
         const { link } = await proveRecovery(request)
-        return ok({ username: link.username, expiresAt: link.expiresAt })
+        return ok({ username: link.username, expiresAt: link.expiresAt, resetsSecondFactor: link.resetsSecondFactor })
       },
     },
     { method: 'POST', path: '/api/auth/recover', handle: recover },
+    ...second.routes,
   ]
 
   let warnedAboutProxy = false
@@ -566,17 +625,21 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
   return {
     routes,
     gate,
-    authenticate,
+
+    async authenticate(request) {
+      const { value, cookies } = await authenticate(request)
+      return { value: value && { id: value.id, expiresAt: value.expiresAt, user: value.user }, cookies }
+    },
 
     async publicConfig() {
       const { completed: done, adopted } = await instanceState()
       const previousToken = adopted && opts.setup?.verifyPreviousToken !== undefined
-      const open = { required: true as const, signInPolicies: SIGN_IN_POLICIES, previousToken }
+      const open = { required: true as const, signInPolicies: policies, previousToken }
       return {
         auth: {
           setup: cloud ? null : done ? { required: false as const } : open,
-          methods: ['password'],
-          secondFactors: [] as string[],
+          methods: ['password', ...((await second.passkeysInUse()) ? ['passkey'] : [])],
+          secondFactors: second.addable,
           singleAccount: opts.singleAccount === true,
         },
       }
@@ -584,6 +647,9 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
 
     async announceSetup(print: (line: string) => void): Promise<void> {
       const { completed: done, adopted } = await instanceState()
+      await second.warnAboutMovedPasskeys()
+      if (requiresSecondFactor() && !second.offered)
+        warn('이 서버는 2단계 인증이 필수인데 secondFactor 옵션이 없습니다. 아직 등록하지 않은 사람은 로그인할 수 없습니다.')
       if (done) return
       // 계정이 있는데 끝나지 않은 것은 옮기다 만 것이다. 키를 내면 남의 계정이 있는 서버에 새 관리자가 생긴다.
       if (await store.hasAccounts(pool)) {
@@ -633,10 +699,10 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
       await emit('auth.admin_granted', { id, username: name })
     },
 
-    async createRecoveryLink(username?: string): Promise<{ username: string; url: string; key: string }> {
+    async createRecoveryLink(username, { resetSecondFactor = false } = {}) {
       const account = await requireAccount(username)
       const key = createKey()
-      await store.saveRecoveryKey(pool, account.id, key.hash)
+      await store.saveRecoveryKey(pool, account.id, key.hash, resetSecondFactor)
       await emit('auth.recovery_link_created', { id: account.id, username: account.username })
       return { username: account.username, url: link('recover', key.text), key: key.text }
     },
