@@ -1,6 +1,6 @@
 {
   "name": "@sillplate/auth",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "First setup, sign-in with a second factor, sessions, and account recovery for sillplate services",
   "keywords": [
     "authentication",
