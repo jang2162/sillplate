@@ -1,7 +1,7 @@
 # ADR-0006 API·오류 규칙
 
-- 상태: **결정됨** (2026-12-07, 「결정 기록」의 항목 모두 제안대로 확정. 2026-12-08 「상태 코드와 공통 `code`」에 `bad_request` 추가. 2026-12-11 「경로」의 조직 경로 예약 범위 개정. 2026-12-25 예약 경로의 예외, 「세부 코드와 사람에게 보일 문구」, 나눠 주지 않는 목록 추가. 2026-12-26 항목마다의 `userMessage`, 응답 헤더, DB에 닿지 못한 오류, 클라이언트 IP 추가)
-- 날짜: 2026-12-07 (개정 2026-12-08, 2026-12-11, 2026-12-25, 2026-12-26)
+- 상태: **결정됨** (2026-12-07, 「결정 기록」의 항목 모두 제안대로 확정. 2026-12-08 「상태 코드와 공통 `code`」에 `bad_request` 추가. 2026-12-11 「경로」의 조직 경로 예약 범위 개정. 2026-12-25 예약 경로의 예외, 「세부 코드와 사람에게 보일 문구」, 나눠 주지 않는 목록 추가. 2026-12-26 항목마다의 `userMessage`, 응답 헤더, DB에 닿지 못한 오류, 클라이언트 IP 추가. 2027-01-01 `/api/auth/*`의 뜻 개정, `password_change_required` 삭제)
+- 날짜: 2026-12-07 (개정 2026-12-08, 2026-12-11, 2026-12-25, 2026-12-26, 2027-01-01)
 - 관련: ADR-0001(Zod → OpenAPI), ADR-0002(조직 식별, 권한, API 토큰), ADR-0003(웹훅 형식), ADR-0004(`/api/config`), saas-guidelines 「`saas` headless 라이브러리」(서버 API)
 
 ## 1. 맥락
@@ -29,7 +29,7 @@
 | `/api/v1/orgs/{orgSlug}/{core 리소스}/...` | **core의 조직 리소스.** 예: `/api/v1/orgs/acme/members`, `/api/v1/orgs/acme/audit-events`, `/api/v1/orgs/acme/billing/summary`. 이름 목록은 아래 |
 | `/api/v1/me/...` | 현재 사용자(내 조직 목록, 내 세션, 내 패스키) |
 | `/api/v1/admin/...` | 셀프호스트 인스턴스 관리자 |
-| `/api/auth/*` | Better Auth (경로 고정) |
+| `/api/auth/*` | 첫 설정, 로그인, 세션, 계정 복구([첫 설정 계약](../guides/setup-contract.md)). core가 고른 주소만 연다(ADR-0011 「`@sillplate/auth`」) |
 | `/api/config` | 프론트엔드 공개 설정 (ADR-0004) |
 | `/scim/v2/*` | SCIM 2.0 (표준 경로) |
 | `/health`, `/ready` | 생존 확인, 준비 확인(DB 연결·마이그레이션 적용 여부, ADR-0005) |
@@ -96,7 +96,6 @@
 | 401 | `unauthenticated` | 로그인·토큰 없음 또는 만료 |
 | 403 | `permission_denied` | 권한 없음 (`authorize()` 실패, ADR-0002) |
 | 403 | `token_org_mismatch` | API 토큰의 조직과 경로의 조직이 다름 |
-| 403 | `password_change_required` | 최초 관리자·임시 비밀번호로 로그인한 제한 세션. 비밀번호 변경 전까지 다른 요청 불가 (ADR-0007 「첫 로그인」) |
 | **402** | `entitlement_required` | 플랜에서 허용하지 않는 기능 (`feature` 포함) |
 | **402** | `limit_exceeded` | 한도 초과 (`resource`, `limit`, `usage` 포함) |
 | **402** | `billing_read_only` | 결제 실패·체험 종료로 읽기 전용 상태 (`status` 포함) |
