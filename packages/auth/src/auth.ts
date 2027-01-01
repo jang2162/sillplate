@@ -404,7 +404,7 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
     const client = clientOf(request)
     const cookies = await engine.issueSession(userId, client)
     const { value } = await engine.readSession({ ...client, cookie: cookieHeader(cookies) })
-    return { value, cookies }
+    return { value, cookies: [...cookies, rememberBrowser(userId)] }
   }
 
   async function currentSession(request: AuthRequest): Promise<WithCookies<Session | null>> {

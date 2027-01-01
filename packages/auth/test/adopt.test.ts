@@ -231,6 +231,8 @@ describe('the first release', () => {
     expect(first).toMatchObject({ status: 200, body: { user: { username: 'owner', email: 'owner@example.com' } } })
     const fresh = jar(first.cookies)
     expect(fresh).toContain('session_token=')
+    // 로그아웃한 뒤에도 남의 실패에 막히지 않게 기억 쿠키도 준다.
+    expect(fresh).toContain('known_browser=')
     expect((await call.get(SESSION, { cookie: fresh })).status).toBe(200)
     expect(await old.session(db.pool, token)).toBe(USERS[0]!.id)
     expect((await call.get(SESSION, { cookie: old.cookie('made-up') })).status).toBe(401)
