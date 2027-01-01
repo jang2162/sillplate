@@ -1,4 +1,4 @@
-<!-- source: README.md @ blob 12a5b4a503fb (git hash-object README.md) -->
+<!-- source: README.md @ blob 006375740eee (git hash-object README.md) -->
 [English](README.md) | **한국어**
 
 # sillplate
@@ -63,6 +63,7 @@ pnpm typecheck
 
    ```bash
    sed -e 's|^PUBLIC_URL=.*|PUBLIC_URL=http://localhost:3000|' \
+     -e "s|^AUTH_SECRET=.*|AUTH_SECRET=$(openssl rand -base64 32)|" \
      -e "s|^SECRET_ENCRYPTION_KEYS=.*|SECRET_ENCRYPTION_KEYS=k1:$(openssl rand -base64 32)|" \
      examples/reference-app/.env.example > examples/reference-app/.env
    ```
@@ -91,13 +92,14 @@ docker compose -f examples/reference-app/compose.yaml down -v
 
 ## 설정
 
-core 공통 환경 변수는 [core 공통 설정](docs/guides/configuration.md) 문서에 표로 있습니다. 기준 앱은 `PUBLIC_URL`과 `SECRET_ENCRYPTION_KEYS`를 반드시 요구합니다.
+core 공통 환경 변수는 [core 공통 설정](docs/guides/configuration.md) 문서에 표로 있습니다. 기준 앱은 `PUBLIC_URL`, `AUTH_SECRET`, `SECRET_ENCRYPTION_KEYS`를 반드시 요구합니다.
 
 ## 문서
 
 - [전체 가이드](docs/guides/saas-guidelines.md)
 - [core 공통 설정](docs/guides/configuration.md)
 - [서비스 시작 가이드](docs/guides/service-setup.md)
+- [첫 설정 계약](docs/guides/setup-contract.md)
 
 ## 기여하기
 

@@ -5,7 +5,9 @@ export function validEnv(databaseUrl: string): Record<string, string> {
   return {
     PUBLIC_URL: 'https://ref.example.test',
     DATABASE_URL: databaseUrl,
+    AUTH_SECRET: randomBytes(32).toString('base64'),
     SECRET_ENCRYPTION_KEYS: `k1:${randomBytes(32).toString('base64')}`,
+    TRUST_PROXY: '10.0.0.0/8',
     LOG_LEVEL: 'warn',
   }
 }

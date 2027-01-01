@@ -1,9 +1,10 @@
 import { parseArgs } from 'node:util'
 import { text } from 'node:stream/consumers'
+import { authGrants, authUsage, parseAuthCommand, runAuthCommand } from '@sillplate/auth'
+import type { AuthCliIo, AuthCommand } from '@sillplate/auth'
 import { composeEnvironment, ConfigError, formatConfigCheck } from '@sillplate/config'
 import {
   assertMigrationsApplied,
-  coreDbSource,
   createDb,
   createProbeDb,
   getDbMode,
@@ -16,6 +17,7 @@ import {
 import type { DbMode } from '@sillplate/db'
 import { createLogger } from '@sillplate/telemetry'
 import pg from 'pg'
+import { createAppAuth, SOURCES } from './auth.ts'
 import { checkAppConfig, readConfig, schema } from './config.ts'
 import type { AppConfig } from './config.ts'
 import { buildServer } from './server.ts'
@@ -25,13 +27,14 @@ export type CliIo = {
   err(line: string): void
   /** 표준 입력 전체. `config check --compose`만 읽는다. */
   stdin?(): Promise<string>
+  /** `admin create`가 비밀번호를 묻는 법. 기본은 터미널에서 두 번 묻는다. */
+  askNewPassword?: AuthCliIo['askNewPassword']
 }
 
 /** 테스트가 serve를 띄우고 닫을 수 있게 한다. 진입점은 넘기지 않는다(종료는 SIGTERM·SIGINT). */
 export type ServeHooks = { stop?: AbortSignal; onListening?(url: string): void }
 
 const COMMAND = 'reference-app'
-const SOURCES = [coreDbSource]
 const USAGE = [
   `사용법: ${COMMAND} [명령]`,
   '  serve           서버를 시작한다(기본)',
@@ -42,6 +45,7 @@ const USAGE = [
   '                  표준 입력의 `docker compose config --format json`에서 그 서비스의 설정을 검증한다(배포 전 검사)',
   '  grant-app-login <로그인>',
   '                  서버 전용 DB 로그인에 권한을 준다. 주소에 비밀번호가 없고 PGPASSWORD가 있으면 로그인도 만든다',
+  ...authUsage,
 ]
 
 class UsageError extends Error {}
@@ -50,6 +54,7 @@ type Command =
   | { name: 'serve' | 'migrate' | 'migrate status' }
   | { name: 'config check'; compose?: string }
   | { name: 'grant-app-login'; login: string }
+  | { name: 'auth'; command: AuthCommand }
 
 function parseCommand(argv: string[]): Command {
   let positionals: string[]
@@ -69,6 +74,8 @@ function parseCommand(argv: string[]): Command {
   if (positionals[0] === 'grant-app-login' && positionals[1] && positionals.length === 2) {
     return { name: 'grant-app-login', login: positionals[1] }
   }
+  const auth = parseAuthCommand(positionals)
+  if (auth) return { name: 'auth', command: auth }
   throw new UsageError(`알 수 없는 명령입니다: ${joined}`)
 }
 
@@ -92,7 +99,8 @@ export async function runCli(argv: string[], env: Record<string, string | undefi
     if (command.name === 'migrate') return await migrate(config, io)
     if (command.name === 'migrate status') return await migrateStatus(config, io)
     if (command.name === 'grant-app-login') return await grantLogin(config, command.login, env, io)
-    return await serve(config, hooks)
+    if (command.name === 'auth') return await authCommand(config, command.command, io)
+    return await serve(config, io, hooks)
   } catch (e) {
     // 사람이 고칠 수 있는 오류는 메시지 그대로 보여 준다. ConfigError·MigrationError는 시크릿 원문을 담지 않는다.
     if (e instanceof ConfigError || e instanceof MigrationError || e instanceof MigrationPendingError) {
@@ -159,8 +167,8 @@ async function grantLogin(config: AppConfig, login: string, env: Record<string, 
   const password = new URL(config.DATABASE_URL).password === '' ? env.PGPASSWORD : undefined
   const handle = createDb(config)
   try {
-    // 기준 앱에는 자기 테이블이 없다. 서비스는 마이그레이션 기록과 로그인 테이블을 grants에 적는다.
-    await grantAppLogin({ pool: handle.pool, login, password, grants: [] })
+    // 기준 앱에는 자기 테이블이 없다. 서비스는 마이그레이션 기록 테이블을 여기에 더한다.
+    await grantAppLogin({ pool: handle.pool, login, password, grants: authGrants })
     io.out(`DB 로그인 ${login}에 권한을 주었습니다${password ? '(비밀번호도 맞춤)' : ''}.`)
     return 0
   } finally {
@@ -192,8 +200,19 @@ async function migrateStatus(config: AppConfig, io: CliIo): Promise<number> {
   }
 }
 
+/** `setup key`, `admin …`. 키와 링크는 표준 출력에만 쓴다. */
+async function authCommand(config: AppConfig, command: AuthCommand, io: CliIo): Promise<number> {
+  const handle = createDb(config)
+  try {
+    await assertMigrationsApplied({ pool: handle.pool, sources: SOURCES, command: `${COMMAND} migrate` })
+    return await runAuthCommand(createAppAuth(config, handle.pool, io.err), command, io)
+  } finally {
+    await handle.close()
+  }
+}
+
 /** SIGTERM·SIGINT(또는 hooks.stop)를 받으면 서버 → DB 풀 순서로 닫고 0을 돌려준다. 텔레메트리는 진입점이 마지막에 닫는다. */
-async function serve(config: AppConfig, hooks: ServeHooks): Promise<number> {
+async function serve(config: AppConfig, io: CliIo, hooks: ServeHooks): Promise<number> {
   const logger = createLogger({ level: config.LOG_LEVEL, format: config.LOG_FORMAT, name: COMMAND })
   const handle = createDb(config, {
     onError: (err) => logger.warn(`database connection lost: ${err.message}`),
@@ -214,8 +233,12 @@ async function serve(config: AppConfig, hooks: ServeHooks): Promise<number> {
     }
     const mode = await getDbMode(handle.pool)
     logger.info({ dbMode: mode }, `DB 모드: ${describeMode(mode)}`)
-    app = await buildServer({ config, probe: probe.pool, logger })
+    const auth = createAppAuth(config, handle.pool, (message) => logger.warn(message))
+    app = await buildServer({ config, auth, probe: probe.pool, logger })
     url = await app.listen({ host: config.HOST, port: config.PORT })
+    // 포트를 잡은 뒤에 낸다. 먼저 내면 뜨지 못한 서버가 도는 서버의 키를 무효로 만든다.
+    // 로거를 거치지 않는다. 키가 로그를 모으는 곳과 트레이스로 나가면 안 된다.
+    await auth.announceSetup(io.out)
   } catch (e) {
     stopped.dispose()
     try {

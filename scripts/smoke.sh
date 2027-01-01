@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# 기준 앱을 Compose로 띄우고 /health, /ready, /api/config가 200인지(0단계 완료 기준), 서버의 DB 로그인이 RLS를 우회하지 않는지,
+# 기준 앱을 Compose로 띄우고 /health, /ready, /api/config가 200인지(0단계 완료 기준), 로그의 키로 첫 설정이 되는지,
+# 서버의 DB 로그인이 RLS를 우회하지 않는지,
 # 배포 전 검사가 도는 서버를 건드리지 않고 옛 변수 이름을 찾는지 본 뒤 볼륨까지 내린다.
 # 같은 머신의 다른 작업과 겹치지 않게 포트와 프로젝트 이름을 바꿀 수 있다:
 #   REFAPP_HOST_PORT=3713 SMOKE_PROJECT=refapp-mywork scripts/smoke.sh
@@ -17,6 +18,7 @@ created_env=0
 override=$(mktemp -d)/override.yaml
 if [ ! -f "$env_file" ]; then
   sed -e "s|^PUBLIC_URL=.*|PUBLIC_URL=http://localhost:${REFAPP_HOST_PORT}|" \
+    -e "s|^AUTH_SECRET=.*|AUTH_SECRET=$(openssl rand -base64 32)|" \
     -e "s|^SECRET_ENCRYPTION_KEYS=.*|SECRET_ENCRYPTION_KEYS=k1:$(openssl rand -base64 32)|" \
     examples/reference-app/.env.example >"$env_file"
   created_env=1
@@ -38,6 +40,19 @@ for path in /health /ready /api/config; do
   echo "GET $path"
   curl -fsS -w '\nHTTP %{http_code}\n' "http://localhost:${REFAPP_HOST_PORT}${path}"
 done
+
+echo '첫 설정'
+# 로그의 키, 컨테이너 안의 명령, 권한이 적은 DB 로그인이 이미지에서 함께 되는지 본다. 계약 전체는 examples/reference-app/test/contract.test.ts가 본다.
+status() { curl -sS -o /dev/null -w '%{http_code}' "$@"; }
+url="http://localhost:${REFAPP_HOST_PORT}"
+[ "$(status "$url/api/v1/hello")" = 401 ]
+logged=$(compose logs --no-log-prefix app | sed -n "s|^ *$url/setup#||p" | tail -1)
+issued=$(compose run --rm --no-deps -T app setup key | sed -n "s|^ *$url/setup#||p")
+check() { status -X POST -H 'content-type: application/json' -d "{\"key\":\"$1\"}" "$url/api/auth/setup/check"; }
+[ -n "$logged" ] && [ "$(check "$logged")" = 401 ]
+[ -n "$issued" ] && [ "$(check "$issued")" = 200 ]
+echo 'correct horse battery staple' | compose run --rm --no-deps -T app admin create smoke
+[ "$(check "$issued")" = 409 ]
 
 echo '서버의 DB 로그인'
 bypass=$(compose exec -T postgres psql -U postgres -d refapp -XAtc \

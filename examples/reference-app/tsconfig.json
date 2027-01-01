@@ -8,6 +8,7 @@
   },
   "include": ["src"],
   "references": [
+    { "path": "../../packages/auth" },
     { "path": "../../packages/config" },
     { "path": "../../packages/db" },
     { "path": "../../packages/http" },

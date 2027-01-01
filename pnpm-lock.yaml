@@ -47,6 +47,9 @@ importers:
 
   examples/reference-app:
     dependencies:
+      '@sillplate/auth':
+        specifier: workspace:*
+        version: link:../../packages/auth
       '@sillplate/config':
         specifier: workspace:*
         version: link:../../packages/config

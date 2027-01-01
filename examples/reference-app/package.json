@@ -12,6 +12,7 @@
     "gen": "node --conditions=@sillplate/source ../../scripts/gen-config.ts"
   },
   "dependencies": {
+    "@sillplate/auth": "workspace:*",
     "@sillplate/config": "workspace:*",
     "@sillplate/db": "workspace:*",
     "@sillplate/http": "workspace:*",

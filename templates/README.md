@@ -14,7 +14,7 @@ sillplate 패키지로 만드는 서비스 저장소에 복사해 쓰는 배포�
 
 템플릿은 서비스 이미지가 기준 앱과 같은 명령을 낸다고 가정합니다.
 
-- `ENTRYPOINT`가 서비스 CLI이고, 명령 `serve`(기본), `migrate`, `migrate status`, `config check`, `config check --compose <서비스>`, `grant-app-login <로그인>`을 받는다. 구현은 기준 앱의 `src/cli.ts`를 본다.
+- `ENTRYPOINT`가 서비스 CLI이고, 명령 `serve`(기본), `migrate`, `migrate status`, `config check`, `config check --compose <서비스>`, `grant-app-login <로그인>`을 받는다. `@sillplate/auth`를 쓰면 `setup key`와 `admin …`도 받는다. 구현은 기준 앱의 `src/cli.ts`를 본다.
 - 컨테이너 포트는 `3000`이고 `/health`(살아 있음)와 `/ready`(DB·마이그레이션 준비됨)를 낸다.
 - 설정은 환경 변수로만 받는다. 변수 목록은 [core 공통 설정](../docs/guides/configuration.md)과 서비스의 설정 문서에 있다.
 - 비루트 사용자 `node`(UID 1000)로 실행한다.
@@ -22,15 +22,33 @@ sillplate 패키지로 만드는 서비스 저장소에 복사해 쓰는 배포�
 ## Compose
 
 ```bash
-cp .env.example .env    # 서비스의 설정 스키마에서 생성한 예시. PUBLIC_URL, SECRET_ENCRYPTION_KEYS 등을 채운다
+cp .env.example .env    # 서비스의 설정 스키마에서 생성한 예시. PUBLIC_URL, AUTH_SECRET, SECRET_ENCRYPTION_KEYS 등을 채운다
 SERVICE_IMAGE=ghcr.io/<조직>/<서비스>:<태그> POSTGRES_PASSWORD=<비밀번호> docker compose up -d --wait
 ```
 
 파일을 복사한 뒤 DB 로그인 `service_app`과 DB의 네트워크 이름 `service-db`를 서비스 이름으로 바꿉니다(`notes_app`, `notes-db`).
 
-`SECRET_ENCRYPTION_KEYS`는 `echo "k1:$(openssl rand -base64 32)"`로 만듭니다. 호스트 포트는 `SERVICE_HOST_PORT`(기본 `3000`)로 바꿉니다.
+`AUTH_SECRET`은 `openssl rand -base64 32`로, `SECRET_ENCRYPTION_KEYS`는 `echo "k1:$(openssl rand -base64 32)"`로 만듭니다. 호스트 포트는 `SERVICE_HOST_PORT`(기본 `3000`)로 바꿉니다.
 
 `app`의 `stop_grace_period`는 30초입니다. 종료 신호를 받은 서버가 진행 중인 요청을 끝낼 시간입니다. 서비스에서 가장 오래 걸리는 요청의 종료 상한보다 길게 고칩니다.
+
+### 첫 설정
+
+`@sillplate/auth`를 쓰는 서비스는 처음 뜰 때 로그에 링크를 냅니다. 24시간 안에 한 번 열어 조직 이름과 관리자 계정을 정합니다.
+
+```bash
+docker compose logs app                                                  # `/setup#`이 든 줄
+docker compose run --rm --no-deps app setup key                          # 새 링크. 앞의 것은 무효가 된다
+docker compose run --rm --no-deps app admin reset-link <사용자 이름>     # 비밀번호를 잃었을 때
+```
+
+- **프록시 뒤에 두면 `.env`의 `TRUST_PROXY`에 그 주소나 대역을 적습니다.** 빠뜨리면 모든 사람이 프록시의 주소 하나로 보여, 남이 틀린 비밀번호로 다른 사람의 새 브라우저까지 막을 수 있습니다. 서버의 로그와 `preflight.sh`가 경고합니다. 막혀도 `admin reset-link`는 됩니다.
+- 로그를 여럿이 보는 곳에서는 링크 대신 명령으로 관리자를 만듭니다. 키가 로그에 나오지 않습니다.
+
+  ```bash
+  docker compose run --rm app admin create <사용자 이름>    # DB와 마이그레이션까지 함께 준비한다
+  docker compose up -d --wait
+  ```
 
 ### 올리기 전에 검사하기
 
@@ -76,7 +94,7 @@ SERVICE_IMAGE=<앞 버전> docker compose up -d --no-deps app
 
 ## Helm
 
-시크릿(`DATABASE_URL`, `SECRET_ENCRYPTION_KEYS` 등)은 차트가 만들지 않습니다. `values.yaml`의 `secrets.existingSecret` 이름으로 Secret을 먼저 만들어 두고 설치합니다. 마이그레이션 Job이 설치 전에 돌면서 그 Secret을 읽습니다.
+시크릿(`DATABASE_URL`, `AUTH_SECRET`, `SECRET_ENCRYPTION_KEYS` 등)은 차트가 만들지 않습니다. `values.yaml`의 `secrets.existingSecret` 이름으로 Secret을 먼저 만들어 두고 설치합니다. 마이그레이션 Job이 설치 전에 돌면서 그 Secret을 읽습니다.
 
 ```bash
 helm lint deploy/helm
@@ -87,7 +105,7 @@ helm upgrade --install <릴리스> deploy/helm --set image.repository=ghcr.io/<�
 
 서버가 슈퍼유저로 접속하면 `withTenant`를 빠뜨린 쿼리가 오류 없이 모든 조직의 행을 읽습니다. 그래서 `compose.yaml`의 `app`은 처음부터 권한이 적은 로그인으로 뜹니다. `grant`가 그 로그인을 만들고, 비밀번호를 `POSTGRES_PASSWORD`로 맞추고, 권한을 줍니다. DB 모드가 `roles`여야 합니다.
 
-서비스의 `grant-app-login` 명령은 `@sillplate/db`의 `grantAppLogin`을 부릅니다. `withTenant` 밖에서 읽고 쓰는 테이블만 적습니다. 마이그레이션 도구의 기록 테이블과 로그인·세션 테이블이 여기에 듭니다.
+서비스의 `grant-app-login` 명령은 `@sillplate/db`의 `grantAppLogin`을 부릅니다. `withTenant` 밖에서 읽고 쓰는 테이블만 적습니다. 마이그레이션 도구의 기록 테이블과 `@sillplate/auth`의 테이블이 여기에 듭니다.
 
 ```ts
 await grantAppLogin({
@@ -96,8 +114,8 @@ await grantAppLogin({
   // 주소에 비밀번호가 없을 때만 PGPASSWORD로 로그인을 만들고 맞춘다. 로그인마다 비밀번호가 따로인 설치는 건드리지 않는다.
   password: new URL(config.DATABASE_URL).password === '' ? process.env.PGPASSWORD : undefined,
   grants: [
+    ...authGrants, // @sillplate/auth. 계정, 세션, 첫 설정의 표
     { tables: ['public.kysely_migration'], privileges: ['SELECT'] },
-    { tables: ['public.users', 'public.sessions'], privileges: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'] },
   ],
 })
 ```

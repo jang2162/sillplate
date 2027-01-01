@@ -16,7 +16,7 @@ env:
   DEPLOYMENT_MODE: selfhost
 
 # 시크릿은 차트가 만들지 않고 이미 있는 Secret을 참조한다. 키 이름이 곧 환경 변수 이름이다
-# (예: DATABASE_URL, SECRET_ENCRYPTION_KEYS). 마이그레이션 Job이 설치 전에 돌므로 Secret은 먼저 만들어 둔다.
+# (예: DATABASE_URL, AUTH_SECRET, SECRET_ENCRYPTION_KEYS). 마이그레이션 Job이 설치 전에 돌므로 Secret은 먼저 만들어 둔다.
 secrets:
   existingSecret: service-secrets
 

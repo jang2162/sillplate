@@ -27,6 +27,11 @@
       "@sillplate/source": "./src/index.ts",
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./setup-contract": {
+      "@sillplate/source": "./src/setup-contract.ts",
+      "types": "./dist/setup-contract.d.ts",
+      "default": "./dist/setup-contract.js"
     }
   },
   "publishConfig": {
