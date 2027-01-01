@@ -1,6 +1,6 @@
 {
   "name": "@sillplate/auth",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "First setup, password sign-in, sessions, and account recovery for sillplate services",
   "keywords": [
     "authentication",
