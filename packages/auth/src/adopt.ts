@@ -138,3 +138,14 @@ async function adoptAccount(
     )
   }
 }
+
+/**
+ * 이미 쓰던 서버로 표시한다. 계정을 만들기 전에도 서비스의 토큰을 받고, 옛 관리자 토큰으로 첫 설정을 할 수 있다.
+ *
+ * 마이그레이션은 도는 때 `public`에 표가 있는지로 스스로 정하므로 대개 부를 일이 없다. **다른 DB(SQLite 등)에서 데이터를 옮겨 온
+ * 서버는 그때 비어 있어 새 서버로 보인다.** 부르지 않으면 누군가 계정을 만들 때까지 쓰던 토큰이 모두 401이다.
+ * `migrate`가 데이터를 옮긴 뒤에 부른다. 여러 번 불러도 되고, 첫 설정이 끝났으면 아무것도 하지 않는다.
+ */
+export async function adoptInstance(pool: pg.Pool): Promise<void> {
+  await pool.query('UPDATE core.instance SET adopted_at = now() WHERE adopted_at IS NULL AND setup_completed_at IS NULL')
+}

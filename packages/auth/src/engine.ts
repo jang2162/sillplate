@@ -7,6 +7,7 @@ import { PostgresDialect } from 'kysely'
 import type pg from 'pg'
 import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
+import type { SessionUser } from './contract.ts'
 
 /**
  * Better Auth를 감싼 자리. 비밀번호 확인, 세션, 쿠키 서명만 쓴다. 처리기(`auth.handler`)는 열지 않고 함수로만 부른다.
@@ -33,15 +34,6 @@ export type EngineOptions = {
 
 /** 요청에서 온 것 가운데 세션에 쓰는 것. */
 export type Client = { cookie?: string; userAgent?: string; address?: string }
-
-export type SessionUser = {
-  id: string
-  username: string
-  name: string
-  /** 이메일이 없는 계정은 null. */
-  email: string | null
-  role: 'admin' | 'user'
-}
 
 export type Session = { id: string; expiresAt: Date; user: SessionUser }
 

@@ -15,7 +15,7 @@ export function usernameProblem(username: string): FieldError | null {
     path: 'username',
     code: 'invalid_format',
     message: 'Must be 3 to 32 characters: a-z, 0-9, "_", ".", "-", starting with a letter or a digit.',
-    userMessage: '사용자 이름은 3~32글자이고 소문자, 숫자, _ . -만 쓸 수 있습니다. 첫 글자는 영문이나 숫자입니다.',
+    userMessage: '사용자 이름은 3~32자여야 합니다. 영문 소문자, 숫자, _ . -만 사용하고 영문이나 숫자로 시작하세요.',
   }
 }
 
@@ -49,17 +49,17 @@ export function passwordProblem(password: string, names: readonly string[]): Fie
   const normalized = password.normalize('NFC')
   const length = [...normalized].length
   if (length < MIN_PASSWORD)
-    return problem('too_short', `Must be at least ${MIN_PASSWORD} characters.`, `비밀번호는 ${MIN_PASSWORD}글자 이상이어야 합니다.`)
+    return problem('too_short', `Must be at least ${MIN_PASSWORD} characters.`, `비밀번호는 ${MIN_PASSWORD}자 이상이어야 합니다.`)
   if (length > MAX_PASSWORD)
-    return problem('too_long', `Must be at most ${MAX_PASSWORD} characters.`, `비밀번호는 ${MAX_PASSWORD}글자를 넘을 수 없습니다.`)
+    return problem('too_long', `Must be at most ${MAX_PASSWORD} characters.`, `비밀번호는 ${MAX_PASSWORD}자를 넘을 수 없습니다.`)
   const lower = normalized.toLowerCase()
   if (isCommonPassword(lower) || isTrivial(lower))
-    return problem('too_common', 'This password is too common.', '흔히 쓰는 비밀번호입니다. 다른 것으로 정하세요.')
+    return problem('too_common', 'This password is too common.', '흔히 쓰는 비밀번호입니다. 다른 비밀번호를 입력하세요.')
   if (names.some((name) => name && lower.includes(name.toLowerCase()))) {
     return problem(
       'contains_name',
       'Must not contain the username or the service name.',
-      '사용자 이름이나 서비스 이름이 든 비밀번호는 쓸 수 없습니다.',
+      '비밀번호에 사용자 이름이나 서비스 이름을 넣을 수 없습니다.',
     )
   }
   return null

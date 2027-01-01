@@ -45,6 +45,13 @@ Add `authSource` after `coreDbSource` when you run migrations, and pass `authGra
 
 Set `TRUST_PROXY` behind a proxy. Without it everyone shares the address of the proxy. The server warns when it sees this.
 
+`@sillplate/auth/react` holds the state and requests of the setup, sign-in and recovery screens. You draw the screens. It moves a page opened over http to https before you show a password field, and it keeps the key from the link out of the address bar. It pulls in no server code and needs only React, an optional peer dependency.
+
+```tsx
+const page = useAuthConfig()
+if (page.status === 'ready' && page.config.setup?.required) return <SetupForm config={page.config} /> // calls useSetup
+```
+
 ## Documentation
 
 - [sillplate README](https://github.com/jang2162/sillplate/blob/main/README.md)

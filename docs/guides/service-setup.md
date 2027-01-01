@@ -404,10 +404,41 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   })
   ```
 
-- 화면은 서비스가 그립니다. 화면이 지킬 것은 [첫 설정 계약](setup-contract.md) 「화면이 지킬 것」에 있습니다. **공개 주소가 `https`인데 화면이 `http`로 열렸으면 비밀값 칸을 그리기 전에 옮겨야 합니다.** 서버의 거절은 이미 늦습니다.
+- 화면은 서비스가 그립니다. 화면이 지킬 것은 [첫 설정 계약](setup-contract.md) 「화면이 지킬 것」에 있습니다. **공개 주소가 `https`인데 화면이 `http`로 열렸으면 비밀값 칸을 그리기 전에 옮겨야 합니다.** 서버의 거절은 이미 늦습니다. React면 아래 「화면」의 훅이 지킵니다.
 - 프록시 뒤에 두면 `TRUST_PROXY`를 꼭 적으세요. 빠뜨리면 모든 사람이 한 주소로 보입니다.
 - 사용자를 가리키는 서비스의 열은 `REFERENCES core."user" (id)`로, 조직을 가리키는 열은 `REFERENCES core.organization (id)`로 외래 키를 걸 수 있습니다. 이미 데이터가 있으면 기본 조직의 줄이 생긴 뒤(첫 설정이나 `adoptAccounts` 뒤)에 겁니다.
 - 일어난 일은 `onEvent`로 받습니다. 비밀값과 로그인 칸에 친 글자는 들어 있지 않습니다.
+
+### 화면
+
+`@sillplate/auth/react`가 첫 설정, 로그인, 복구 화면의 상태와 요청을 맡습니다. 모양은 넣지 않았습니다.
+
+```tsx
+import { createAuthClient, useAuthConfig, useAuthRequest, useSetup } from '@sillplate/auth/react'
+
+const auth = createAuthClient() // 다른 언어나 말끝을 쓰면 { messages: { … } }
+
+function SetupPage() {
+  const page = useAuthConfig({ client: auth })
+  if (page.status === 'failed') return <Failed message={page.error.message} onRetry={page.retry} />
+  // http로 열렸으면 https로 옮기는 동안에도 여기에 머문다. 비밀값 칸을 먼저 그리지 않는다.
+  if (page.status === 'loading') return <Loading />
+  return page.config.setup?.required ? <SetupForm config={page.config} /> : <Navigate to="/login" />
+}
+
+function SetupForm({ config }: { config: AuthPageConfig }) {
+  const setup = useSetup({ config, client: auth, onDone: (user) => enter(user), onAlreadyDone: () => navigate('/login') })
+  // setup.step: 'checking' | 'key' | 'expired' | 'form'
+  // setup.asksProof: 옛 관리자 토큰이나 설정 키를 받는 칸도 그린다
+  // setup.error?.fields.username, .password: 칸에 붙일 오류. 나머지는 setup.error.message
+}
+
+const signIn = useAuthRequest(auth.signIn, (user) => enter(user)) // { busy, error, submit }
+```
+
+- 사람이 입력한 것은 `setup.step`에 따라 사라지지 않는 자리에 두세요. 제출하는 사이에 서버가 다시 떠서 키가 바뀌면 단계가 `key`로 돌아갑니다.
+- `config.methods`, `config.secondFactors`, `setup.signInPolicies`에 있는 것만 그리세요. 나중에 는 것이 저절로 보입니다.
+- 복구 화면은 `useRecovery`, 비밀번호 변경은 `useAuthRequest(auth.changePassword, …)`입니다.
 
 ### 이미 로그인이 있는 서비스
 
@@ -447,6 +478,9 @@ const previous = {
   ```ts
   checkConfig({ …, retired: { NOTES_ADMIN_TOKEN: '로그인은 첫 설정에서 만든 계정으로 합니다. 이 줄을 지우세요.' } })
   ```
+
+- **다른 DB(SQLite 등)에서 데이터를 옮겨 오는 서비스는 옮긴 뒤 `adoptInstance(pool)`를 부르세요.** core의 마이그레이션이 도는 때 `public`이 비어 있어 새로 설치한 서버로 보입니다. 부르지 않으면 계정을 만들 때까지 쓰던 토큰이 모두 401입니다. 이미 PostgreSQL을 쓰던 서버는 부를 일이 없습니다.
+- 첫째 릴리스에는 서비스 마이그레이션을 더하지 않는 것이 좋습니다. 하나라도 더하면 되돌릴 때 `migrate`를 건너뛰어야 합니다(「앞 버전으로 되돌리기」).
 
 ### 시험
 

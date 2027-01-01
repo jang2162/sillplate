@@ -1,0 +1,264 @@
+// @vitest-environment jsdom
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
+import { StrictMode } from 'react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { AuthError, useAuthConfig, useAuthRequest, useRecovery, useSetup } from '../src/react.ts'
+import type { AuthClient, AuthErrorKind, AuthPageConfig } from '../src/react.ts'
+
+const KEY = '7KQ2M-9TX4C-HB6RN-3WYPD'
+const USER = { id: 'u1', username: 'mina', name: 'mina', email: null, role: 'admin' as const }
+const INPUT = { organizationName: '우리 팀', username: 'mina', password: 'correct horse battery staple' }
+
+const config = (previousToken = false): AuthPageConfig => ({
+  publicUrl: 'http://localhost:3000',
+  setup: { required: true, signInPolicies: ['password'], previousToken },
+  methods: ['password'],
+  secondFactors: [],
+  singleAccount: false,
+})
+
+const fail = (kind: AuthErrorKind, fields: Record<string, string> = {}) =>
+  Promise.reject(new AuthError(kind, kind, { status: kind === 'offline' ? undefined : 400, fields }))
+
+/** 부른 것만 준다. 나머지를 부르면 시험이 떨어진다. */
+function fake(methods: Partial<AuthClient>): AuthClient {
+  return new Proxy(methods, {
+    get: (target, name) => {
+      const method = target[name as keyof AuthClient]
+      if (!method) throw new Error(`unexpected call: ${String(name)}`)
+      return method
+    },
+  }) as AuthClient
+}
+
+/** 손으로 끝내는 약속. 보내는 중의 화면을 볼 때 쓴다. */
+function pending<T>() {
+  let settle!: { resolve(value: T): void; reject(e: unknown): void }
+  const promise = new Promise<T>((resolve, reject) => (settle = { resolve, reject }))
+  return { promise, ...settle }
+}
+
+const open = (path: string) => window.history.replaceState({ router: 1 }, '', path)
+/** 열려 있는 화면의 주소창에 새 링크를 붙여 넣는다. 화면은 다시 열리지 않는다. */
+const paste = (hash: string) =>
+  act(async () => {
+    window.location.hash = hash
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    window.dispatchEvent(new HashChangeEvent('hashchange'))
+  })
+
+afterEach(() => {
+  cleanup()
+  open('/')
+})
+
+describe('useAuthConfig', () => {
+  it('moves an http page to https with its key and never says it is ready', async () => {
+    open(`/setup#${KEY}`)
+    const moveTo = vi.fn()
+    const client = fake({ config: async () => ({ ...config(), publicUrl: 'https://stamp.example.com' }) })
+    const { result } = renderHook(() => useAuthConfig({ client, moveTo }))
+    await waitFor(() => expect(moveTo).toHaveBeenCalledWith(`https://stamp.example.com/setup#${KEY}`))
+    expect(result.current).toEqual({ status: 'loading' })
+    expect(window.location.hash).toBe(`#${KEY}`)
+  })
+
+  it('is ready on a server whose public address is http', async () => {
+    const moveTo = vi.fn()
+    const { result } = renderHook(() => useAuthConfig({ client: fake({ config: async () => config() }), moveTo }))
+    await waitFor(() => expect(result.current).toEqual({ status: 'ready', config: config() }))
+    expect(moveTo).not.toHaveBeenCalled()
+  })
+
+  it('can be asked again after a failure', async () => {
+    const ask = vi
+      .fn<AuthClient['config']>()
+      .mockImplementationOnce(() => fail('offline'))
+      .mockResolvedValue(config())
+    const client = fake({ config: ask })
+    const { result } = renderHook(() => useAuthConfig({ client }))
+    await waitFor(() => expect(result.current).toMatchObject({ status: 'failed', error: { kind: 'offline' } }))
+    act(() => (result.current as { retry(): void }).retry())
+    await waitFor(() => expect(result.current.status).toBe('ready'))
+  })
+})
+
+describe('useSetup', () => {
+  function start(methods: Partial<AuthClient>, opts: { adopted?: boolean; strict?: boolean } = {}) {
+    const onDone = vi.fn()
+    const onAlreadyDone = vi.fn()
+    const client = fake(methods)
+    const page = config(opts.adopted)
+    const hook = renderHook(() => useSetup({ config: page, client, onDone, onAlreadyDone }), {
+      wrapper: opts.strict ? StrictMode : undefined,
+    })
+    return { ...hook, onDone, onAlreadyDone }
+  }
+
+  it.each([false, true])('takes the key from the link, hides it and keeps it for the form (strict mode: %s)', async (strict) => {
+    open(`/setup?lang=ko#${KEY}`)
+    const checkSetup = vi.fn(async () => undefined)
+    const finishSetup = vi.fn(async () => USER)
+    const { result, onDone } = start({ checkSetup, finishSetup }, { strict })
+    expect(result.current.step).toBe('checking')
+    expect(window.location.href).toBe(`${window.location.origin}/setup?lang=ko`)
+    expect(window.history.state).toEqual({ router: 1 })
+    await waitFor(() => expect(result.current).toMatchObject({ step: 'form', asksProof: false, error: null }))
+    expect(checkSetup).toHaveBeenCalledWith({ key: KEY })
+
+    await act(() => result.current.submit(INPUT))
+    expect(finishSetup).toHaveBeenCalledExactlyOnceWith({ key: KEY }, INPUT)
+    expect(onDone).toHaveBeenCalledExactlyOnceWith(USER)
+  })
+
+  it('asks for the key when the page was opened without a link', async () => {
+    const checkSetup = vi
+      .fn<AuthClient['checkSetup']>()
+      .mockImplementationOnce(() => fail('setup_key_invalid'))
+      .mockResolvedValue()
+    const { result } = start({ checkSetup })
+    expect(result.current).toMatchObject({ step: 'key', asksProof: false, error: null })
+    await act(() => result.current.submitKey('wrong'))
+    expect(result.current).toMatchObject({ step: 'key', rejectedKey: 'wrong', error: { kind: 'setup_key_invalid' } })
+    await act(() => result.current.submitKey(KEY))
+    expect(result.current).toMatchObject({ step: 'form', asksProof: false, error: null })
+  })
+
+  it('shows the way out of an expired link, and takes the new link pasted into the same tab', async () => {
+    open(`/setup#${KEY}`)
+    const checkSetup = vi.fn(async (proof: object) => ('key' in proof && proof.key === KEY ? fail('setup_key_expired') : undefined))
+    const { result } = start({ checkSetup })
+    await waitFor(() => expect(result.current.step).toBe('expired'))
+    await paste('#NEWKE-YNEWK-EYNEW-KEYNE')
+    await waitFor(() => expect(result.current.step).toBe('form'))
+    expect(checkSetup).toHaveBeenLastCalledWith({ key: 'NEWKE-YNEWK-EYNEW-KEYNE' })
+    expect(window.location.hash).toBe('')
+  })
+
+  it('keeps the key when the server could not be reached', async () => {
+    open(`/setup#${KEY}`)
+    const { result } = start({ checkSetup: () => fail('offline') })
+    await waitFor(() => expect(result.current).toMatchObject({ step: 'key', rejectedKey: KEY, error: { kind: 'offline' } }))
+  })
+
+  it('leaves for the sign-in when somebody else finished first', async () => {
+    open(`/setup#${KEY}`)
+    const { onAlreadyDone, onDone } = start({ checkSetup: () => fail('setup_completed') })
+    await waitFor(() => expect(onAlreadyDone).toHaveBeenCalledOnce())
+    expect(onDone).not.toHaveBeenCalled()
+  })
+
+  it('keeps the form when only a field was wrong, and asks for the key again when it was replaced', async () => {
+    open(`/setup#${KEY}`)
+    const finishSetup = vi
+      .fn<AuthClient['finishSetup']>()
+      .mockImplementationOnce(() => fail('validation_failed', { password: '12자 이상' }))
+      .mockImplementationOnce(() => fail('setup_key_invalid'))
+    const { result } = start({ checkSetup: async () => undefined, finishSetup })
+    await waitFor(() => expect(result.current.step).toBe('form'))
+    await act(() => result.current.submit(INPUT))
+    expect(result.current).toMatchObject({ step: 'form', asksProof: false, error: { fields: { password: '12자 이상' } } })
+    await act(() => result.current.submit(INPUT))
+    expect(result.current).toMatchObject({ step: 'key', rejectedKey: KEY, error: { kind: 'setup_key_invalid' } })
+  })
+
+  it('sends once however often the button is pressed', async () => {
+    open(`/setup#${KEY}`)
+    const answer = pending<typeof USER>()
+    const finishSetup = vi.fn(() => answer.promise)
+    const { result } = start({ checkSetup: async () => undefined, finishSetup })
+    await waitFor(() => expect(result.current.step).toBe('form'))
+    act(() => {
+      void result.current.submit(INPUT)
+      void result.current.submit(INPUT)
+    })
+    expect(result.current.busy).toBe(true)
+    await act(async () => answer.resolve(USER))
+    expect(result.current.busy).toBe(false)
+    expect(finishSetup).toHaveBeenCalledOnce()
+  })
+
+  describe('on a server that had an admin token', () => {
+    it('asks for the token and the account together, and takes the key in the same box', async () => {
+      const finishSetup = vi
+        .fn<AuthClient['finishSetup']>()
+        .mockImplementationOnce(() => fail('previous_token_invalid'))
+        .mockResolvedValue(USER)
+      const { result, onDone } = start({ finishSetup }, { adopted: true })
+      expect(result.current).toMatchObject({ step: 'form', asksProof: true, error: null })
+      await act(() => result.current.submit({ ...INPUT, proof: ' old-admin-token-of-32-characters ' }))
+      expect(finishSetup).toHaveBeenLastCalledWith({ previousToken: 'old-admin-token-of-32-characters' }, INPUT)
+      expect(result.current).toMatchObject({ step: 'form', asksProof: true, error: { kind: 'previous_token_invalid' } })
+      await act(() => result.current.submit({ ...INPUT, proof: KEY.toLowerCase() }))
+      expect(finishSetup).toHaveBeenLastCalledWith({ key: KEY.toLowerCase() }, INPUT)
+      expect(onDone).toHaveBeenCalledOnce()
+    })
+
+    it('does not ask for it when the link already proved it, and asks after the link expired', async () => {
+      open(`/setup#${KEY}`)
+      const good = start({ checkSetup: async () => undefined }, { adopted: true })
+      await waitFor(() => expect(good.result.current).toMatchObject({ step: 'form', asksProof: false }))
+      good.unmount()
+      open(`/setup#${KEY}`)
+      const late = start({ checkSetup: () => fail('setup_key_expired') }, { adopted: true })
+      await waitFor(() =>
+        expect(late.result.current).toMatchObject({ step: 'form', asksProof: true, error: { kind: 'setup_key_expired' } }),
+      )
+    })
+  })
+})
+
+describe('useRecovery', () => {
+  it('goes from the link to a new password', async () => {
+    open(`/recover#${KEY}`)
+    const recover = vi
+      .fn<AuthClient['recover']>()
+      .mockImplementationOnce(() => fail('validation_failed', { password: '흔한 비밀번호' }))
+      .mockResolvedValue()
+    const onDone = vi.fn()
+    const client = fake({ checkRecovery: async () => ({ username: 'mina' }), recover })
+    const { result } = renderHook(() => useRecovery({ client, onDone }), { wrapper: StrictMode })
+    expect(result.current.step).toBe('checking')
+    await waitFor(() => expect(result.current).toMatchObject({ step: 'form', username: 'mina' }))
+    expect(window.location.hash).toBe('')
+    await act(() => result.current.submit('password1234'))
+    expect(result.current).toMatchObject({ step: 'form', error: { fields: { password: '흔한 비밀번호' } } })
+    await act(() => result.current.submit('a good new password'))
+    expect(recover).toHaveBeenLastCalledWith(KEY, 'a good new password')
+    expect(onDone).toHaveBeenCalledExactlyOnceWith('mina')
+  })
+
+  it('asks for the key when the link was used or the page was opened without one', async () => {
+    open(`/recover#${KEY}`)
+    const checkRecovery = vi.fn<AuthClient['checkRecovery']>().mockImplementation(() => fail('recovery_key_invalid'))
+    const used = renderHook(() => useRecovery({ client: fake({ checkRecovery }), onDone: vi.fn() }))
+    await waitFor(() =>
+      expect(used.result.current).toMatchObject({ step: 'key', rejectedKey: KEY, error: { kind: 'recovery_key_invalid' } }),
+    )
+    used.unmount()
+    expect(renderHook(() => useRecovery({ client: fake({}), onDone: vi.fn() })).result.current).toMatchObject({ step: 'key', error: null })
+  })
+})
+
+describe('useAuthRequest', () => {
+  it('keeps the error for the page and calls back only after a success', async () => {
+    const request = vi
+      .fn<(input: string) => Promise<string>>()
+      .mockImplementationOnce(() => fail('invalid_credentials'))
+      .mockResolvedValue('ok')
+    const onDone = vi.fn()
+    const { result } = renderHook(() => useAuthRequest(request, onDone))
+    await act(() => result.current.submit('a'))
+    expect(result.current).toMatchObject({ busy: false, error: { kind: 'invalid_credentials' } })
+    expect(onDone).not.toHaveBeenCalled()
+    await act(() => result.current.submit('b'))
+    expect(result.current.error).toBeNull()
+    expect(onDone).toHaveBeenCalledExactlyOnceWith('ok')
+  })
+
+  it('does not hide a mistake in the code', async () => {
+    const { result } = renderHook(() => useAuthRequest(() => Promise.reject(new TypeError('bug')), vi.fn()))
+    await act(async () => void (await expect(result.current.submit(undefined)).rejects.toThrow('bug')))
+    expect(result.current.busy).toBe(false)
+  })
+})
