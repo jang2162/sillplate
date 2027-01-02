@@ -6,6 +6,7 @@ import { startPostgres } from '@sillplate/testing'
 import type pg from 'pg'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import type { Auth, PreviousLogin } from '../src/auth.ts'
+import * as store from '../src/store.ts'
 import {
   completedAuth,
   jar,
@@ -269,29 +270,70 @@ describe('a save that holds its session', () => {
     await against(lost, () => fine(call.post('/api/auth/recover', { key, password: NEW_PASSWORD })))
   })
 
-  it('does not deadlock with requiring a second factor while an account with only a passkey is turned on', async () => {
-    const s = await service()
-    const { auth, cookie, done } = await completedAuth(s.db, { secondFactor: SECOND_FACTOR })
-    const author = done.body.user.id
-    await s.db.owner.pool.query(
-      `INSERT INTO core.passkey (id, user_id, credential_id, public_key, counter, rp_id, name) VALUES ($1, $2, 'c', '', 0, $3, 'Mac')`,
-      [randomUUID(), author, new URL(PUBLIC_URL).hostname],
-    )
-    const sessionId = await idOf(auth, cookie)
-    // 조직으로 좁히지 않는 쓰기. 세션을 붙든 뒤 계정의 줄까지 잠근다.
+  /** 조직으로 좁히지 않는 쓰기. 세션을 붙든 뒤 계정의 줄까지 잠근다. `work`는 그 세션을 끊으려 기다린다. */
+  const lockingTheAccount = async (s: Service, auth: Auth, held: { sessionId: string; userId: string }, work: () => Promise<unknown>) => {
     const client = await s.wide.pool.connect()
     try {
       await client.query('BEGIN')
-      expect(await auth.holdSession(client, sessionId)).toBe(true)
-      const command = silentAuth(s.db, { secondFactor: SECOND_FACTOR }).setSignInPolicy('password_and_second_factor')
+      expect(await auth.holdSession(client, held.sessionId)).toBe(true)
+      const other = work()
       await waiting(s, 1)
-      await client.query('SELECT FROM core."user" WHERE id = $1 FOR SHARE', [author])
+      await client.query('SELECT FROM core."user" WHERE id = $1 FOR SHARE', [held.userId])
       await client.query('COMMIT')
-      expect((await command).accounts).toMatchObject([{ secondFactor: true }])
-      expect(await auth.holdSession(client, sessionId)).toBe(false)
+      await other
+      expect(await auth.holdSession(client, held.sessionId)).toBe(false)
     } finally {
       client.release()
     }
+  }
+
+  it('may lock the account as well, while a second factor is added or removed elsewhere', async () => {
+    const s = await service()
+    const { auth, call, cookie, clock, done } = await secondFactorAuth(s.db)
+    const userId = done.body.user.id
+    const weak = async () => {
+      const reply = await call.post('/api/auth/sign-in', { login: 'owner.one', password: PASSWORD })
+      return { userId, sessionId: await idOf(auth, jar(reply.cookies)) }
+    }
+    const strong = async () => {
+      const { rows } = await s.db.owner.pool.query(
+        `INSERT INTO core.session (id, user_id, token, expires_at, second_factor) VALUES ($1, $2, $3, now() + interval '1 day', true) RETURNING id`,
+        [randomUUID(), userId, randomUUID()],
+      )
+      return { userId, sessionId: rows[0].id as string }
+    }
+    await lockingTheAccount(s, auth, await strong(), async () => {
+      expect((await call.post('/api/auth/totp/remove', {}, { cookie })).status).toBe(204)
+    })
+    await lockingTheAccount(s, auth, await weak(), async () => {
+      const { secret, state } = (await call.post('/api/auth/totp/setup', {}, { cookie })).body
+      expect((await call.post('/api/auth/totp', { state, code: clock.next(secret) }, { cookie })).status).toBe(200)
+    })
+  })
+
+  it('may lock the account as well, while the server starts to require a second factor of somebody with only a passkey', async () => {
+    const s = await service()
+    const { auth, cookie, done } = await completedAuth(s.db, { secondFactor: SECOND_FACTOR })
+    const userId = done.body.user.id
+    await s.db.owner.pool.query(
+      `INSERT INTO core.passkey (id, user_id, credential_id, public_key, counter, rp_id, name) VALUES ($1, $2, 'c', '', 0, $3, 'Mac')`,
+      [randomUUID(), userId, new URL(PUBLIC_URL).hostname],
+    )
+    await lockingTheAccount(s, auth, { userId, sessionId: await idOf(auth, cookie) }, async () => {
+      const { accounts } = await silentAuth(s.db, { secondFactor: SECOND_FACTOR }).setSignInPolicy('password_and_second_factor')
+      expect(accounts).toMatchObject([{ secondFactor: true }])
+    })
+  })
+
+  it('does not wait to add a row that points at the account while its second factor is being changed', async () => {
+    const s = await service()
+    const { done } = await completedAuth(s.db)
+    await store.inTransaction(s.db.pool, async (client) => {
+      await store.findById(client, done.body.user.id, { lock: true })
+      await s.db.owner.pool.query(
+        `SET lock_timeout = '500ms'; INSERT INTO public.page (org_id, session_id, author) VALUES ('${org}', '${org}', '${done.body.user.id}'); RESET lock_timeout`,
+      )
+    })
   })
 })
 
