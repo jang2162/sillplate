@@ -32,6 +32,8 @@ Use the pool from `createProbeDb` for `/ready`. It answers even when the request
 
 `@sillplate/db/lock` has two locks for apps that must run as one process: `lockDirectory` for a folder and `acquireServerLock` for a database.
 
+Pass `before` to `withTenant` or `withTenantClient` to read or lock a table that the organization role cannot see, such as the session of the request. It runs in the same transaction, before the role changes.
+
 An app starts and stays ready when a newer version has already migrated the database, so you can roll back to the previous release. Only `runMigrations` refuses to run in that case.
 
 Two SQL functions help services that already have data. `core.grant_tenant_access` grants table access before you enable RLS. `core.grant_app_login` prepares a login that is not a superuser for the running app.

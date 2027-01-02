@@ -173,6 +173,8 @@ describe('connecting a program through a signed-in browser', () => {
     'https://127.0.0.1:53121',
     'http://127.0.0.1',
     'http://127.0.0.1:0',
+    'http://127.0.0.1:65536',
+    'http://127.0.0.1:053121',
     'http://127.0.0.1:53121/cb',
     'http://127.0.0.1:53121/?a=1',
     'http://127.0.0.1:53121/#a',
