@@ -5,6 +5,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, v
 import type { Auth, AuthOptions } from '../src/auth.ts'
 import { AuthError, createAuthClient, httpsAddress, looksLikeKey } from '../src/client.ts'
 import type { AuthClientOptions, SetupInput } from '../src/client.ts'
+import { startConnect } from '../src/connect-program.ts'
 import { mountAuth } from '../src/hono.ts'
 import { deviceName } from '../src/webauthn.ts'
 import { browserCredentials, SoftwarePasskey } from './authenticator.ts'
@@ -105,6 +106,50 @@ describe('the client and the routes of the server agree', () => {
     ).verifier as string
     expect(sent.filter((line) => line.includes(verifier)).every((line) => line.startsWith('/api/auth/app-sign-in/finish '))).toBe(true)
     expect(JSON.stringify(asked)).not.toContain(verifier)
+  })
+
+  it('approves a program in the browser, and names what went wrong', async () => {
+    const issue = async (_: unknown, { user }: { user: { username: string } }) => ({ token: `for ${user.username}` })
+    const review = ({ name }: { name: string }) => ({ place: `here: ${name}` })
+    const { auth, key } = await start({ connect: { issue, review } as AuthOptions['connect'] })
+    const page = browser(auth)
+    await page.finishSetup({ key: key() }, { ...SETUP, signInPolicy: 'password' })
+    await auth.createAdmin({ username: 'second', password: PASSWORD })
+    const app = new Hono()
+    mountAuth(app, auth)
+    const program = (returnTo?: string) =>
+      startConnect<{ token: string }>({
+        server: PUBLIC_URL,
+        name: 'build-server',
+        returnTo,
+        fetch: async (input, init) => app.request(new URL(String(input)).pathname, init),
+      })
+    const linkOf = ({ url }: { url: string }) => new URL(url).hash.slice(1)
+
+    const first = await program()
+    const link = linkOf(first)
+    expect((await failure(browser(auth).reviewConnect(link))).kind).toBe('unauthenticated')
+    const shown = await page.reviewConnect(link)
+    expect(shown).toMatchObject({
+      status: 'waiting',
+      name: 'build-server',
+      code: null,
+      details: { place: 'here: build-server' },
+      expiresIn: 600,
+    })
+    const changed = await failure(page.approveConnect(link, '00000000-0000-4000-8000-000000000000'))
+    expect(changed).toMatchObject({ kind: 'account_changed', status: 409 })
+    expect(changed.message).toContain('계정이 변경되었습니다')
+    const approval = await page.approveConnect(link, shown.user.id)
+    expect(approval).toMatchObject({ returnTo: null, user: shown.user, expiresIn: 300 })
+    expect(await first.finish(approval.code)).toMatchObject({ result: { token: 'for owner.one' } })
+    expect((await page.reviewConnect(link)).status).toBe('connected')
+    expect((await failure(page.approveConnect(link, shown.user.id))).kind).toBe('connect_expired')
+
+    const second = await program('http://127.0.0.1:53121')
+    expect((await page.reviewConnect(linkOf(second))).code).toBe(second.code)
+    expect(await page.denyConnect(linkOf(second))).toEqual({ tag: second.tag, returnTo: 'http://127.0.0.1:53121' })
+    expect((await failure(page.reviewConnect('not a link'))).kind).toBe('connect_expired')
   })
 
   it('cannot start an app sign-in where the browser has no cryptography', async () => {

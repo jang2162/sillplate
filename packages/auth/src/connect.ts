@@ -230,23 +230,21 @@ export function createConnect(deps: Deps): AuthRoute[] {
 
   async function review(request: AuthRequest): Promise<AuthResponse> {
     const { session, cookies } = await person(request)
-    const asked = readOpen(request.body)
+    const written = parse(requestBody, request.body).request
+    const asked = read(written)
     const held = await store.findRequest<Approval>(pool, PURPOSE, asked.id)
-    const status = held?.closed
-      ? held.closed === 'denied'
-        ? 'denied'
-        : 'connected'
-      : (held?.approval?.until ?? 0) > Date.now()
-        ? 'approved'
-        : 'waiting'
+    // 승인은 그 세션에 묶인다. 다시 로그인한 사람에게 낸 숫자가 있다고 하면, 통하지 않는 숫자를 믿고 기다린다.
+    const mine = held?.approval?.sessionId === session.id ? held.approval.until : 0
+    const status = held?.closed ? (held.closed === 'denied' ? 'denied' : 'connected') : mine > Date.now() ? 'approved' : 'waiting'
+    if (status === 'waiting' && asked.expires <= Date.now()) throw expired()
     const details = (await options.review?.(askOf(asked, session.user))) ?? null
     const body: ConnectReview = {
       status,
       name: asked.name,
-      code: asked.returnTo !== null && status === 'waiting' ? compareCode(parse(requestBody, request.body).request) : null,
+      code: asked.returnTo === null ? null : compareCode(written),
       user: session.user,
       details,
-      expiresIn: seconds(asked.expires - Date.now()),
+      expiresIn: Math.max(0, seconds((status === 'approved' ? mine : asked.expires) - Date.now())),
     }
     return answer(body, cookies)
   }

@@ -232,6 +232,50 @@ describe('connecting a program through a signed-in browser', () => {
   })
 })
 
+describe('what the screen can ask again', () => {
+  const review = async (call: Call, { request }: Pick<Program, 'request'>, cookie: string) => call.post(REVIEW, { request }, { cookie })
+
+  it('is how long the number still works, even after the time to approve is over', async () => {
+    const { advance } = authenticatorClock()
+    const { call, cookie } = await completedAuth(await database(), options)
+    const program = await begin(call)
+    advance(9 * MINUTE)
+    const { code } = (await approve(call, program, cookie)).body
+    expect((await review(call, program, cookie)).body).toMatchObject({ status: 'approved', expiresIn: 300 })
+    advance(3 * MINUTE)
+    expect((await review(call, program, cookie)).body).toMatchObject({ status: 'approved', expiresIn: 120 })
+    expect((await finish(call, program, code)).status).toBe(200)
+    // 끝난 것은 기한이 지나도 끝났다고 답한다. 「기한이 지났다」고 하면 연결되지 않은 줄 안다.
+    expect((await review(call, program, cookie)).body).toMatchObject({ status: 'connected' })
+  })
+
+  it('is over when the number ran out after the time to approve', async () => {
+    const { advance } = authenticatorClock()
+    const { call, cookie } = await completedAuth(await database(), options)
+    const program = await begin(call)
+    await approve(call, program, cookie)
+    advance(5 * MINUTE)
+    expect((await review(call, program, cookie)).body).toMatchObject({ status: 'waiting', expiresIn: 300 })
+    advance(5 * MINUTE)
+    expect(await review(call, program, cookie)).toMatchObject(expired)
+  })
+
+  it('says a number is out only in the session that got it', async () => {
+    const { call, cookie } = await completedAuth(await database(), options)
+    const program = await begin(call)
+    await approve(call, program, cookie)
+    expect((await review(call, program, cookie)).body.status).toBe('approved')
+    expect((await review(call, program, await signIn(call))).body.status).toBe('waiting')
+  })
+
+  it('keeps the code of the terminal, so that the screen always knows which way the number goes', async () => {
+    const { call, cookie } = await completedAuth(await database(), options)
+    const program = await begin(call, { returnTo: LOOPBACK })
+    await approve(call, program, cookie)
+    expect((await review(call, program, cookie)).body).toMatchObject({ status: 'approved', code: program.code })
+  })
+})
+
 describe('who can approve', () => {
   it('is a signed-in person on a page of this server', async () => {
     const db = await database()

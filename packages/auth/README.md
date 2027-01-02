@@ -62,7 +62,7 @@ Everything below is optional. Leave it out and nothing changes.
 | Add a row of your own for the first administrator and `admin create` | `saveAccount` |
 | Withdraw a recovery link | `auth.revokeRecoveryLink(userId)` |
 | Sign in to a desktop app with a passkey, which its web view cannot use | `appSignIn: true`, with `useAppSignIn` in the app and `useAppApproval` in the browser |
-| Connect a CLI or an app that a person approves in a signed-in browser | `connect` on the server, and `@sillplate/auth/connect` in the program |
+| Connect a CLI or an app that a person approves in a signed-in browser | `connect` on the server, `useConnect` on the approval screen, and `@sillplate/auth/connect` in the program |
 | Keep a route that trades a password for a token | `auth.passwordAlone(request, input)`. It refuses people who need a second factor |
 | Stop a slow save from committing after its session ended | `auth.holdSession(client, sessionId)` in the `before` option of `withTenant` |
 | Carry over passkeys from your previous login | `passkeys` in `adoptAccounts` |

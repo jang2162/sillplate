@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { AuthError, createAuthClient, httpsAddress, looksLikeKey } from './client.ts'
 import type {
   AppApproval,
@@ -10,6 +10,8 @@ import type {
   SetupProof,
   TotpSetup,
 } from './client.ts'
+import { createConnectScreen } from './connect-screen.ts'
+import type { ConnectState } from './connect-screen.ts'
 import type { FactorMethod, SecondFactorMethod, SecurityOverview, SessionUser, SignedIn, SignInResult } from './contract.ts'
 import { deviceName } from './webauthn.ts'
 
@@ -29,10 +31,12 @@ export type {
   AuthErrorKind,
   AuthPageConfig,
   CodeProof,
+  ConnectScreenErrorKind,
   SetupInput,
   SetupProof,
   TotpSetup,
 } from './client.ts'
+export type { ConnectAsked, ConnectConfirmation, ConnectState } from './connect-screen.ts'
 export type {
   FactorMethod,
   PublicAuthConfig,
@@ -692,6 +696,18 @@ export function useAppApproval(opts: { client?: AuthClient } = {}): AppApprovalS
   if (!request) return { step: 'expired', approval: null, error: client.errorFor('app_sign_in_expired'), busy: false, approve }
   const { step, approval, error } = state
   return { step, approval, error, busy, approve }
+}
+
+/**
+ * CLI나 앱의 연결을 승인하는 화면(`/connect#<요청>`). `useAuthConfig`가 `ready`인 다음에 그린다.
+ * `Details`는 서비스의 `connect.review`가 답하는 모양이다.
+ */
+export function useConnect<Details = unknown>(opts: { client?: AuthClient } = {}): ConnectState<Details> {
+  const fromAddress = useKeyFromAddress((request) => screen.open(request))
+  const [screen] = useState(() => createConnectScreen(opts.client ?? defaultClient, fromAddress))
+  useEffect(() => screen.start(), [screen])
+  // 바깥의 상태로 잇는다. 이 길의 변경은 그 자리에서 그려지므로, 화면을 떠나기 전에 지운 숫자가 정말 사라진다.
+  return useSyncExternalStore(screen.subscribe, screen.state, screen.state) as ConnectState<Details>
 }
 
 export type EnrollmentStep =

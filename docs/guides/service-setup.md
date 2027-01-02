@@ -622,6 +622,86 @@ async function login(server: string, { noBrowser = false } = {}) {
 - `ConnectError`의 `kind`가 `unsupported`면 이 길이 없는 옛 서버입니다. 비밀번호를 묻던 길로 가세요.
 - 여는 주소는 길어 터미널에서 줄이 나뉩니다. 한 줄에 그 주소만 출력하세요. 앞뒤에 글을 붙이면 복사할 때 섞입니다.
 
+**승인 화면(`/connect`)은 `useConnect`로 만듭니다.** 상태와 요청은 훅이 맡고, 모양과 글은 서비스가 정합니다. 글은 서비스마다 같게 아래를 씁니다.
+
+```tsx
+import { createAuthClient, useAuthConfig, useConnect } from '@sillplate/auth/react'
+
+const auth = createAuthClient()
+type Details = { scope: 'read' | 'write' } // 서버의 connect.review가 답하는 것
+
+export function ConnectPage() {
+  const config = useAuthConfig({ client: auth })
+  return config.status === 'ready' ? <Connect /> : null // http로 열렸으면 https로 옮긴 다음이다
+}
+
+function Connect() {
+  const connect = useConnect<Details>({ client: auth })
+  const error = connect.error && <Alert>{connect.error.message}</Alert>
+  switch (connect.step) {
+    case 'checking':
+      return <Page title="CLI 로그인 승인">불러오는 중입니다.</Page>
+    case 'signed_out': // 다른 주소로 보내지 않고 여기에 그린다
+      return <SignIn onDone={() => void connect.reload()} />
+    case 'ask': {
+      const { asked, accountChanged, busy, approve, deny } = connect
+      return (
+        <Page title="CLI 로그인 승인">
+          {accountChanged && <Alert>이 브라우저의 계정이 변경되었습니다. 계정을 확인하고 다시 승인하세요.</Alert>}
+          {error}
+          {asked.code ? (
+            <p>터미널에 표시된 코드와 같을 때만 승인하세요. <strong>{asked.code}</strong></p>
+          ) : (
+            <Alert>방금 직접 실행한 로그인이 아니면 거부하세요. 다른 사람이 보낸 링크일 수 있습니다.</Alert>
+          )}
+          <dl>
+            <dt>기기</dt><dd><bdi>{asked.claimed.deviceName || '이름 없는 기기'}</bdi></dd>
+            <dt>권한</dt><dd>{asked.details.scope === 'write' ? '읽기와 쓰기' : '읽기'}</dd>
+            <dt>승인하는 계정</dt><dd><bdi>{asked.user.username}</bdi></dd>
+          </dl>
+          {!asked.code && <p>승인하면 숫자가 나옵니다. 그 숫자를 터미널에 입력하세요.</p>}
+          <button disabled={busy} onClick={() => void deny()}>거부</button>
+          <button disabled={busy} onClick={() => void approve()}>승인</button>
+        </Page>
+      )
+    }
+    case 'confirm': // connect에 confirm: true를 준 서비스만. 계정 보안의 본인 확인 창을 그대로 쓴다
+      return <ConfirmIdentity confirmation={connect.confirmation} />
+    case 'sending':
+      return <Page title="CLI 로그인 승인">터미널로 보내는 중입니다.</Page>
+    case 'returned':
+      return <Page title="터미널을 확인하세요">터미널에서 로그인되지 않았으면 다음 명령을 실행하세요. <code>notes login --no-browser</code></Page>
+    case 'number':
+      return (
+        <Page title="터미널에 숫자를 입력하세요">
+          <output>{connect.number}</output>
+          <p>{connect.minutesLeft}분 안에 입력하세요. 다른 사람에게 알려 주지 마세요. 알려 주면 그 사람이 이 계정으로 로그인합니다.</p>
+        </Page>
+      )
+    case 'connected':
+      return <Page title="연결되었습니다">이 탭은 닫아도 됩니다.</Page>
+    case 'denied':
+      return <Page title="거부했습니다">이 탭은 닫아도 됩니다.</Page>
+    case 'expired':
+      return <Page title="CLI 로그인 승인">{error}</Page>
+    case 'failed':
+      return <Page title="CLI 로그인 승인">{error}<button onClick={() => void connect.reload()}>다시 시도</button></Page>
+  }
+}
+```
+
+훅이 지키는 것은 다시 만들지 마세요: 승인은 누른 때 한 번, 보인 계정이 아니면 거절하고 다시 보이기, 링크와 숫자를 주소와 방문 기록에 남기지 않기, `127.0.0.1`로만 보내기, 서버의 시각으로 끝내기, 뒤로 왔을 때 지난 숫자 지우기.
+
+화면이 지킬 것은 이렇습니다.
+
+- **로그인 화면을 같은 자리에 그리세요.** `/login`으로 보내거나 화면을 새로 읽으면 무엇을 승인하려던 것인지 사라집니다. 링크를 어디에도 적어 두지 않기 때문입니다.
+- **`approve`는 버튼을 누른 처리에서만 부르세요.** 이펙트에서 부르면 링크를 여는 것만으로 승인됩니다.
+- `claimed.deviceName`은 프로그램이 적은 글입니다. 「기기」라는 이름표 옆에 `<bdi>`로 떼어 그리고, 제목이나 문장에 끼우지 마세요.
+- 견줄 코드(`asked.code`)와 경고는 둘 가운데 하나만 보이세요. 코드가 둘이면 헷갈립니다.
+- 숫자를 다른 상태나 저장소, 로그로 옮기지 마세요. 화면을 녹화하는 도구를 쓰면 이 화면을 가리세요. 「복사」는 누른 때만 합니다.
+- `minutesLeft`는 1분마다 바뀝니다. `aria-live` 안에 두지 마세요. 단계가 바뀌면 제목으로 포커스를 옮깁니다.
+- 본인 확인에서 코드를 물을지는 `useSecurity`의 `overview.enabled`로 정합니다.
+
 **비밀번호를 보내는 옛 주소는 남겨 두고 `auth.passwordAlone`으로 확인하세요.** 세션을 만들지 않고, 비밀번호만으로 들어올 수 있는 사람만 돌려줍니다.
 
 ```ts

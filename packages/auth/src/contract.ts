@@ -61,7 +61,7 @@ export type PublicAuthConfig = {
 
 /** `POST /api/auth/connect/review`. 승인 화면에 보일 것. */
 export type ConnectReview<Details = unknown> = {
-  /** `waiting`일 때만 승인하거나 거부한다. `approved`는 숫자를 낸 것, `connected`는 연결이 끝난 것이다. */
+  /** `waiting`은 승인하거나 거부할 수 있다. `approved`는 이 세션이 숫자를 낸 것, `connected`는 연결이 끝난 것이다. */
   status: 'waiting' | 'approved' | 'connected' | 'denied'
   /** 프로그램이 적은 이름. 비어 있을 수 있다. */
   name: string
@@ -71,7 +71,7 @@ export type ConnectReview<Details = unknown> = {
   user: SessionUser
   /** 서비스의 `connect.review`가 답한 것. */
   details: Details
-  /** 승인할 수 있는 남은 초. */
+  /** 승인할 수 있는 남은 초. `approved`면 숫자를 낼 수 있는 남은 초다. */
   expiresIn: number
 }
 
