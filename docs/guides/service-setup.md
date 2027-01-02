@@ -544,6 +544,176 @@ if (approval) return <a href={`notes://sign-in?${new URLSearchParams({ server, t
 - 앱의 링크가 듣지 않을 수 있습니다. 앱에도 숫자를 직접 넣는 칸(`app.submitCode`)을 두세요.
 - 웹뷰의 `auth.supportsPasskeys()`는 믿을 수 없습니다. 앱 안에서는 `{ ...auth, supportsPasskeys: () => true }`를 `useSignIn`에 주고, 패스키 버튼이 `app.start`를 부르게 하세요.
 
+### CLI와 앱을 브라우저에서 승인해 연결하기
+
+2단계 인증을 켠 사람은 CLI나 앱에서 비밀번호만으로 토큰을 받을 수 없습니다. 로그인한 브라우저에서 승인하게 하세요. 왜 이 모양인지는 [ADR-0015](../adr/0015-connecting-programs.md)에 있습니다. 승인 화면(`/connect`)을 만든 뒤에 켭니다.
+
+```ts
+createAuth({
+  // …
+  connect: {
+    // 프로그램이 함께 보내는 것. 주소에 실리므로 짧게 둔다. 흔한 값은 기본값으로 두어 보내지 않게 한다.
+    data: z.object({ scope: z.enum(['read', 'write']).default('write') }).prefault({}),
+    // 화면에 보일 것. 이 사람이 승인할 수 없으면 HttpProblem을 던진다.
+    review: ({ data }) => ({ scope: data.scope }),
+    // 토큰을 만든다. 숫자를 쓴 것으로 적는 트랜잭션 안이고, 조직으로 좁히지 않은 연결이다.
+    issue: async (client, { user, name, data }) => {
+      const token = createToken()
+      await client.query('INSERT INTO token (id, user_id, name, scope, hash) VALUES ($1, $2, $3, $4, $5)', [
+        randomUUID(), user.id, name || 'CLI', data.scope, hashOf(token),
+      ])
+      return { token }
+    },
+  },
+})
+```
+
+- **화면에서 만들 수 있는 토큰보다 힘이 큰 것을 내주면 `confirm: true`를 더하세요.** 승인하기 전에 본인 확인을 묻습니다. 로그인하거나 확인한 지 10분이 안 됐으면 묻지 않습니다.
+- `issue`에서 권한을 다시 보세요. 승인한 뒤에 멤버에서 빠졌을 수 있습니다. 조직별 표에는 `enterTenantClient`로 좁힌 뒤 넣습니다.
+- **CSP의 `form-action`에 `http://127.0.0.1:*`을 더하세요**: `form-action 'self' http://127.0.0.1:*`. 승인한 화면이 내 컴퓨터의 CLI로 숫자를 폼에 담아 보냅니다. 빠뜨리면 버튼을 눌러도 아무 일이 없습니다. `frame-ancestors 'none'`도 있어야 합니다.
+- `name`은 프로그램이 적은 글입니다. 화면에서 `<bdi>`로 떼어 놓고, 비어 있을 때의 말을 두세요.
+- 앱이 서버와 다른 출처에서 부르면(웹뷰의 `tauri://localhost`) `/api/auth/connect/start`와 `/api/auth/connect/finish`에 CORS 머리말을 다세요. `Access-Control-Allow-Credentials`는 주지 않습니다.
+
+CLI와 앱은 `@sillplate/auth/connect`를 씁니다. 아무것도 import하지 않으므로 **CLI의 묶음에 넣으세요.** 의존성으로 두면 DB와 서버의 것까지 설치됩니다.
+
+```ts
+import { ConnectError, startConnect } from '@sillplate/auth/connect'
+import { openBrowser, openWayBack } from '@sillplate/auth/connect/node' // 앱에서는 쓰지 않는다
+
+async function login(server: string, { noBrowser = false } = {}) {
+  const input = { server, name: hostname() }
+  // SSH로 들어온 컴퓨터에서는 사람의 브라우저가 다른 곳에 있다.
+  const remote = noBrowser || process.env.SSH_CONNECTION !== undefined
+  if (!remote) {
+    const back = await openWayBack()
+    try {
+      const connect = await startConnect<{ token: string }>({ ...input, returnTo: back.address })
+      // 열고 나서 코드를 보인다. 열지 못하면 아래에서 숫자를 물으므로, 먼저 보이면 코드가 둘이 된다.
+      if (await openBrowser(connect.url)) {
+        console.error(`확인 코드: ${connect.code}\n브라우저에 같은 코드가 표시되면 승인하세요`)
+        console.error(`브라우저가 열리지 않으면 이 주소를 여세요\n${connect.url}`)
+        return await back.receive(connect.tag, async (came) => {
+          if ('denied' in came) return { page: '거부했습니다. 이 탭은 닫아도 됩니다.', value: null }
+          const { result } = await connect.finish(came.code)
+          await saveToken(server, result.token)
+          return { page: '로그인했습니다. 이 탭은 닫아도 됩니다.', value: result }
+        }, { signal: AbortSignal.timeout(15 * 60_000), failed: '로그인하지 못했습니다. 터미널을 확인하세요.' })
+      }
+    } finally {
+      await back.close()
+    }
+  }
+  // 브라우저를 열지 못한 곳(컨테이너)도 여기로 온다.
+  const connect = await startConnect<{ token: string }>(input)
+  console.error(`내 컴퓨터의 브라우저에서 이 주소를 열어 승인하세요\n${connect.url}`)
+  for (;;) {
+    try {
+      const { result } = await connect.finish(await ask('브라우저에 나온 숫자: '))
+      await saveToken(server, result.token)
+      return result
+    } catch (e) {
+      if (!(e instanceof ConnectError) || e.kind !== 'connect_code_invalid') throw e
+      console.error('숫자가 일치하지 않습니다. 다시 입력하세요')
+    }
+  }
+}
+```
+
+- `ConnectError`의 `kind`가 `unsupported`면 이 길이 없는 옛 서버입니다. 비밀번호를 묻던 길로 가세요.
+- 여는 주소는 길어 터미널에서 줄이 나뉩니다. 한 줄에 그 주소만 출력하세요. 앞뒤에 글을 붙이면 복사할 때 섞입니다.
+
+**승인 화면(`/connect`)은 `useConnect`로 만듭니다.** 상태와 요청은 훅이 맡고, 모양과 글은 서비스가 정합니다. 글은 서비스마다 같게 아래를 씁니다.
+
+```tsx
+import { createAuthClient, useAuthConfig, useConnect } from '@sillplate/auth/react'
+
+const auth = createAuthClient()
+type Details = { scope: 'read' | 'write' } // 서버의 connect.review가 답하는 것
+
+export function ConnectPage() {
+  const config = useAuthConfig({ client: auth })
+  return config.status === 'ready' ? <Connect /> : null // http로 열렸으면 https로 옮긴 다음이다
+}
+
+function Connect() {
+  const connect = useConnect<Details>({ client: auth })
+  const error = connect.error && <Alert>{connect.error.message}</Alert>
+  switch (connect.step) {
+    case 'checking':
+      return <Page title="CLI 로그인 승인">불러오는 중입니다.</Page>
+    case 'signed_out': // 다른 주소로 보내지 않고 여기에 그린다
+      return <SignIn onDone={() => void connect.reload()} />
+    case 'ask': {
+      const { asked, accountChanged, busy, approve, deny } = connect
+      return (
+        <Page title="CLI 로그인 승인">
+          {accountChanged && <Alert>이 브라우저의 계정이 변경되었습니다. 계정을 확인하고 다시 승인하세요.</Alert>}
+          {error}
+          {asked.code ? (
+            <p>터미널에 표시된 코드와 같을 때만 승인하세요. <strong>{asked.code}</strong></p>
+          ) : (
+            <Alert>방금 직접 실행한 로그인이 아니면 거부하세요. 다른 사람이 보낸 링크일 수 있습니다.</Alert>
+          )}
+          <dl>
+            <dt>기기</dt><dd><bdi>{asked.claimed.deviceName || '이름 없는 기기'}</bdi></dd>
+            <dt>권한</dt><dd>{asked.details.scope === 'write' ? '읽기와 쓰기' : '읽기'}</dd>
+            <dt>승인하는 계정</dt><dd><bdi>{asked.user.username}</bdi></dd>
+          </dl>
+          {!asked.code && <p>승인하면 숫자가 나옵니다. 그 숫자를 터미널에 입력하세요.</p>}
+          <button disabled={busy} onClick={() => void deny()}>거부</button>
+          <button disabled={busy} onClick={() => void approve()}>승인</button>
+        </Page>
+      )
+    }
+    case 'confirm': // connect에 confirm: true를 준 서비스만. 계정 보안의 본인 확인 창을 그대로 쓴다
+      return <ConfirmIdentity confirmation={connect.confirmation} />
+    case 'sending':
+      return <Page title="CLI 로그인 승인">터미널로 보내는 중입니다.</Page>
+    case 'returned':
+      return <Page title="터미널을 확인하세요">터미널에서 로그인되지 않았으면 다음 명령을 실행하세요. <code>notes login --no-browser</code></Page>
+    case 'number':
+      return (
+        <Page title="터미널에 숫자를 입력하세요">
+          <output>{connect.number}</output>
+          <p>{connect.minutesLeft}분 안에 입력하세요. 다른 사람에게 알려 주지 마세요. 알려 주면 그 사람이 이 계정으로 로그인합니다.</p>
+        </Page>
+      )
+    case 'connected':
+      return <Page title="연결되었습니다">이 탭은 닫아도 됩니다.</Page>
+    case 'denied':
+      return <Page title="거부했습니다">이 탭은 닫아도 됩니다.</Page>
+    case 'expired':
+      return <Page title="CLI 로그인 승인">{error}</Page>
+    case 'failed':
+      return <Page title="CLI 로그인 승인">{error}<button onClick={() => void connect.reload()}>다시 시도</button></Page>
+  }
+}
+```
+
+훅이 지키는 것은 다시 만들지 마세요: 승인은 누른 때 한 번, 보인 계정이 아니면 거절하고 다시 보이기, 링크와 숫자를 주소와 방문 기록에 남기지 않기, `127.0.0.1`로만 보내기, 서버의 시각으로 끝내기, 뒤로 왔을 때 지난 숫자 지우기.
+
+화면이 지킬 것은 이렇습니다.
+
+- **로그인 화면을 같은 자리에 그리세요.** `/login`으로 보내거나 화면을 새로 읽으면 무엇을 승인하려던 것인지 사라집니다. 링크를 어디에도 적어 두지 않기 때문입니다.
+- **`approve`는 버튼을 누른 처리에서만 부르세요.** 이펙트에서 부르면 링크를 여는 것만으로 승인됩니다.
+- `claimed.deviceName`은 프로그램이 적은 글입니다. 「기기」라는 이름표 옆에 `<bdi>`로 떼어 그리고, 제목이나 문장에 끼우지 마세요.
+- 견줄 코드(`asked.code`)와 경고는 둘 가운데 하나만 보이세요. 코드가 둘이면 헷갈립니다.
+- 숫자를 다른 상태나 저장소, 로그로 옮기지 마세요. 화면을 녹화하는 도구를 쓰면 이 화면을 가리세요. 「복사」는 누른 때만 합니다.
+- `minutesLeft`는 1분마다 바뀝니다. `aria-live` 안에 두지 마세요. 단계가 바뀌면 제목으로 포커스를 옮깁니다.
+- 본인 확인에서 코드를 물을지는 `useSecurity`의 `overview.enabled`로 정합니다.
+
+**비밀번호를 보내는 옛 주소는 남겨 두고 `auth.passwordAlone`으로 확인하세요.** 세션을 만들지 않고, 비밀번호만으로 들어올 수 있는 사람만 돌려줍니다.
+
+```ts
+app.post('/api/cli/token', async (request) => {
+  const user = await auth.passwordAlone(toAuthRequest(request), request.body) // 아니면 403을 던진다
+  return issueToken(user)
+})
+```
+
+- 2단계 인증을 켠 사람은 `reason: 'second_factor_required'`, 필수인 서버에서 아직 등록하지 않은 사람은 `second_factor_setup_required`입니다. 앞의 사람에게는 프로그램을 업데이트하라고, 뒤의 사람에게는 화면에서 먼저 등록하라고 알리세요. 이미 내보낸 프로그램이 읽을 수 있는 모양으로 바꿔 답하세요.
+- **2단계 인증을 켜지 않은 사람이 사람 없는 자리에서 쓰던 길은 계속 돼야 합니다**: 환경 변수나 파이프로 준 비밀번호. 새 CLI도 비밀번호가 이미 주어졌으면 브라우저를 열지 말고 이 길로 가세요.
+
 ### 암호화 키 바꾸기
 
 서비스의 배포 안내에 이 차례를 적으세요.
@@ -598,6 +768,23 @@ setInterval(async () => {
 - **`onSessionsEnded`만 쓰면 안 됩니다.** `admin sign-in-policy`, `admin reset-link`로 만든 링크를 다른 인스턴스에서 쓴 것처럼 다른 프로세스가 끊은 세션은 오지 않습니다. 기한이 지난 것도 오지 않습니다.
 - 타이머 안의 오류를 잡으세요. DB에 잠깐 닿지 못했다고 연결을 닫거나 프로세스를 끝내지 않습니다.
 - 옮기는 동안(첫째 릴리스)에는 `session`이 `null`일 수 있습니다. 옛 쿠키로 연 연결입니다. 배포하는 순간 열려 있던 탭이 그렇습니다. 이 연결은 `previous.sessions.revokeAll`과 `revoke`에서 서비스가 닫고, 1분마다 묻는 자리에서는 옛 세션이 살아 있는지 함께 보세요.
+
+### 저장하는 동안 로그인이 끝나지 않게 하기
+
+잠금을 오래 기다리는 저장은, 기다리는 사이에 그 사람이 로그아웃하거나 내보내져도 그 이름으로 커밋됩니다. `withTenant`와 `withTenantClient`의 `before`에서 세션을 붙드세요.
+
+```ts
+await withTenant(db, orgId, (trx) => savePage(trx, page), mode, {
+  // 조직으로 좁히기 전이다. 좁힌 뒤에는 세션의 표를 읽을 수 없다.
+  before: async (client) => {
+    if (!(await auth.holdSession(client, session.id))) throw problems.unauthenticated()
+  },
+})
+```
+
+- 커밋할 때까지 그 세션을 끊지 못합니다. **로그아웃과 비밀번호 변경은 남은 저장 시간만큼 기다립니다.** 몇 초 안에 끝나는 저장에만 쓰세요.
+- 붙든 뒤에 계정이나 멤버의 줄을 잠가도 됩니다. core는 늘 세션을 먼저 잠급니다.
+- **내보내기와 비활성은 세션을 같은 트랜잭션에서 지우지 마세요.** 커밋한 뒤 `auth.endSessions`를 부릅니다. 한 트랜잭션에서 하면 저장과 서로 기다리다 한쪽이 오류로 끝납니다.
 
 ### 계정을 막기
 
@@ -696,6 +883,19 @@ const previous = {
 - `adoptAccounts`는 옛 표를 기준으로 맞춥니다. 되돌렸다가 다시 올린 서버에서 그사이 바뀐 비밀번호를 가져옵니다. 그사이 **지운** 계정은 지우지 않으므로 다시 올린 뒤 한 번 더 지우세요.
 - `accounts`는 만든 순서로 주세요. 대소문자만 다른 이메일이 둘이면 앞의 계정이 그 이메일로 로그인하고, 나머지는 사용자 이름으로 로그인합니다. 어느 계정인지 `onWarning`으로 알립니다.
 - 옮긴 이메일은 로그인 이름으로만 씁니다. 확인된 이메일이 아니므로 `email_verified`는 `false`입니다.
+- 옛 패스키도 `passkeys`로 옮길 수 있습니다. 등록할 때 준 `user.id`를 `userHandle`에 그대로 넣으세요. 기기가 로그인할 때마다 보내는 값이라, 틀리면 그 패스키로 들어오지 못합니다.
+
+  ```ts
+  accounts: [{
+    id: owner.id, username: owner.name, role: 'admin', passwordHash: owner.passwordHash,
+    passkeys: old.passkeys.map((k) => ({
+      credentialId: k.id, publicKey: k.publicKey, counter: k.counter, transports: k.transports,
+      userHandle: old.passkeyUserId, rpId: k.rpID, name: k.name, createdAt: new Date(k.created),
+    })),
+  }],
+  ```
+
+  그 계정을 처음 옮길 때만 들어갑니다. 지문이나 PIN 없이 등록한 기기와 `PUBLIC_URL`이 아닌 주소에서 등록한 것은 통하지 않습니다. 비밀번호로는 들어옵니다.
 - 이 동안 새로 가입한 사람도 앞 버전에서 로그인할 수 있어야 합니다. `previous.savePassword`를 주면 `createAccount`의 결과와 `saveAccount`의 인자에 저장한 해시(`passwordHash`)가 오므로, 같은 트랜잭션에서 옛 표에도 넣으세요.
 - 옛 쿠키의 이름은 새 쿠키(`<service.name>.session_token`)와 달라야 합니다.
 - 관리자 토큰만 있던 서비스는 `adoptAccounts` 대신 `setup.verifyPreviousToken`을 주고, 없어진 변수를 `checkConfig`의 `retired`에 적습니다. 그러면 계정을 만들기 전에도 API가 토큰을 받고, 첫 설정을 옛 토큰으로도 할 수 있습니다.

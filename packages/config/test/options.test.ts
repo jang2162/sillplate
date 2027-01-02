@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
-import { checkConfig, composeEnvironment, coreBase, encryptionConfig, env, formatConfigCheck, loadConfig } from '../src/index.ts'
+import {
+  checkConfig,
+  composeEnvironment,
+  coreBase,
+  encryptionConfig,
+  env,
+  extendFragment,
+  formatConfigCheck,
+  loadConfig,
+} from '../src/index.ts'
 import type { ConfigIssue } from '../src/index.ts'
 
 const service = z.object({
@@ -188,5 +197,13 @@ describe('TRUST_PROXY behind https', () => {
     expect(warningsOf({ PUBLIC_URL: 'http://localhost:3000' })).toEqual([])
     expect(warningsOf({ PUBLIC_URL, TRUST_PROXY: '10.0.0.0/8' })).toEqual([])
     expect(warningsOf({ PUBLIC_URL }, ['TRUST_PROXY']).join()).not.toContain('https인데')
+  })
+
+  it('stays quiet when the service trusts its usual proxy by default, but not on cloud, where that default is unused', () => {
+    const core = [extendFragment(coreBase, { TRUST_PROXY: { selfhostDefault: 'uniquelocal' } })]
+    const warnings = (source: Record<string, string>) => checkConfig({ core, env: { PUBLIC_URL, ...source } }).warnings
+    expect(warnings({})).toEqual([])
+    expect(warnings({ TRUST_PROXY: '' })).toEqual([])
+    expect(warnings({ DEPLOYMENT_MODE: 'cloud' })).toEqual([expect.stringContaining('TRUST_PROXY가 없습니다')])
   })
 })

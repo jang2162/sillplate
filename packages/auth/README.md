@@ -62,6 +62,10 @@ Everything below is optional. Leave it out and nothing changes.
 | Add a row of your own for the first administrator and `admin create` | `saveAccount` |
 | Withdraw a recovery link | `auth.revokeRecoveryLink(userId)` |
 | Sign in to a desktop app with a passkey, which its web view cannot use | `appSignIn: true`, with `useAppSignIn` in the app and `useAppApproval` in the browser |
+| Connect a CLI or an app that a person approves in a signed-in browser | `connect` on the server, `useConnect` on the approval screen, and `@sillplate/auth/connect` in the program |
+| Keep a route that trades a password for a token | `auth.passwordAlone(request, input)`. It refuses people who need a second factor |
+| Stop a slow save from committing after its session ended | `auth.holdSession(client, sessionId)` in the `before` option of `withTenant` |
+| Carry over passkeys from your previous login | `passkeys` in `adoptAccounts` |
 | Remove an old key from `SECRET_ENCRYPTION_KEYS` | Run `secrets renew` first. It fails while an authenticator app still needs the old key |
 
 `onSessionsEnded` alone is not enough: sessions ended by a command or by another instance never reach it.
@@ -73,6 +77,8 @@ const page = useAuthConfig()
 if (page.status === 'ready' && page.config.setup?.required) return <SetupForm config={page.config} /> // calls useSetup
 ```
 
+`@sillplate/auth/connect` runs in a CLI, a browser or an app, and `@sillplate/auth/connect/node` opens the browser and takes the answer on `127.0.0.1`. Bundle them into your CLI. As a dependency, this package would also install the server and database code.
+
 ## Documentation
 
 - [sillplate README](https://github.com/jang2162/sillplate/blob/main/README.md)
@@ -82,6 +88,7 @@ if (page.status === 'ready' && page.config.setup?.required) return <SetupForm co
 - [Second factor and passkey decisions (Korean)](https://github.com/jang2162/sillplate/blob/main/docs/adr/0012-second-factor-and-passkeys.md)
 - [How a service takes part in sign-in (Korean)](https://github.com/jang2162/sillplate/blob/main/docs/adr/0013-service-and-sign-in.md)
 - [Signing in to an app through the browser (Korean)](https://github.com/jang2162/sillplate/blob/main/docs/adr/0014-app-sign-in.md)
+- [Connecting a CLI or an app through the browser (Korean)](https://github.com/jang2162/sillplate/blob/main/docs/adr/0015-connecting-programs.md)
 
 ## License
 

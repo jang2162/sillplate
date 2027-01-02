@@ -58,3 +58,32 @@ export type PublicAuthConfig = {
     singleAccount: boolean
   }
 }
+
+/** `POST /api/auth/connect/review`. 승인 화면에 보일 것. */
+export type ConnectReview<Details = unknown> = {
+  /** `waiting`은 승인하거나 거부할 수 있다. `approved`는 이 세션이 숫자를 낸 것, `connected`는 연결이 끝난 것이다. */
+  status: 'waiting' | 'approved' | 'connected' | 'denied'
+  /** 프로그램이 적은 이름. 비어 있을 수 있다. */
+  name: string
+  /** 터미널에도 나온 코드. 브라우저가 숫자를 저절로 나르는 연결에만 있다. 없으면 숫자를 손으로 옮긴다. */
+  code: string | null
+  /** 승인하는 계정. 승인할 때 이 번호를 함께 보낸다. */
+  user: SessionUser
+  /** 서비스의 `connect.review`가 답한 것. */
+  details: Details
+  /** 승인할 수 있는 남은 초. `approved`면 숫자를 낼 수 있는 남은 초다. */
+  expiresIn: number
+}
+
+/** `POST /api/auth/connect/approve`. */
+export type ConnectApproval = {
+  /** 여섯 자리. `returnTo`가 있으면 화면에 보이지 않는다. */
+  code: string
+  /** 프로그램이 자기 요청인지 견주는 표시. */
+  tag: string
+  /** 숫자를 나를 곳. 주소가 아니라 폼의 본문(POST, `tag`와 `code`)으로 보낸다. 주소에 실으면 방문 기록에 남는다. */
+  returnTo: string | null
+  user: SessionUser
+  /** 숫자를 낼 수 있는 초. */
+  expiresIn: number
+}

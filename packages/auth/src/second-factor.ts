@@ -101,6 +101,9 @@ export function createSecondFactor(deps: Deps) {
     return { totp, passkeys, any: totp !== null || passkeys.length > 0 }
   }
 
+  /** 켜 둔 수단이 다른 주소의 패스키뿐이어도 등록한 것으로 본다. 아니면 비밀번호만으로 바꿔 치울 수 있게 된다. */
+  const isEnrolled = async (account: store.AccountRow) => account.secondFactor || (await factorsOf(pool, account.id)).any
+
   /** 비밀번호가 맞았지만 그것만으로는 열 수 없는 사람에게 주는 답. 세션을 만들지 않는다. */
   async function nextStep(request: AuthRequest, account: store.AccountRow): Promise<AuthResponse> {
     const { totp, passkeys, any } = await factorsOf(pool, account.id)
@@ -130,27 +133,32 @@ export function createSecondFactor(deps: Deps) {
   }
 
   let warnedAboutKey = false
-  async function checkTotp(account: store.AccountRow, code: string): Promise<boolean> {
+  /** 맞으면 그 인증 앱을 등록한 때. 틀리면 null. */
+  async function checkTotp(account: store.AccountRow, code: string): Promise<Date | null> {
     const totp = box && (await store.findTotp(pool, account.id))
-    if (!totp) return false
+    if (!totp) return null
     const secret = unseal(totp.secret, `totp:${account.id}`)
     if (secret === null) {
       if (!warnedAboutKey) deps.warn(deps.texts.totpUnreadable)
       warnedAboutKey = true
-      return false
+      return null
     }
     const step = verifyTotp(Buffer.from(secret, 'base64'), code)
-    return step !== null && (await store.useTotpStep(pool, account.id, step))
+    return step !== null && (await store.useTotpStep(pool, account.id, step)) ? totp.createdAt : null
   }
 
   /** 틀리면 세고 던진다. 맞는 복구 코드는 한도를 넘어도 통한다. 75비트라 횟수를 막지 않아도 맞힐 수 없다. */
-  async function proveCode(request: AuthRequest, account: store.AccountRow, given: z.output<typeof codeBody>): Promise<SecondFactorMethod> {
+  async function proveCode(
+    request: AuthRequest,
+    account: store.AccountRow,
+    given: z.output<typeof codeBody>,
+  ): Promise<{ method: SecondFactorMethod; totpSince?: Date }> {
     const { code, recoveryCode } = given
     if ((code === undefined) === (recoveryCode === undefined)) {
       assertValid([{ path: 'code', code: 'required', message: 'Send exactly one of code and recoveryCode.' }])
     }
     const hash = recoveryCode === undefined ? null : hashRecoveryCode(recoveryCode)
-    if (hash && (await store.consumeRecoveryCode(pool, account.id, hash))) return 'recovery_code'
+    if (hash && (await store.consumeRecoveryCode(pool, account.id, hash))) return { method: 'recovery_code' }
     const attempt = codes.begin({
       account: epoch(account),
       address: deps.clientOf(request).address,
@@ -158,9 +166,10 @@ export function createSecondFactor(deps: Deps) {
     })
     if (!attempt.ok) throw tooMany(attempt.retryAfterMs)
     try {
-      if (code !== undefined && (await checkTotp(account, code))) {
+      const totpSince = code === undefined ? null : await checkTotp(account, code)
+      if (totpSince) {
         attempt.release()
-        return 'totp'
+        return { method: 'totp', totpSince }
       }
     } catch (e) {
       attempt.release() // 견주지 못한 것은 맞혀 본 것이 아니다.
@@ -202,7 +211,8 @@ export function createSecondFactor(deps: Deps) {
     const account = await readStep(request)
     if (!account) throw signInExpired()
     await deps.admit(request, account) // 코드를 견주기 전에 본다. 막힌 사람의 복구 코드를 쓰지 않는다.
-    return deps.complete(request, account, await proveCode(request, account, parse(codeBody, request.body)))
+    const { method, totpSince } = await proveCode(request, account, parse(codeBody, request.body))
+    return deps.complete(request, account, method, { totpSince })
   }
 
   async function passkeySignIn(request: AuthRequest): Promise<AuthResponse> {
@@ -216,19 +226,23 @@ export function createSecondFactor(deps: Deps) {
     }
     const account = (await store.findById(pool, key.userId))!
     await deps.admit(request, account, { method: 'passkey' })
-    return deps.complete(request, account, 'passkey')
+    const outdated = () => invalidPasskey('The passkey is not registered here.')
+    return deps.complete(request, account, 'passkey', { passkeyId: key.id, withoutPassword: true, outdated })
   }
 
   const isConfirmed = ({ confirmedAt }: StoredSession) => confirmedAt !== null && Date.now() - confirmedAt.getTime() < CONFIRMED_MS
+
+  function assertConfirmed(session: StoredSession): void {
+    if (isConfirmed(session)) return
+    throw problems.permissionDenied({ reason: 'confirmation_required', detail: 'Confirm who you are first: POST /api/auth/confirm.' })
+  }
 
   /** 보안 설정을 바꿀 수 있는 사람. 로그인한 지 오래됐으면 다시 확인하게 한다. */
   async function requireConfirmed(request: AuthRequest) {
     const { value: session, cookies } = await deps.authenticate(request)
     if (!session) throw problems.unauthenticated()
     deps.assertSafeTransport(request)
-    if (!isConfirmed(session)) {
-      throw problems.permissionDenied({ reason: 'confirmation_required', detail: 'Confirm who you are first: POST /api/auth/confirm.' })
-    }
+    assertConfirmed(session)
     return { session, cookies, userId: session.user.id }
   }
 
@@ -243,7 +257,7 @@ export function createSecondFactor(deps: Deps) {
     if (!account || !deps.required() || !(await mayEnroll(pool, account))) throw problems.unauthenticated()
     deps.assertSafeTransport(request)
     await deps.admit(request, account)
-    return { session: null, cookies: [] as string[], userId: account.id }
+    return { session: null, cookies: [] as string[], userId: account.id, passwordHash: account.passwordHash }
   }
 
   const mayEnroll = async (q: store.Queryable, account: store.AccountRow) => !account.secondFactor && !(await factorsOf(q, account.id)).any
@@ -254,7 +268,7 @@ export function createSecondFactor(deps: Deps) {
    */
   async function add(
     request: AuthRequest,
-    actor: { session: StoredSession | null; cookies: string[]; userId: string },
+    actor: Awaited<ReturnType<typeof whoMayAdd>>,
     method: FactorMethod,
     save: (client: pg.PoolClient) => Promise<void>,
   ): Promise<AuthResponse> {
@@ -262,9 +276,11 @@ export function createSecondFactor(deps: Deps) {
     const { account, recoveryCodes, ended } = await store.inTransaction(pool, async (client) => {
       const required = (await store.holdPolicy(client)) === REQUIRED
       const turnsOn = method === 'totp' || required
+      if (turnsOn) await store.lockSessions(client, userId, session?.id)
       const locked = await store.findById(client, userId, { lock: true })
       // 등록 화면을 연 뒤에 다른 사람이 먼저 등록했을 수 있다.
       if (!locked || (!session && !(required && (await mayEnroll(client, locked))))) throw problems.unauthenticated()
+      if (!actor.session && locked.passwordHash !== actor.passwordHash) throw signInExpired()
       await save(client)
       if (!turnsOn) return { account: locked, recoveryCodes: null, ended: [] }
       const fresh = locked.secondFactor ? null : Array.from({ length: RECOVERY_CODES }, createRecoveryCode)
@@ -296,6 +312,7 @@ export function createSecondFactor(deps: Deps) {
     const { session, cookies, userId } = await requireConfirmed(request)
     const ended = await store.inTransaction(pool, async (client) => {
       const required = (await store.holdPolicy(client)) === REQUIRED
+      await store.lockSessions(client, userId, session.id)
       const account = (await store.findById(client, userId, { lock: true }))!
       if (!(await drop(client, userId))) throw problems.notFound()
       const { any } = await factorsOf(client, userId)
@@ -513,11 +530,14 @@ export function createSecondFactor(deps: Deps) {
     offered,
     addable,
     needs,
+    assertConfirmed,
+    isEnrolled,
     nextStep,
     clearStep,
     askPasskey,
     provePasskey,
     epoch,
+    signInExpired,
     hasPasskey: async (userId: string, id: string) => (await store.listPasskeys(pool, userId, rpId)).some((key) => key.id === id),
     /** 복구 링크가 2단계 인증까지 지울 때. 다음 로그인은 비밀번호만이거나, 필수인 서버면 새로 등록하는 자리다. */
     async reset(client: pg.ClientBase, userId: string): Promise<void> {
@@ -531,6 +551,7 @@ export function createSecondFactor(deps: Deps) {
      * 그 계정의 복구 코드는 여기서 만들지 않는다. 본 사람이 없는 코드가 된다. 다음 로그인 때 본인에게 보인다.
      */
     async requireOfEverybody(client: pg.ClientBase): Promise<string[]> {
+      await store.lockWeakSessions(client)
       await store.turnOnWithPasskeys(client, rpId)
       return store.deleteWeakSessions(client)
     },

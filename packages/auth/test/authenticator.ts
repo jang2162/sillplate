@@ -26,7 +26,8 @@ export type Tampering = {
   /** 지문이나 PIN을 확인하지 않은 서명. */
   verified?: boolean
   counter?: number
-  userHandle?: string
+  /** 기기가 보내는 계정 표시. 없애려면 null. */
+  userHandle?: string | Uint8Array | null
 }
 
 /** 브라우저와 기기가 하는 일을 흉내 내는 패스키 하나. 서명은 진짜다. */
@@ -100,7 +101,7 @@ export class SoftwarePasskey {
         clientDataJSON: b64(clientData),
         authenticatorData: b64(authData),
         signature: b64(signature),
-        userHandle: t.userHandle === undefined ? this.#userHandle : b64(t.userHandle),
+        userHandle: t.userHandle === undefined ? this.#userHandle : t.userHandle === null ? undefined : b64(t.userHandle),
       },
     }
   }

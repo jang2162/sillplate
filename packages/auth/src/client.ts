@@ -1,10 +1,19 @@
-import type { PublicAuthConfig, SecurityOverview, SessionUser, SignedIn, SignInPolicy, SignInResult } from './contract.ts'
+import type {
+  ConnectApproval,
+  ConnectReview,
+  PublicAuthConfig,
+  SecurityOverview,
+  SessionUser,
+  SignedIn,
+  SignInPolicy,
+  SignInResult,
+} from './contract.ts'
 import { browserCredentials, createPasskey, toText, usePasskey } from './webauthn.ts'
 import type { CreationOptions, Credentials, RequestOptions } from './webauthn.ts'
 
 /**
  * 첫 설정, 로그인, 복구, 계정 보안 화면이 서버를 부르는 법(docs/guides/setup-contract.md). 브라우저에서 돈다.
- * 여기와 `react.ts`는 서버 쪽 파일을 import하지 않는다. 화면의 묶음에 DB와 비밀번호 코드가 들어간다(`test/bundle.test.ts`).
+ * 여기와 `connect-screen.ts`, `react.ts`는 서버 쪽 파일을 import하지 않는다. 화면의 묶음에 DB와 비밀번호 코드가 들어간다(`test/bundle.test.ts`).
  */
 
 export type AuthErrorKind =
@@ -35,7 +44,10 @@ export type AuthErrorKind =
 /** `appSignIn`을 켠 서비스에만 온다. `AuthErrorKind`에 더하지 않는다. 그 종류를 모두 세어 둔 서비스의 타입 검사가 떨어진다. */
 export type AppSignInErrorKind = 'app_sign_in_expired' | 'app_code_invalid' | 'app_code_exhausted'
 
-type Kind = AuthErrorKind | AppSignInErrorKind
+/** `connect`를 켠 서비스의 승인 화면에만 온다. 따로 둔 까닭은 `AppSignInErrorKind`와 같다. */
+export type ConnectScreenErrorKind = 'connect_expired' | 'connect_code_exhausted' | 'account_changed'
+
+type Kind = AuthErrorKind | AppSignInErrorKind | ConnectScreenErrorKind
 
 /** `{minutes}`는 기다릴 시간이다. */
 const MESSAGES: Record<Kind, string> = {
@@ -58,6 +70,9 @@ const MESSAGES: Record<Kind, string> = {
   app_sign_in_expired: '시간이 지나 만료되었습니다. 다시 시작하세요.',
   app_code_invalid: '숫자가 올바르지 않습니다. 브라우저에 나온 숫자를 확인하세요.',
   app_code_exhausted: '숫자를 다섯 번 잘못 입력했습니다. 다시 시작하세요.',
+  connect_expired: '승인할 수 있는 시간이 지났거나 이미 사용한 링크입니다. 다시 시작하세요.',
+  connect_code_exhausted: '숫자를 다섯 번 잘못 입력했습니다. 다시 시작하세요.',
+  account_changed: '이 브라우저의 계정이 변경되었습니다. 계정을 확인하고 다시 승인하세요.',
   unauthenticated: '로그인이 만료되었습니다. 다시 로그인하세요.',
   validation_failed: '입력한 내용을 확인하세요.',
   too_many_attempts: '시도 횟수를 초과했습니다. {minutes}분 뒤에 다시 시도하세요.',
@@ -69,7 +84,7 @@ const MESSAGES: Record<Kind, string> = {
 
 /** `message`는 사람에게 그대로 보인다. */
 export class AuthError extends Error {
-  readonly kind: AuthErrorKind | AppSignInErrorKind
+  readonly kind: AuthErrorKind | AppSignInErrorKind | ConnectScreenErrorKind
   /** 답을 받지 못했으면 null. */
   readonly status: number | null
   /** 서버가 준 까닭. `kind`에 없는 것(`account_blocked`, 서비스가 던진 것)을 가를 때 쓴다. */
@@ -80,7 +95,7 @@ export class AuthError extends Error {
   readonly requestId: string | null
 
   constructor(
-    kind: AuthErrorKind | AppSignInErrorKind,
+    kind: AuthErrorKind | AppSignInErrorKind | ConnectScreenErrorKind,
     message: string,
     more: { status?: number; reason?: string; fields?: Record<string, string>; requestId?: string; cause?: unknown } = {},
   ) {
@@ -148,8 +163,15 @@ export type AuthClient = {
   startAppSignIn(): Promise<AppSignInRequest>
   /** 앱이 연 브라우저가 부른다. 이 요청으로 앞에 받은 숫자가 있으면 그 순간 못 쓰게 된다. */
   openAppSignIn(request: string): Promise<AppApprovalRequest>
+
+  /** CLI나 앱의 연결을 승인하는 화면이 부른다. 서버가 `connect`를 켰을 때만 있다. 화면은 `useConnect`를 쓴다. */
+  reviewConnect(request: string): Promise<ConnectReview>
+  /** `userId`는 화면에 보인 계정이다. 지금 로그인한 사람과 다르면 `account_changed`로 거절된다. */
+  approveConnect(request: string, userId: string): Promise<ConnectApproval>
+  denyConnect(request: string): Promise<{ tag: string; returnTo: string | null }>
+
   /** 화면이 스스로 알아낸 일(시간이 지남)을 서버의 것과 같은 글로 알린다. */
-  errorFor(kind: AuthErrorKind | AppSignInErrorKind): AuthError
+  errorFor(kind: AuthErrorKind | AppSignInErrorKind | ConnectScreenErrorKind): AuthError
 }
 
 /** 앱이 시작한 로그인 하나. 앱의 비밀값은 `finish` 안에만 있고 꺼낼 수 없다. 화면을 닫으면 사라지고 그 요청도 끝난다. */
@@ -181,7 +203,7 @@ export type TotpSetup = { secret: string; uri: string; state: string; expiresAt:
 export type AuthClientOptions = {
   fetch?: typeof fetch
   /** 기본 문구를 바꾼다. 다른 언어나 말끝을 쓰는 앱이 준다. */
-  messages?: Partial<Record<AuthErrorKind | AppSignInErrorKind, string>>
+  messages?: Partial<Record<AuthErrorKind | AppSignInErrorKind | ConnectScreenErrorKind, string>>
   /** 기본은 `navigator.credentials`. */
   credentials?: Credentials
 }
@@ -203,6 +225,9 @@ const REASONS: ReadonlySet<string> = new Set<Kind>([
   'app_sign_in_expired',
   'app_code_invalid',
   'app_code_exhausted',
+  'connect_expired',
+  'connect_code_exhausted',
+  'account_changed',
   'too_many_attempts',
   'https_required',
   'cross_origin',
@@ -384,6 +409,9 @@ export function createAuthClient(opts: AuthClientOptions = {}): AuthClient {
           (await call('POST', '/api/auth/app-sign-in/approve', { request, ...(await promptWith(asked, usePasskey)) })) as AppApproval,
       }
     },
+    reviewConnect: async (request) => (await call('POST', '/api/auth/connect/review', { request })) as ConnectReview,
+    approveConnect: async (request, userId) => (await call('POST', '/api/auth/connect/approve', { request, userId })) as ConnectApproval,
+    denyConnect: async (request) => (await call('POST', '/api/auth/connect/deny', { request })) as { tag: string; returnTo: string | null },
     errorFor: (kind) => errorFor(kind),
   }
 }

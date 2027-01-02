@@ -62,9 +62,19 @@ export function cameOverHttps(request: AuthRequest, trusts: (address: string | u
   const origin = header(request, 'origin')
   if (origin !== undefined && origin !== 'null') return /^https:/i.test(origin)
   if (request.encrypted) return true
-  if (!trusts(request.remoteAddress)) return false
-  return header(request, 'x-forwarded-proto')?.split(',').at(-1)?.trim().toLowerCase() === 'https'
+  return forwardedProto(request, trusts) === 'https'
 }
+
+/** 믿는 프록시가 말한 마지막 스킴. 믿지 않는 쪽의 말은 없는 것으로 본다. */
+const forwardedProto = (request: AuthRequest, trusts: (address: string | undefined) => boolean): string | undefined =>
+  trusts(request.remoteAddress) ? header(request, 'x-forwarded-proto')?.split(',').at(-1)?.trim().toLowerCase() : undefined
+
+/**
+ * `http`로 왔음이 분명한가. 브라우저의 화면이 아닌 프로그램의 요청에 쓴다. `Origin`이 없거나 앱의 것이라 `cameOverHttps`로는 모두 막힌다.
+ * 모르는 것은 막지 않는다. 그 대신 프로그램이 서버의 공개 주소와 견준다(`@sillplate/auth/connect`).
+ */
+export const cameOverHttp = (request: AuthRequest, trusts: (address: string | undefined) => boolean): boolean =>
+  !request.encrypted && forwardedProto(request, trusts) === 'http'
 
 const SAFE_METHODS: ReadonlySet<string> = new Set(['GET', 'HEAD', 'OPTIONS'])
 

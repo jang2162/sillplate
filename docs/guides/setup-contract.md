@@ -87,7 +87,7 @@ mintage-stamp의 초기 설정이 필요합니다.
 | `POST /api/auth/sign-in` | `{ "login", "password" }` | 200 `{ "status": "signed_in", "user" }`와 세션 쿠키. 2단계 인증이 필요하면 세션 없이 다른 `status` |
 | `POST /api/auth/sign-out` | 없음 | 204. 세션을 지우고 쿠키를 비운다 |
 | `GET /api/auth/session` | | 200 `{ "user", "expiresAt" }` |
-| `POST /api/auth/change-password` | `{ "currentPassword", "newPassword" }` | 204. 다른 세션이 모두 끊긴다 |
+| `POST /api/auth/change-password` | `{ "currentPassword", "newPassword" }` | 204. 다른 세션이 모두 끊긴다. 앞 비밀번호로 시작해 아직 끝나지 않은 로그인도 남지 않는다 |
 
 - `login`은 사용자 이름이나 이메일입니다. 이메일은 확인된 것과, 옮겨 온 계정이 로그인에 쓰던 것, 서비스가 계정을 만들며 넣은 것만 됩니다. `singleAccount` 서버는 `login`이 없어도 됩니다.
 - **화면과 CLI는 `status`가 `signed_in`일 때만 로그인된 것으로 봅니다.** 200이어도 아직 로그인하지 않은 답이 있습니다(「2단계 인증과 패스키」).
@@ -98,7 +98,7 @@ mintage-stamp의 초기 설정이 필요합니다.
 | 요청 | 본문 | 성공 |
 | --- | --- | --- |
 | `POST /api/auth/recover/check` | `{ "key" }` | 200 `{ "username", "expiresAt", "resetsSecondFactor" }` |
-| `POST /api/auth/recover` | `{ "key", "password" }` | 204. 그 사람의 세션이 모두 끊긴다. 로그인시키지 않는다 |
+| `POST /api/auth/recover` | `{ "key", "password" }` | 204. 그 사람의 세션이 모두 끊긴다. 끝나지 않은 로그인도 `change-password`와 같다. 로그인시키지 않는다 |
 
 복구 링크는 `<PUBLIC_URL>/recover#<키>`입니다. `resetsSecondFactor`가 `true`면 비밀번호를 정할 때 인증 앱, 복구 코드, 패스키가 모두 지워집니다. 화면이 미리 알립니다. 2단계 인증이 없는 서버는 이 필드를 빼도 됩니다.
 
@@ -166,6 +166,32 @@ mintage-stamp의 초기 설정이 필요합니다.
 - 승인한 뒤에 비밀번호를 바꾸거나 그 패스키를 지우면 그 숫자는 통하지 않습니다.
 - `verifier`, `request`, `code`를 로그, 트레이스, 감사 기록, DB에 남기지 않습니다. 숫자를 저장할 때는 서버의 비밀 키를 넣은 해시로 바꿉니다.
 
+### 프로그램의 연결
+
+CLI와 앱이 로그인한 브라우저의 승인을 받아 서비스의 토큰을 얻습니다. 내놓지 않는 서버는 이 절을 건너뜁니다. 다섯 주소는 404입니다.
+
+| 요청 | 부르는 쪽 | 본문 | 성공 |
+| --- | --- | --- | --- |
+| `POST /api/auth/connect/start` | 프로그램 | `{ "verifierHash", "name", "data"?, "returnTo"? }` | 200 `{ "request", "url", "tag", "code"?, "expiresIn" }`. 아무것도 저장하지 않는다 |
+| `POST /api/auth/connect/review` | 로그인한 브라우저 | `{ "request" }` | 200 `{ "status", "name", "code", "user", "details", "expiresIn" }` |
+| `POST /api/auth/connect/approve` | 로그인한 브라우저 | `{ "request", "userId" }` | 200 `{ "code", "tag", "returnTo", "user", "expiresIn" }` |
+| `POST /api/auth/connect/deny` | 로그인한 브라우저 | `{ "request" }` | 200 `{ "tag", "returnTo" }`. 낸 숫자도 끝난다 |
+| `POST /api/auth/connect/finish` | 프로그램 | `{ "request", "verifier", "code" }` | 200 `{ "user", "result" }`. `result`는 서비스가 만든 것(토큰)이다. **쿠키를 주지 않는다** |
+
+- `verifier`, `verifierHash`, `tag`는 「앱의 로그인」과 같습니다. 두 절의 요청과 숫자는 서로 통하지 않습니다.
+- `url`은 `<PUBLIC_URL>/connect#<request>`입니다. 프로그램은 웹 주소인지 보고 엽니다. `url`이 `https`인데 프로그램이 `http`로 불렀으면 거기서 멈춥니다. 답에 토큰이 평문으로 옵니다.
+- `name`은 이 기기의 이름입니다. 서버가 보이지 않는 글자를 걷고 40글자로 자릅니다. `data`는 서비스가 정한 것이고 JSON으로 1024글자까지입니다.
+- `returnTo`는 `http://127.0.0.1:<포트>`나 `http://[::1]:<포트>`만 받습니다. 이름, 사용자 정보, 경로가 있으면 400입니다.
+- `start`와 `review`의 `code`는 터미널과 화면에 함께 보여 견주는 여덟 글자(`K7QF-2M9T`)이고, `returnTo`가 있을 때만 옵니다. `approve`의 `code`는 숫자 여섯 자리입니다.
+- `status`는 `waiting`, `approved`(이 세션이 숫자를 냄), `connected`(끝남), `denied`입니다. `expiresIn`은 승인할 수 있는 남은 초이고, `approved`면 숫자를 낼 수 있는 남은 초입니다. 화면은 남은 시간을 이것으로 다시 맞춥니다.
+- `userId`는 화면에 보인 `user.id`입니다. 지금 로그인한 사람과 다르면 409 `account_changed`입니다. 화면을 다시 그려 누구인지 보입니다.
+- **`returnTo`가 있으면 화면은 숫자를 보이지 않고, 그 주소로 폼(`POST`, `application/x-www-form-urlencoded`)을 보냅니다.** 승인은 `tag`와 `code`, 거부는 `tag`와 `denied=1`입니다. 숫자를 주소에 싣지 않습니다.
+- 프로그램은 `tag`가 자기 요청의 것일 때만 `finish`를 부릅니다. 아니면 아무것도 보내지 않습니다.
+- 승인까지 10분, 승인한 뒤 5분입니다. 요청 하나는 한 번만 쓰고, 숫자는 요청마다 다섯 번까지 틀릴 수 있습니다. 다시 승인해도 이어서 셉니다. `verifier`가 틀리면 숫자를 견주지 않고 세지도 않습니다.
+- 승인한 세션이 끝나거나, 비밀번호가 바뀌거나, 계정이 막히면 그 숫자는 통하지 않습니다.
+- `start`와 `finish`는 쿠키를 보지 않으므로 다른 출처의 앱에서도 받습니다. 믿는 프록시가 `http`로 왔다고 말한 것만 거절합니다. CORS 머리말은 앱이 있는 서비스가 답니다.
+- `verifier`, `request`, 숫자를 로그, 트레이스, 감사 기록, DB에 남기지 않습니다.
+
 ### 화면이 지킬 것
 
 - **비밀값 칸을 그리기 전에 주소를 봅니다.** `publicUrl`이 `https`인데 화면이 `http`로 열렸으면 그 주소의 같은 화면으로 옮깁니다. 서버도 `http`로 온 비밀값을 거절하지만, 그때는 이미 평문으로 지나간 뒤입니다. 키는 `#` 뒤에 있으므로 함께 옮깁니다.
@@ -181,11 +207,13 @@ mintage-stamp의 초기 설정이 필요합니다.
   }
   ```
 
-- 첫 설정과 복구 화면은 `#` 뒤의 키를, 앱의 로그인 화면은 요청을 읽은 뒤 주소창에서 지웁니다(`history.replaceState`).
+- 첫 설정과 복구 화면은 `#` 뒤의 키를, 앱의 로그인과 프로그램의 연결 화면은 요청을 읽은 뒤 주소창에서 지웁니다(`history.replaceState`).
 - 열려 있는 화면에 새 링크를 붙여 넣으면 `#` 뒤만 달라져 화면이 다시 열리지 않습니다. `hashchange`에서 새 키를 읽습니다.
 - 키가 만료됐으면 새 키를 얻는 명령을 보입니다. 화면에서 새 키를 내지 않습니다.
 
-React로 그리는 화면은 `@sillplate/auth/react`가 이 셋을 지킵니다. 서버의 언어와 상관없이 쓸 수 있습니다.
+- 프로그램의 연결 화면은 승인을 사람이 누른 때만 보내고, 화면에 보인 `user.id`를 함께 보냅니다. 숫자를 보낼 곳이 `http://127.0.0.1:<포트>`가 아니면 보내지 않습니다. 화면을 떠날 때 숫자를 지우고, 남은 시간은 `expiresIn`으로만 셉니다.
+
+React로 그리는 화면은 `@sillplate/auth/react`가 이것을 모두 지킵니다. 서버의 언어와 상관없이 쓸 수 있습니다.
 
 ### 오류
 
@@ -202,6 +230,9 @@ React로 그리는 화면은 `@sillplate/auth/react`가 이 셋을 지킵니다.
 | 401 | `unauthenticated` | `app_sign_in_expired` | 앱의 로그인 요청이 5분을 넘었거나, 이미 썼거나, 이 서버의 것이 아니거나, `verifier`가 다르다. 앱에서 처음부터 다시 |
 | 401 | `unauthenticated` | `app_code_invalid` | 틀린 숫자. 아직 승인되지 않은 요청도 같다 |
 | 401 | `unauthenticated` | `app_code_exhausted` | 숫자를 다섯 번 틀렸다. 앱에서 처음부터 다시 |
+| 401 | `unauthenticated` | `connect_expired` | 프로그램의 연결이 기한을 넘었거나, 거부했거나, 이미 썼거나, 승인한 세션이 끝났거나, 이 서버의 것이 아니거나, `verifier`가 다르다. 프로그램에서 처음부터 다시 |
+| 401 | `unauthenticated` | `connect_code_invalid` | 틀린 숫자. 아직 승인되지 않은 요청도 같다 |
+| 401 | `unauthenticated` | `connect_code_exhausted` | 숫자를 다섯 번 틀렸다. 프로그램에서 처음부터 다시 |
 | 401 | `unauthenticated` | | 로그인하지 않은 요청. 첫 설정 전의 모든 API |
 | 403 | `permission_denied` | `confirmation_required` | 본인 확인을 한 지 10분이 지났다. `POST /api/auth/confirm` 뒤에 다시 |
 | 403 | `permission_denied` | `account_blocked` | 서비스가 막은 계정. 비밀번호, 패스키, 복구 키가 **맞은 뒤에만** 온다. `userMessage`를 그대로 보인다 |
@@ -209,6 +240,7 @@ React로 그리는 화면은 `@sillplate/auth/react`가 이 셋을 지킵니다.
 | 403 | `permission_denied` | `cross_origin` | 다른 화면이 시킨 요청 |
 | 404 | `not_found` | | `cloud`의 첫 설정 |
 | 409 | `conflict` | `setup_completed` | 이미 끝난 첫 설정 |
+| 409 | `conflict` | `account_changed` | 연결을 승인하는 화면에 보인 사람이 아닌 계정으로 로그인돼 있다 |
 | 409 | `conflict` | `last_second_factor` | 2단계 인증이 필수인 서버에서 마지막 수단을 빼려 했다 |
 | 409 | `conflict` | `passkey_taken` | 이미 등록한 패스키 |
 | 409 | `conflict` | `second_factor_off` | 2단계 인증을 켜지 않은 계정의 복구 코드 발급 |
@@ -238,10 +270,10 @@ React로 그리는 화면은 `@sillplate/auth/react`가 이 셋을 지킵니다.
 | 비밀번호: 전에 로그인한 브라우저마다 | 10. 위의 둘과 따로 센다 |
 | 인증 앱의 코드와 복구 코드: 주소와 계정마다, 전에 로그인한 브라우저마다 | 10 |
 | 인증 앱의 코드와 복구 코드: 처음 보는 브라우저를 모두 합쳐 계정마다 | **24시간**에 30 |
-| 앱의 로그인에 넣는 숫자: 요청마다 | 5. 기간이 아니라 그 요청이 끝날 때까지 |
+| 앱의 로그인과 프로그램의 연결에 넣는 숫자: 요청마다 | 5. 기간이 아니라 그 요청이 끝날 때까지 |
 
 - **맞는 키는 한도를 넘은 뒤에도 통합니다.** 틀린 키에만 429로 답합니다. 키는 100비트라 횟수를 막지 않아도 맞힐 수 없고, 맞는 키까지 막으면 바깥 사람이 첫 설정과 복구를 막을 수 있습니다. 복구 코드도 그렇습니다. 사람이 정한 값일 수 있는 `previousToken`과 6자리인 인증 앱의 코드는 한도를 넘으면 견주지 않고 거절합니다.
-- **남이 틀려서 주인이 막히면 안 됩니다.** 로그인에 성공한 브라우저에 누구의 것인지 서명한 쿠키를 주고, 그 쿠키가 있는 로그인은 그 브라우저의 횟수로만 셉니다. 복구로 비밀번호를 정한 브라우저에도 줍니다. 이 쿠키는 로그인을 대신하지 않습니다.
+- **남이 틀려서 주인이 막히면 안 됩니다.** 로그인에 성공한 브라우저에 누구의 것인지 알리는, 서버만 만들 수 있는 쿠키(서명한 값이나, 서버가 해시로 기억하는 난수)를 주고, 그 쿠키가 있는 로그인은 그 브라우저의 횟수로만 셉니다. 복구로 비밀번호를 정한 브라우저에도 줍니다. 이 쿠키는 로그인을 대신하지 않습니다.
 - 사설 주소는 「주소마다」로 세지 않습니다. 프록시를 믿도록 설정하지 않은 서버에서는 모든 사람이 프록시의 사설 주소 하나로 보입니다.
 - IPv6는 앞 64비트를 한 주소로 봅니다.
 - 견주기 전에 자리를 먼저 잡습니다. 나중에 세면 동시에 보낸 요청이 모두 통과합니다.
@@ -275,4 +307,4 @@ React로 그리는 화면은 `@sillplate/auth/react`가 이 셋을 지킵니다.
 
 ## 확인하는 법
 
-`@sillplate/testing/setup-contract`의 `checkSetupContract`가 떠 있는 서버를 밖에서 두드려 이 계약을 확인합니다. 서버의 주소, 로그를 읽는 함수, 명령을 실행하는 함수만 받으므로 서버의 언어를 가리지 않습니다. 2단계 인증은 `secondFactors`에 `totp`가 있을 때만 봅니다. 패스키와 그것을 쓰는 앱의 로그인은 브라우저와 기기가 있어야 하므로 보지 않습니다. **빈 서버에만 쓰세요.** 첫 설정을 마치고 관리자를 만듭니다.
+`@sillplate/testing/setup-contract`의 `checkSetupContract`가 떠 있는 서버를 밖에서 두드려 이 계약을 확인합니다. 서버의 주소, 로그를 읽는 함수, 명령을 실행하는 함수만 받으므로 서버의 언어를 가리지 않습니다. 2단계 인증은 `secondFactors`에 `totp`가 있을 때만 봅니다. 패스키와 그것을 쓰는 앱의 로그인은 브라우저와 기기가 있어야 하므로 보지 않습니다. 프로그램의 연결도 보지 않습니다. 받는 `data`가 서비스마다 다릅니다. **빈 서버에만 쓰세요.** 첫 설정을 마치고 관리자를 만듭니다.

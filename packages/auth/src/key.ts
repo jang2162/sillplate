@@ -31,6 +31,12 @@ export const hashKey = (input: string): Buffer | null => hash(input, KEY_LENGTH)
 export const createRecoveryCode = (): Key => create(RECOVERY_CODE_LENGTH)
 export const hashRecoveryCode = (input: string): Buffer | null => hash(input, RECOVERY_CODE_LENGTH)
 
+/** 사람이 두 화면을 눈으로 견주는 여덟 글자(40비트). 비밀값이 아니다. */
+export const shortCode = (hash: Uint8Array): string =>
+  Array.from(hash.subarray(0, 8), (byte) => ALPHABET[byte & 31])
+    .join('')
+    .replace(/^.{4}/, '$&-')
+
 export function sameHash(a: Buffer, b: Buffer): boolean {
   return a.length === b.length && timingSafeEqual(a, b)
 }
