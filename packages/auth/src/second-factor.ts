@@ -133,27 +133,32 @@ export function createSecondFactor(deps: Deps) {
   }
 
   let warnedAboutKey = false
-  async function checkTotp(account: store.AccountRow, code: string): Promise<boolean> {
+  /** 맞으면 그 인증 앱을 등록한 때. 틀리면 null. */
+  async function checkTotp(account: store.AccountRow, code: string): Promise<Date | null> {
     const totp = box && (await store.findTotp(pool, account.id))
-    if (!totp) return false
+    if (!totp) return null
     const secret = unseal(totp.secret, `totp:${account.id}`)
     if (secret === null) {
       if (!warnedAboutKey) deps.warn(deps.texts.totpUnreadable)
       warnedAboutKey = true
-      return false
+      return null
     }
     const step = verifyTotp(Buffer.from(secret, 'base64'), code)
-    return step !== null && (await store.useTotpStep(pool, account.id, step))
+    return step !== null && (await store.useTotpStep(pool, account.id, step)) ? totp.createdAt : null
   }
 
   /** 틀리면 세고 던진다. 맞는 복구 코드는 한도를 넘어도 통한다. 75비트라 횟수를 막지 않아도 맞힐 수 없다. */
-  async function proveCode(request: AuthRequest, account: store.AccountRow, given: z.output<typeof codeBody>): Promise<SecondFactorMethod> {
+  async function proveCode(
+    request: AuthRequest,
+    account: store.AccountRow,
+    given: z.output<typeof codeBody>,
+  ): Promise<{ method: SecondFactorMethod; totpSince?: Date }> {
     const { code, recoveryCode } = given
     if ((code === undefined) === (recoveryCode === undefined)) {
       assertValid([{ path: 'code', code: 'required', message: 'Send exactly one of code and recoveryCode.' }])
     }
     const hash = recoveryCode === undefined ? null : hashRecoveryCode(recoveryCode)
-    if (hash && (await store.consumeRecoveryCode(pool, account.id, hash))) return 'recovery_code'
+    if (hash && (await store.consumeRecoveryCode(pool, account.id, hash))) return { method: 'recovery_code' }
     const attempt = codes.begin({
       account: epoch(account),
       address: deps.clientOf(request).address,
@@ -161,9 +166,10 @@ export function createSecondFactor(deps: Deps) {
     })
     if (!attempt.ok) throw tooMany(attempt.retryAfterMs)
     try {
-      if (code !== undefined && (await checkTotp(account, code))) {
+      const totpSince = code === undefined ? null : await checkTotp(account, code)
+      if (totpSince) {
         attempt.release()
-        return 'totp'
+        return { method: 'totp', totpSince }
       }
     } catch (e) {
       attempt.release() // 견주지 못한 것은 맞혀 본 것이 아니다.
@@ -205,7 +211,8 @@ export function createSecondFactor(deps: Deps) {
     const account = await readStep(request)
     if (!account) throw signInExpired()
     await deps.admit(request, account) // 코드를 견주기 전에 본다. 막힌 사람의 복구 코드를 쓰지 않는다.
-    return deps.complete(request, account, await proveCode(request, account, parse(codeBody, request.body)))
+    const { method, totpSince } = await proveCode(request, account, parse(codeBody, request.body))
+    return deps.complete(request, account, method, { totpSince })
   }
 
   async function passkeySignIn(request: AuthRequest): Promise<AuthResponse> {

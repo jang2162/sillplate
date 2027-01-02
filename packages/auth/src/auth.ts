@@ -232,11 +232,16 @@ export type Completion = {
   throughBrowser?: true
   /** 이 패스키로 확인했다. 그사이 지웠으면 거절한다. */
   passkeyId?: string
+  /** 이때 등록한 인증 앱의 코드로 확인했다. 그사이 바꾸거나 뺐으면 거절한다. 키만 바꿔 다시 암호화한 것은 같은 앱이다. */
+  totpSince?: Date
   /** 비밀번호를 거치지 않은 로그인. 그사이 비밀번호가 바뀌어도 상관없다. */
   withoutPassword?: true
   /** 확인한 것이 그사이 바뀌었을 때의 답. 기본은 비밀번호부터 다시다. */
   outdated?: () => HttpProblem
 }
+
+/** 로그인이 확인한 것. 세션을 만든 다음 한 번 더 본다. */
+type Basis = Pick<Completion, 'passkeyId' | 'totpSince' | 'withoutPassword'>
 
 export type AuthRoute = { method: 'GET' | 'POST'; path: string; handle(request: AuthRequest): Promise<AuthResponse> }
 
@@ -597,7 +602,7 @@ export function createAuth<S extends z.ZodType = z.ZodType, D extends z.ZodType 
     request: AuthRequest,
     account: store.AccountRow,
     proof: Proof,
-    { confirmedAt = new Date(), ...basis }: Pick<Completion, 'passkeyId' | 'withoutPassword'> & { confirmedAt?: Date | null } = {},
+    { confirmedAt = new Date(), ...basis }: Basis & { confirmedAt?: Date | null } = {},
   ): Promise<string[] | null> {
     const secondFactor = proof === 'totp' || proof === 'recovery_code' || proof === 'passkey'
     if (second.needs(account) && !secondFactor) throw new Error(`${proof}만으로는 세션을 만들 수 없는 계정입니다.`)
@@ -620,11 +625,12 @@ export function createAuth<S extends z.ZodType = z.ZodType, D extends z.ZodType 
     request: AuthRequest,
     account: store.AccountRow,
     proof: Proof,
-    { passkeyId, withoutPassword }: Pick<Completion, 'passkeyId' | 'withoutPassword'>,
+    { passkeyId, totpSince, withoutPassword }: Basis,
   ): Promise<boolean> {
     await store.waitForChanges(pool, account.id)
     if (proof === 'previous_cookie') return Boolean(await opts.previous?.sessions?.find(request))
     if (passkeyId !== undefined && !(await second.hasPasskey(account.id, passkeyId))) return false
+    if (totpSince && (await store.findTotp(pool, account.id))?.createdAt.getTime() !== totpSince.getTime()) return false
     return withoutPassword === true || (await store.findById(pool, account.id))?.passwordHash === account.passwordHash
   }
 

@@ -2,10 +2,12 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { startPostgres } from '@sillplate/testing'
+import type pg from 'pg'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { adoptAccounts } from '../src/adopt.ts'
 import type { AuthOptions, PreviousLogin } from '../src/auth.ts'
 import { readCookie } from '../src/request.ts'
+import * as store from '../src/store.ts'
 import { SoftwarePasskey } from './authenticator.ts'
 import { authenticatorClock, completedAuth, jar, PASSWORD, PUBLIC_URL, rolesDatabase, SECOND_FACTOR, silentAuth } from './helpers.ts'
 import type { Reply, TestAuth, TestDb } from './helpers.ts'
@@ -209,6 +211,75 @@ describe.each(Object.entries(WAYS))('signing in with %s', (_, { reason, ready })
     await changed
     expect(await finished).toMatchObject(refused)
     expect(await s.sessions()).toBe(0)
+  })
+})
+
+describe('the authenticator app', () => {
+  /** 코드를 견준 뒤, 세션을 넣기 전에 멈춘다. 세션은 계정을 가리키므로 그 줄을 쥐고 있으면 들어가지 못한다. */
+  async function between(s: Service, secret: string, meanwhile: (holder: pg.PoolClient) => Promise<unknown>): Promise<Reply> {
+    const step = jar((await s.call.post(SIGN_IN, owner)).cookies)
+    const code = s.clock.next(secret)
+    const holder = await s.db.owner.pool.connect()
+    try {
+      await holder.query('BEGIN')
+      await holder.query('SELECT FROM core."user" WHERE id = $1 FOR UPDATE', [s.userId])
+      const late = s.call.post(SECOND, { code }, { cookie: step })
+      await settledOrWaiting(s.db, late)
+      await meanwhile(holder)
+      await holder.query('COMMIT')
+      return await late
+    } finally {
+      holder.release()
+    }
+  }
+  const enrolled = async () => {
+    const s = await service()
+    const { secret, finish } = await turnOnTotp(s, s.cookie)
+    expect((await finish()).status).toBe(200)
+    return { s, secret }
+  }
+
+  it('leaves no sign-in with a code of the old one when it is replaced', async () => {
+    const { s, secret } = await enrolled()
+    const reply = await between(s, secret, async (holder) => {
+      const { secret: sealed } = (await store.findTotp(holder, s.userId))!
+      await store.saveTotp(holder, s.userId, sealed, 0)
+      await store.deleteSessions(holder, s.userId)
+    })
+    expect(reply).toMatchObject({ status: 401, cookies: [], body: { reason: 'sign_in_expired' } })
+    expect(await s.sessions()).toBe(0)
+  })
+
+  it('leaves no sign-in with its code when it is removed', async () => {
+    const { s, secret } = await enrolled()
+    const reply = await between(s, secret, async (holder) => {
+      await store.deleteTotp(holder, s.userId)
+      await store.deleteSessions(holder, s.userId)
+    })
+    expect(reply).toMatchObject({ status: 401, cookies: [] })
+    expect(await s.sessions()).toBe(0)
+  })
+
+  it('keeps the sign-in when its secret is only sealed with another key', async () => {
+    const { s, secret } = await enrolled()
+    const reply = await between(s, secret, async () => {
+      const rotated = `k2:${Buffer.alloc(32, 9).toString('base64')},${SECOND_FACTOR.encryptionKeys}`
+      const report = await silentAuth(s.db, { secondFactor: { encryptionKeys: rotated } }).renewSecrets()
+      expect(report.renewed).toBe(1)
+    })
+    expect(reply.status).toBe(200)
+    expect((await s.call.get('/api/auth/session', { cookie: jar(reply.cookies) })).status).toBe(200)
+  })
+
+  it('makes a password alone useless from the moment it is turned on', async () => {
+    const s = await service()
+    const { finish } = await turnOnTotp(s, s.cookie)
+    s.at.check = async () => expect((await finish()).status).toBe(200)
+    const cookie = jar((await s.call.post(SIGN_IN, owner)).cookies)
+    expect((await s.call.get('/api/auth/session', { cookie })).status).toBe(401)
+    const request = { method: 'GET', path: '/api/notes', headers: { cookie } }
+    expect((await s.auth.authenticate(request)).value).toBeNull()
+    expect(await s.auth.peekSession(request)).toBeNull()
   })
 })
 
