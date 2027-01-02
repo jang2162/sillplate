@@ -1,10 +1,10 @@
 import { mountCore } from '@sillplate/http/hono'
 import { startPostgres } from '@sillplate/testing'
 import { Hono } from 'hono'
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { Auth, AuthOptions } from '../src/auth.ts'
 import { AuthError, createAuthClient, httpsAddress, looksLikeKey } from '../src/client.ts'
-import type { AuthClientOptions } from '../src/client.ts'
+import type { AuthClientOptions, SetupInput } from '../src/client.ts'
 import { mountAuth } from '../src/hono.ts'
 import { deviceName } from '../src/webauthn.ts'
 import { browserCredentials, SoftwarePasskey } from './authenticator.ts'
@@ -39,7 +39,7 @@ describe('the client and the routes of the server agree', () => {
   })
 
   /** 브라우저 하나. 쿠키를 들고 있고 같은 화면에서 보낸 머리말을 붙인다. */
-  function browser(auth: Auth, more: AuthClientOptions = {}) {
+  function browser(auth: Auth, more: AuthClientOptions = {}, watch: (path: string, body: unknown) => void = () => undefined) {
     const app = new Hono()
     mountCore(app, { publicConfig: async () => ({ publicUrl: PUBLIC_URL, ...(await auth.publicConfig()) }), readiness: [] })
     mountAuth(app, auth)
@@ -47,6 +47,7 @@ describe('the client and the routes of the server agree', () => {
     const client = createAuthClient({
       ...more,
       fetch: async (input, init) => {
+        watch(String(input), init?.body)
         const headers = new Headers(init?.headers)
         headers.set('origin', PUBLIC_URL)
         headers.set('cookie', jar(...sets))
@@ -63,6 +64,55 @@ describe('the client and the routes of the server agree', () => {
     open.push(db)
     return { db, ...(await startAuth(db, extra)) }
   }
+
+  it('signs an app in through another browser, and the secret never leaves the app', async () => {
+    const { auth, key } = await start({ secondFactor: SECOND_FACTOR, appSignIn: true })
+    const passkey = new SoftwarePasskey(PUBLIC_URL)
+    const page = browser(auth, { credentials: browserCredentials(passkey) })
+    await page.finishSetup({ key: key() }, SETUP as SetupInput)
+    await page.addPasskey('Mac')
+    await page.signOut()
+
+    const sent: string[] = []
+    const app = browser(auth, {}, (path, body) => sent.push(`${path} ${body}`))
+    const asked = await app.startAppSignIn()
+    expect(asked.expiresIn).toBe(300)
+    const opened = await page.openAppSignIn(asked.request)
+    expect(opened.expiresIn).toBeLessThanOrEqual(300)
+    const approval = await opened.approve()
+    expect(approval).toMatchObject({ tag: asked.tag, user: { username: 'owner.one' } })
+    expect(await page.session()).toBeNull() // 승인한 브라우저는 로그인되지 않는다.
+
+    expect(await failure(asked.finish('12345'))).toMatchObject({
+      kind: 'app_code_invalid',
+      message: '숫자가 올바르지 않습니다. 브라우저에 나온 숫자를 확인하세요.',
+    })
+    expect((await asked.finish(approval.code)).user.username).toBe('owner.one')
+    expect((await app.session())?.username).toBe('owner.one')
+    expect(await failure(asked.finish(approval.code))).toMatchObject({
+      kind: 'app_sign_in_expired',
+      message: '시간이 지나 만료되었습니다. 다시 시작하세요.',
+    })
+    expect((await failure(page.openAppSignIn(asked.request))).kind).toBe('app_sign_in_expired')
+
+    // 비밀값은 마칠 때만 나가고, 받은 객체에서 읽을 수 없다.
+    const verifier = JSON.parse(
+      sent
+        .find((line) => line.includes('/finish'))!
+        .split(' ')
+        .slice(1)
+        .join(' '),
+    ).verifier as string
+    expect(sent.filter((line) => line.includes(verifier)).every((line) => line.startsWith('/api/auth/app-sign-in/finish '))).toBe(true)
+    expect(JSON.stringify(asked)).not.toContain(verifier)
+  })
+
+  it('cannot start an app sign-in where the browser has no cryptography', async () => {
+    const { auth } = await start({ appSignIn: true })
+    vi.stubGlobal('crypto', { ...crypto, subtle: undefined })
+    onTestFinished(() => void vi.unstubAllGlobals())
+    expect((await failure(browser(auth).startAppSignIn())).kind).toBe('passkey_unavailable')
+  })
 
   it('from the first setup to the recovery', async () => {
     const { auth, key } = await start()

@@ -61,6 +61,7 @@ Everything below is optional. Leave it out and nothing changes.
 | Create an account for an invitation | `auth.createAccount(client, …)` inside your own transaction |
 | Add a row of your own for the first administrator and `admin create` | `saveAccount` |
 | Withdraw a recovery link | `auth.revokeRecoveryLink(userId)` |
+| Sign in to a desktop app with a passkey, which its web view cannot use | `appSignIn: true`, with `useAppSignIn` in the app and `useAppApproval` in the browser |
 | Remove an old key from `SECRET_ENCRYPTION_KEYS` | Run `secrets renew` first. It fails while an authenticator app still needs the old key |
 
 `onSessionsEnded` alone is not enough: sessions ended by a command or by another instance never reach it.
@@ -80,6 +81,7 @@ if (page.status === 'ready' && page.config.setup?.required) return <SetupForm co
 - [First setup and sign-in decisions (Korean)](https://github.com/jang2162/sillplate/blob/main/docs/adr/0011-first-setup-and-sign-in.md)
 - [Second factor and passkey decisions (Korean)](https://github.com/jang2162/sillplate/blob/main/docs/adr/0012-second-factor-and-passkeys.md)
 - [How a service takes part in sign-in (Korean)](https://github.com/jang2162/sillplate/blob/main/docs/adr/0013-service-and-sign-in.md)
+- [Signing in to an app through the browser (Korean)](https://github.com/jang2162/sillplate/blob/main/docs/adr/0014-app-sign-in.md)
 
 ## License
 

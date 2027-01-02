@@ -511,6 +511,39 @@ const enrollment = useEnrollment({ methods: ['totp', 'passkey'], client: confirm
 - **`SECRET_ENCRYPTION_KEYS`의 옛 키는 `<서비스> secrets renew`가 성공한 뒤에 빼세요.** 먼저 빼면 인증 앱의 코드가 통하지 않습니다. 차례는 아래 「암호화 키 바꾸기」에 있습니다.
 - 켠 계정은 2단계 인증을 모르는 앞 버전으로 되돌리면 로그인되지 않습니다. 다시 올리면 그대로 돌아옵니다.
 
+### 데스크톱 앱에서 패스키로 로그인하기
+
+앱 안의 웹뷰에서는 패스키를 쓸 수 없습니다. 앱이 브라우저를 열고, 브라우저에서 패스키로 확인한 뒤 앱으로 돌아와 로그인합니다. 왜 이 모양인지는 [ADR-0014](../adr/0014-app-sign-in.md)에 있습니다. 화면 둘을 만든 뒤에 켜세요.
+
+```ts
+createAuth({ …, appSignIn: true })
+```
+
+앱 안의 로그인 화면입니다. `openBrowser`는 앱의 명령입니다. 화면이 주소를 넘기지 않고, 앱이 저장된 서버의 주소로 `/sign-in/app#<요청>`을 만들게 하세요.
+
+```tsx
+const signIn = useSignIn({ client: auth, onDone: (user) => enter(user) })
+const app = useAppSignIn({ client: auth, open: (request) => openBrowser(request), onDone: signIn.continueWith })
+// 앱이 notes://sign-in?… 링크를 받았을 때. 이 앱이 시작한 요청이 아니면 아무것도 하지 않습니다.
+onAppLink(({ tag, code }) => app.accept({ tag, code }))
+```
+
+브라우저의 화면(`/sign-in/app`)입니다. `useAuthConfig`가 `ready`인 다음에 그립니다.
+
+```tsx
+const { step, approval, approve, error } = useAppApproval({ client: auth }) // step: checking, ask, approved, expired
+if (approval) return <a href={`notes://sign-in?${new URLSearchParams({ server, tag: approval.tag, code: approval.code })}`}>앱으로 돌아가기</a>
+```
+
+- **이미 로그인된 브라우저여도 버튼을 눌러 패스키로 다시 확인하게 하세요.** 훅은 저절로 승인하지 않습니다.
+- 숫자(`approval.code`)는 접어 두고, 펴면 **「다른 사람에게 알려 주지 마세요」**를 함께 보이세요. 남이 보낸 링크를 승인했더라도 숫자를 알려 주지 않으면 그 사람의 앱은 열리지 않습니다.
+- 누구로 로그인되는지(`approval.user`)를 보이고, 다시 `approve`를 부르는 「다른 계정」 버튼을 두세요. 누르는 순간 앞 숫자는 끝납니다.
+- 링크를 앱과 서버의 로그에 적지 마세요. 숫자가 들어 있습니다.
+- 앱은 링크의 서버가 저장된 서버와 같을 때만 화면에 넘기세요. 앱이 여러 서버를 오갈 수 있으면 다른 서버의 숫자가 섞입니다.
+- 오류의 글을 바꿔 쓰는 서비스는 `createAuthClient({ messages })`에 `AppSignInErrorKind`의 셋도 넣으세요. `AuthErrorKind`에는 들어 있지 않습니다.
+- 앱의 링크가 듣지 않을 수 있습니다. 앱에도 숫자를 직접 넣는 칸(`app.submitCode`)을 두세요.
+- 웹뷰의 `auth.supportsPasskeys()`는 믿을 수 없습니다. 앱 안에서는 `{ ...auth, supportsPasskeys: () => true }`를 `useSignIn`에 주고, 패스키 버튼이 `app.start`를 부르게 하세요.
+
 ### 암호화 키 바꾸기
 
 서비스의 배포 안내에 이 차례를 적으세요.

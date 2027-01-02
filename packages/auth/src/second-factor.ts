@@ -3,7 +3,7 @@ import { createSecretBox, parseKeyring, SecretBoxError } from '@sillplate/config
 import { problems } from '@sillplate/http'
 import type pg from 'pg'
 import { z } from 'zod'
-import type { AuthEvent, AuthResponse, AuthRoute, SecretsReport } from './auth.ts'
+import type { AuthEvent, AuthResponse, AuthRoute, Completion, SecretsReport } from './auth.ts'
 import { CommandError } from './command-error.ts'
 import type { FactorMethod, SecondFactorMethod, SecurityOverview, SignInPolicy } from './contract.ts'
 import type { Client, StoredSession } from './engine.ts'
@@ -52,14 +52,9 @@ type Deps = {
   /** 로그인 방식을 지금 다시 읽는다. */
   refreshPolicy(): Promise<unknown>
   /** 서비스가 막은 계정이면 던진다. 비밀번호나 패스키로 그 사람임을 안 뒤에만 부른다. */
-  admit(request: AuthRequest, account: { id: string; username: string }, method?: AuthEvent['method']): Promise<void>
+  admit(request: AuthRequest, account: { id: string; username: string }, more?: Partial<AuthEvent>): Promise<void>
   /** 세션을 만들고 로그인을 끝낸다. */
-  complete(
-    request: AuthRequest,
-    account: store.AccountRow,
-    proof: SecondFactorMethod,
-    more?: Record<string, unknown>,
-  ): Promise<AuthResponse>
+  complete(request: AuthRequest, account: store.AccountRow, proof: SecondFactorMethod, more?: Completion): Promise<AuthResponse>
   checkPassword(request: AuthRequest, session: StoredSession, password: string): Promise<store.AccountRow>
   /** 끊은 세션의 번호를 돌려준다. 커밋한 뒤 `sessionsEnded`에 준다. */
   endSessions(client: pg.ClientBase, userId: string, keep?: string): Promise<string[]>
@@ -175,10 +170,18 @@ export function createSecondFactor(deps: Deps) {
     throw invalidCode()
   }
 
-  async function provePasskey(body: unknown): Promise<store.PasskeyRow> {
+  /** 누구에게나 같은 답이다. `bound`는 이 서명을 쓸 자리다. 없으면 이 브라우저의 로그인과 본인 확인이다. */
+  async function askPasskey(bound?: string): Promise<{ options: unknown; state: string }> {
+    const creation = await ceremonies.signInOptions()
+    const data = { challenge: creation.challenge, ...(bound === undefined ? {} : { bound }) }
+    return { options: creation, state: signed.sign('passkey-sign-in', data, CHALLENGE_MS) }
+  }
+
+  /** 다른 자리에 쓰려고 받은 서명은 받지 않는다. */
+  async function provePasskey(body: unknown, bound?: string): Promise<store.PasskeyRow> {
     const { state, response } = parse(ceremonyBody, body)
     const ticket = signed.read('passkey-sign-in', state)
-    if (!ticket) throw setupExpired()
+    if (!ticket || ticket.bound !== bound) throw setupExpired()
     const key = await store.findPasskey(pool, response.id, rpId)
     if (!key) throw invalidPasskey('The passkey is not registered here.')
     let counter: number
@@ -212,7 +215,7 @@ export function createSecondFactor(deps: Deps) {
       throw e
     }
     const account = (await store.findById(pool, key.userId))!
-    await deps.admit(request, account, 'passkey')
+    await deps.admit(request, account, { method: 'passkey' })
     return deps.complete(request, account, 'passkey')
   }
 
@@ -280,7 +283,7 @@ export function createSecondFactor(deps: Deps) {
     })
     await deps.sessionsEnded(ended)
     await deps.emit(method === 'totp' ? 'auth.mfa_enrolled' : 'auth.passkey_added', who(account), request)
-    if (!session) return deps.complete(request, account, method, { recoveryCodes })
+    if (!session) return deps.complete(request, account, method, { body: { recoveryCodes } })
     return { status: 200, headers: NO_STORE, cookies: actor.cookies, body: { status: 'signed_in', user: session.user, recoveryCodes } }
   }
 
@@ -485,9 +488,7 @@ export function createSecondFactor(deps: Deps) {
       path: '/api/auth/passkeys/sign-in/options',
       handle: async (request) => {
         deps.assertSafeTransport(request)
-        const creation = await ceremonies.signInOptions()
-        const state = signed.sign('passkey-sign-in', { challenge: creation.challenge }, CHALLENGE_MS)
-        return { status: 200, headers: NO_STORE, cookies: [], body: { options: creation, state } }
+        return { status: 200, headers: NO_STORE, cookies: [], body: await askPasskey() }
       },
     },
     { method: 'POST', path: '/api/auth/passkeys/sign-in', handle: passkeySignIn },
@@ -514,6 +515,10 @@ export function createSecondFactor(deps: Deps) {
     needs,
     nextStep,
     clearStep,
+    askPasskey,
+    provePasskey,
+    epoch,
+    hasPasskey: async (userId: string, id: string) => (await store.listPasskeys(pool, userId, rpId)).some((key) => key.id === id),
     /** 복구 링크가 2단계 인증까지 지울 때. 다음 로그인은 비밀번호만이거나, 필수인 서버면 새로 등록하는 자리다. */
     async reset(client: pg.ClientBase, userId: string): Promise<void> {
       await store.deleteTotp(client, userId)

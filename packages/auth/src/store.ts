@@ -445,3 +445,35 @@ export async function useChallenge(q: Queryable, challenge: string, lifetimeMs: 
   )
   return rowCount === 1
 }
+
+/** 브라우저가 한 승인. `code`는 숫자의 해시다. */
+export type AppApproval = { userId: string; passkeyId: string; epoch: string; signedAt: string; code: string }
+/** 앱이 시작한 로그인 하나. 승인된 다음에만 줄이 있다. `closed`는 이미 로그인에 썼다는 뜻이다. */
+export type AppRequest = { approval: AppApproval | null; wrong: number; closed: boolean }
+
+const APP_SIGN_IN = 'app-sign-in'
+
+/** 트랜잭션이 끝날 때까지 같은 요청의 다른 일을 세운다. 없거나 기한이 지났으면 null. */
+export async function lockAppRequest(client: pg.ClientBase, id: string): Promise<AppRequest | null> {
+  const { rows } = await client.query<{ value: string }>(
+    'SELECT value FROM core.verification WHERE id = $1 AND identifier = $2 AND expires_at > now() FOR UPDATE',
+    [id, APP_SIGN_IN],
+  )
+  return rows[0] ? JSON.parse(rows[0].value) : null
+}
+
+/** 줄이 없으면 만들고 `lockAppRequest`처럼 세운다. 기한이 지난 다른 줄을 치운다. */
+export async function openAppRequest(client: pg.ClientBase, id: string, lifetimeMs: number): Promise<AppRequest | null> {
+  await client.query('DELETE FROM core.verification WHERE identifier = $1 AND expires_at < now()', [APP_SIGN_IN])
+  const fresh: AppRequest = { approval: null, wrong: 0, closed: false }
+  await client.query(
+    `INSERT INTO core.verification (id, identifier, value, expires_at)
+     VALUES ($1, $2, $3, now() + $4 * interval '1 millisecond') ON CONFLICT (id) DO NOTHING`,
+    [id, APP_SIGN_IN, JSON.stringify(fresh), lifetimeMs],
+  )
+  return lockAppRequest(client, id)
+}
+
+export async function saveAppRequest(client: pg.ClientBase, id: string, request: AppRequest): Promise<void> {
+  await client.query('UPDATE core.verification SET value = $2, updated_at = now() WHERE id = $1', [id, JSON.stringify(request)])
+}

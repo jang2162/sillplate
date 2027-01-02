@@ -1,6 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AuthError, createAuthClient, httpsAddress, looksLikeKey } from './client.ts'
-import type { AuthClient, AuthPageConfig, SetupInput, SetupProof, TotpSetup } from './client.ts'
+import type {
+  AppApproval,
+  AppApprovalRequest,
+  AppSignInRequest,
+  AuthClient,
+  AuthPageConfig,
+  SetupInput,
+  SetupProof,
+  TotpSetup,
+} from './client.ts'
 import type { FactorMethod, SecondFactorMethod, SecurityOverview, SessionUser, SignedIn, SignInResult } from './contract.ts'
 import { deviceName } from './webauthn.ts'
 
@@ -11,6 +20,10 @@ import { deviceName } from './webauthn.ts'
 
 export { AuthError, createAuthClient, httpsAddress, looksLikeKey } from './client.ts'
 export type {
+  AppApproval,
+  AppApprovalRequest,
+  AppSignInErrorKind,
+  AppSignInRequest,
   AuthClient,
   AuthClientOptions,
   AuthErrorKind,
@@ -385,6 +398,8 @@ export type SignInState = {
   signInWithPasskey(): Promise<void>
   /** 코드와 복구 코드의 화면을 오간다. */
   show(step: 'second_factor' | 'recovery_code'): void
+  /** 다른 길로 끝난 로그인(`useAppSignIn`의 `onDone`)을 이어받는다. 복구 코드가 하나도 없으면 여기서도 새로 보인다. */
+  continueWith(result: SignedIn): Promise<void>
   /** 비밀번호부터 다시. `error`는 그 화면에 보인다. */
   startOver(error?: AuthError): void
   /** 복구 코드를 보관했다. */
@@ -444,6 +459,7 @@ export function useSignIn(opts: {
     submitCode: useCallback((code) => send(() => client.secondStep({ code })), [send, client]),
     submitRecoveryCode: useCallback((recoveryCode) => send(() => client.secondStep({ recoveryCode }), true), [send, client]),
     signInWithPasskey: useCallback(() => send(() => client.signInWithPasskey()), [send, client]),
+    continueWith: useCallback((result) => send(async () => result), [send]),
     show: useCallback((step) => setState((s) => ({ ...s, step, error: null })), []),
     startOver,
     finish: useCallback(() => user && latest.current.onDone(user, { recoveryCodesLeft: null }), [user, latest]),
@@ -451,6 +467,232 @@ export function useSignIn(opts: {
 }
 
 const AT_PASSWORD = { step: 'password' as const, methods: [], enrollable: [], recoveryCodes: [], user: null, error: null }
+
+/** 이 오류가 오면 그 요청으로는 더 할 수 있는 것이 없다. */
+const endsAppSignIn = ({ kind }: AuthError) => kind === 'app_sign_in_expired' || kind === 'app_code_exhausted'
+
+/** `seconds`가 바뀔 때마다 처음부터 센다. null이면 세지 않는다. */
+function useDeadline(deadline: { seconds: number } | null, onEnd: () => void): void {
+  const latest = useLatest(onEnd)
+  useEffect(() => {
+    if (!deadline) return
+    const timer = setTimeout(() => latest.current(), deadline.seconds * 1000)
+    return () => clearTimeout(timer)
+  }, [deadline, latest])
+}
+
+export type AppSignInState = {
+  /**
+   * `idle`은 로그인 화면을 그대로 그린다. `waiting`은 브라우저에서 확인하기를 기다리고, 숫자를 직접 넣는 칸도 그린다.
+   * `expired`는 요청이 끝났다. 까닭은 `error`에 있다. `start`로 다시 시작한다.
+   */
+  step: 'idle' | 'waiting' | 'expired'
+  busy: boolean
+  error: AuthError | null
+  start(): Promise<void>
+  /** 같은 요청으로 브라우저를 다시 연다. */
+  reopen(): Promise<void>
+  /** 사람이 옮겨 적은 숫자. */
+  submitCode(code: string): Promise<void>
+  /**
+   * 앱으로 돌아온 링크. 지금 기다리는 요청의 것이면 로그인하고 true를 준다.
+   * 아니면 **아무것도 보내지 않고** false를 준다. 남이 만든 링크를 눌러도 바뀌는 것이 없고, 틀린 횟수에도 들지 않는다.
+   */
+  accept(link: { tag: string; code: string }): boolean
+  /** 다른 방법으로 로그인한다. 뒤늦게 돌아온 링크는 버려진다. */
+  cancel(): void
+}
+
+/** 패스키를 쓸 수 없는 앱의 로그인. 브라우저를 열고 돌아오기를 기다린다. 앱의 비밀값은 화면의 기억에만 있다. */
+export function useAppSignIn(opts: {
+  client?: AuthClient
+  /** 기본 브라우저로 그 요청의 화면을 연다. 열지 못했으면 `AuthError`를 던진다. */
+  open(request: string): Promise<unknown>
+  /** `useSignIn`의 `continueWith`에 넘긴다. */
+  onDone(result: SignedIn): void
+}): AppSignInState {
+  const { client = defaultClient } = opts
+  const latest = useLatest(opts)
+  const opening = useSending()
+  const finishing = useSending()
+  /** 지금 기다리는 요청. 그만두거나 끝나면 비운다. 여기 없는 요청의 답과 링크는 버린다. */
+  const current = useRef<AppSignInRequest | 'starting' | null>(null)
+  const [state, setState] = useState<Pick<AppSignInState, 'step' | 'error'> & { deadline: { seconds: number } | null }>(AT_REST)
+
+  const end = useCallback((step: 'idle' | 'expired', error: AuthError | null) => {
+    current.current = null
+    setState({ step, error, deadline: null })
+  }, [])
+  useDeadline(state.deadline, () => end('expired', client.errorFor('app_sign_in_expired')))
+  useEffect(() => () => void (current.current = null), [])
+
+  const openBrowser = useCallback(
+    async (asked: AppSignInRequest) => {
+      try {
+        await latest.current.open(asked.request)
+      } catch (e) {
+        const error = asAuthError(e)
+        if (current.current === asked) setState((s) => ({ ...s, error }))
+      }
+    },
+    [latest],
+  )
+
+  const start = useCallback(
+    () =>
+      opening.run(async () => {
+        current.current = 'starting'
+        setState((s) => ({ ...s, error: null, deadline: null }))
+        let asked: AppSignInRequest
+        try {
+          asked = await client.startAppSignIn()
+        } catch (e) {
+          const error = asAuthError(e)
+          if (current.current === 'starting') end('idle', error)
+          return
+        }
+        if (current.current !== 'starting') return // 그사이 그만뒀다.
+        current.current = asked
+        setState({ step: 'waiting', error: null, deadline: { seconds: asked.expiresIn } })
+        await openBrowser(asked)
+      }),
+    [opening.run, client, end, openBrowser],
+  )
+
+  const reopen = useCallback(
+    () =>
+      opening.run(async () => {
+        const asked = current.current
+        if (!asked || asked === 'starting') return
+        setState((s) => ({ ...s, error: null }))
+        await openBrowser(asked)
+      }),
+    [opening.run, openBrowser],
+  )
+
+  const submitCode = useCallback(
+    (code: string) =>
+      finishing.run(async () => {
+        const asked = current.current
+        if (!asked || asked === 'starting') return
+        setState((s) => ({ ...s, error: null }))
+        let result: SignedIn
+        try {
+          result = await asked.finish(code)
+        } catch (e) {
+          const error = asAuthError(e)
+          if (current.current !== asked) return
+          if (endsAppSignIn(error)) end('expired', error)
+          else setState((s) => ({ ...s, error }))
+          return
+        }
+        // 기다리는 사이 그만뒀어도 이미 로그인됐다.
+        end('idle', null)
+        latest.current.onDone(result)
+      }),
+    [finishing.run, end, latest],
+  )
+
+  const accept = useCallback(
+    ({ tag, code }: { tag: string; code: string }) => {
+      const asked = current.current
+      if (!asked || asked === 'starting' || asked.tag !== tag) return false
+      void submitCode(code)
+      return true
+    },
+    [submitCode],
+  )
+
+  const { step, error } = state
+  return {
+    step,
+    error,
+    busy: opening.busy || finishing.busy,
+    start,
+    reopen,
+    submitCode,
+    accept,
+    cancel: useCallback(() => end('idle', null), [end]),
+  }
+}
+
+const AT_REST = { step: 'idle' as const, error: null, deadline: null }
+
+export type AppApprovalState = {
+  /**
+   * `ask`는 「패스키로 확인」 버튼을 그린다. **이미 로그인된 브라우저여도 저절로 승인하지 않는다.**
+   * `approved`는 누구로 로그인되는지와 앱으로 돌아가는 버튼을, `expired`는 앱에서 다시 시작하라는 글을 그린다.
+   */
+  step: 'checking' | 'ask' | 'approved' | 'expired'
+  /** `approved`에서만. `tag`와 `code`를 앱으로 돌아가는 링크에 싣는다. */
+  approval: AppApproval | null
+  busy: boolean
+  error: AuthError | null
+  /** 누른 처리 안에서 바로 부른다. `approved`에서 부르면 앞 숫자를 버리고 다른 계정으로 다시 확인한다. */
+  approve(): Promise<void>
+}
+
+/** 앱이 연 브라우저의 화면(`/sign-in/app#<요청>`). 이 브라우저는 로그인시키지 않는다. */
+export function useAppApproval(opts: { client?: AuthClient } = {}): AppApprovalState {
+  const { client = defaultClient } = opts
+  const { busy, run } = useSending()
+  const fromAddress = useKeyFromAddress((request) => setRequest(request))
+  const [request, setRequest] = useState(fromAddress)
+  /** 화면을 열 때 받아 둔 것. 한 번 쓰면 비우고 다음에는 새로 받는다. */
+  const opened = useRef<AppApprovalRequest | null>(null)
+  const [state, setState] = useState<Omit<AppApprovalState, 'busy' | 'approve'> & { deadline: { seconds: number } | null }>({
+    step: 'checking',
+    approval: null,
+    error: null,
+    deadline: null,
+  })
+
+  const failed = useCallback((e: unknown) => {
+    const error = asAuthError(e)
+    opened.current = null
+    if (endsAppSignIn(error)) setState({ step: 'expired', approval: null, error, deadline: null })
+    else setState((s) => ({ ...s, step: 'ask', approval: null, error }))
+  }, [])
+  useDeadline(state.deadline, () => failed(client.errorFor('app_sign_in_expired')))
+
+  useEffect(() => {
+    if (!request) return
+    let left = false
+    opened.current = null
+    setState({ step: 'checking', approval: null, error: null, deadline: null })
+    client.openAppSignIn(request).then(
+      (asked) => {
+        if (left) return
+        opened.current = asked
+        setState({ step: 'ask', approval: null, error: null, deadline: { seconds: asked.expiresIn } })
+      },
+      (e: unknown) => {
+        if (!left) failed(e)
+      },
+    )
+    return () => void (left = true)
+  }, [client, request, failed])
+
+  const approve = useCallback(
+    () =>
+      run(async () => {
+        setState((s) => ({ ...s, step: 'ask', approval: null, error: null }))
+        try {
+          const asked = opened.current ?? (await client.openAppSignIn(request))
+          opened.current = null
+          const approval = await asked.approve()
+          setState({ step: 'approved', approval, error: null, deadline: { seconds: approval.expiresIn } })
+        } catch (e) {
+          failed(e)
+        }
+      }),
+    [run, client, request, failed],
+  )
+
+  if (!request) return { step: 'expired', approval: null, error: client.errorFor('app_sign_in_expired'), busy: false, approve }
+  const { step, approval, error } = state
+  return { step, approval, error, busy, approve }
+}
 
 export type EnrollmentStep =
   /** `methods` 가운데 고른다. */
