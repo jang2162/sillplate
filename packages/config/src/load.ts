@@ -155,14 +155,6 @@ export function checkConfig<S extends ConfigFragment = ConfigFragment>(opts: Loa
     }
   }
 
-  // 이 서버들은 스스로 TLS를 받지 않는다. 공개 주소가 https면 앞에 프록시가 있다.
-  const behindProxy = input.PUBLIC_URL?.startsWith('https:') && 'TRUST_PROXY' in merged.shape
-  if (behindProxy && !('TRUST_PROXY' in input) && !skipped.includes('TRUST_PROXY')) {
-    warnings.push(
-      'PUBLIC_URL이 https인데 TRUST_PROXY가 없습니다. 모든 사람이 프록시의 주소 하나로 보여 시도 제한과 기록이 사람을 가르지 못합니다. 프록시의 주소나 대역을 적으세요. 예) TRUST_PROXY=172.16.0.0/12',
-    )
-  }
-
   // DEPLOYMENT_MODE를 뺀 조각만 검증하는 명령에서도 막는다.
   const cloudRejected = opts.selfhostOnly === true && (input.DEPLOYMENT_MODE ?? source.DEPLOYMENT_MODE) === 'cloud'
   if (cloudRejected) {
@@ -176,6 +168,14 @@ export function checkConfig<S extends ConfigFragment = ConfigFragment>(opts: Loa
       const fallback = getEnvMeta(field)?.selfhostDefault
       if (fallback !== undefined && !(key in input)) input[key] = fallback
     }
+  }
+
+  // 이 서버들은 스스로 TLS를 받지 않는다. 공개 주소가 https면 앞에 프록시가 있다. 기본값을 채운 뒤에 본다. 서비스가 정한 것도 믿는 프록시다.
+  const behindProxy = input.PUBLIC_URL?.startsWith('https:') && 'TRUST_PROXY' in merged.shape
+  if (behindProxy && !('TRUST_PROXY' in input) && !skipped.includes('TRUST_PROXY')) {
+    warnings.push(
+      'PUBLIC_URL이 https인데 TRUST_PROXY가 없습니다. 모든 사람이 프록시의 주소 하나로 보여 시도 제한과 기록이 사람을 가르지 못합니다. 프록시의 주소나 대역을 적으세요. 예) TRUST_PROXY=172.16.0.0/12',
+    )
   }
 
   // 오타 경고: 첫 `_` 앞 조각이 같은 접두어로 시작하는데 아는 이름이 아닌 변수.
