@@ -1,5 +1,16 @@
 # @sillplate/db
 
+## 0.3.0
+
+### Minor Changes
+
+- 4be05aa: Add `before` to `withTenant` and `withTenantClient`. It runs in the same transaction before the role and the organization are set, so it can lock a row that the organization role cannot read.
+
+### Patch Changes
+
+- Updated dependencies [4be05aa]
+  - @sillplate/config@0.3.3
+
 ## 0.2.3
 
 ### Patch Changes
