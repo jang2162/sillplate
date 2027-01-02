@@ -1,4 +1,5 @@
 import { DEFAULT_ORG_ID, DEFAULT_ORG_SLUG } from '@sillplate/config'
+import type { QueryClient } from '@sillplate/db'
 import type pg from 'pg'
 import { v7 as uuidv7 } from 'uuid'
 import type { SignInPolicy } from './contract.ts'
@@ -161,7 +162,7 @@ export async function setSecondFactor(q: Queryable, userId: string, on: boolean)
 export async function turnOnWithPasskeys(client: pg.ClientBase, rpId: string): Promise<void> {
   const { rows } = await client.query<{ id: string }>(
     `SELECT id FROM core."user" u WHERE NOT second_factor
-       AND EXISTS (SELECT FROM core.passkey p WHERE p.user_id = u.id AND p.rp_id = $1) ORDER BY id FOR UPDATE`,
+       AND EXISTS (SELECT FROM core.passkey p WHERE p.user_id = u.id AND p.rp_id = $1) ORDER BY id FOR NO KEY UPDATE`,
     [rpId],
   )
   for (const { id } of rows) await setSecondFactor(client, id, true)
@@ -236,42 +237,76 @@ export async function findOnlyAccount(q: Queryable): Promise<AccountRow | null> 
   return rows.length === 1 ? rows[0]! : null
 }
 
-/** `lock`은 2단계 인증을 바꾸는 트랜잭션에서 쓴다. 동시에 등록하려는 둘을 차례로 세운다. */
+/**
+ * `lock`은 2단계 인증을 바꾸는 트랜잭션에서 쓴다. 동시에 등록하려는 둘을 차례로 세운다.
+ * 계정을 가리키는 줄을 넣는 쓰기(외래 키의 `FOR KEY SHARE`)는 세우지 않는다.
+ */
 export async function findById(q: Queryable, id: string, opts: { lock?: boolean } = {}): Promise<AccountRow | null> {
-  return (await q.query<AccountRow>(`${ACCOUNTS} WHERE u.id = $1${opts.lock ? ' FOR UPDATE OF u' : ''}`, [id])).rows[0] ?? null
+  return (await q.query<AccountRow>(`${ACCOUNTS} WHERE u.id = $1${opts.lock ? ' FOR NO KEY UPDATE OF u' : ''}`, [id])).rows[0] ?? null
 }
 
 const idsOf = ({ rows }: { rows: { id: string }[] }) => rows.map((r) => r.id)
 
+/**
+ * **세션을 지우는 트랜잭션은 계정의 줄보다 세션을 먼저 잠근다.** 서비스의 저장은 세션을 붙든 채(`holdSession`) 계정을 기다릴 수 있다.
+ * 거꾸로 잠그면 둘이 서로 기다린다. 여럿을 잠글 때는 번호 차례다. 로그인 방식(`core.instance`)은 세션보다 먼저 잠근다. 저장은 그 줄을 잠그지 않는다.
+ */
+const sessionsToEnd = (where: string) => `SELECT id FROM core.session WHERE ${where} ORDER BY id FOR UPDATE`
+const OF_USER = 'user_id = $1 AND id IS DISTINCT FROM $2::uuid'
+const WEAK = 'NOT second_factor'
+
+/** 곧 지울 세션을 미리 잠근다. 계정을 먼저 봐야 지울지 정해지는 자리에서 계정을 잠그기 전에 부른다. */
+export async function lockSessions(client: pg.ClientBase, userId: string, keep?: string): Promise<void> {
+  await client.query(sessionsToEnd(OF_USER), [userId, keep ?? null])
+}
+
+/** 2단계 인증을 거치지 않은 세션을 모두 잠근다. 계정을 켜기 전에 부른다. */
+export async function lockWeakSessions(client: pg.ClientBase): Promise<void> {
+  await client.query(sessionsToEnd(WEAK))
+}
+
 /** `keep`이 있으면 그 세션만 남긴다. 끊은 세션의 번호를 돌려준다. */
 export async function deleteSessions(q: Queryable, userId: string, keep?: string): Promise<string[]> {
   return idsOf(
-    await q.query<{ id: string }>('DELETE FROM core.session WHERE user_id = $1 AND id IS DISTINCT FROM $2::uuid RETURNING id', [
-      userId,
-      keep ?? null,
-    ]),
+    await q.query<{ id: string }>(`DELETE FROM core.session WHERE id IN (${sessionsToEnd(OF_USER)}) RETURNING id`, [userId, keep ?? null]),
   )
 }
 
 /** 2단계 인증을 거치지 않은 세션을 모두 끊는다. */
 export async function deleteWeakSessions(q: Queryable): Promise<string[]> {
-  return idsOf(await q.query<{ id: string }>('DELETE FROM core.session WHERE NOT second_factor RETURNING id'))
+  return idsOf(await q.query<{ id: string }>(`DELETE FROM core.session WHERE id IN (${sessionsToEnd(WEAK)}) RETURNING id`))
 }
 
 export async function deleteSession(q: Queryable, id: string): Promise<void> {
   await q.query('DELETE FROM core.session WHERE id = $1', [id])
 }
 
-/** 그 가운데 지금도 통하는 세션. 거르는 조건은 `auth.ts`의 `opens`와 같아야 한다. */
+/** 그 세션이 지금의 계정과 서버에서 통하는가. `s`는 세션, `u`는 그 계정이다. `auth.ts`의 `opens`와 같아야 한다. */
+const OPENS = `(s.second_factor OR NOT (
+  u.second_factor OR EXISTS (SELECT FROM core.instance WHERE sign_in_policy = 'password_and_second_factor')))`
+
+/** 그 가운데 지금도 통하는 세션. */
 export async function liveSessions(q: Queryable, ids: readonly string[]): Promise<string[]> {
   return idsOf(
     await q.query<{ id: string }>(
       `SELECT s.id FROM core.session s JOIN core."user" u ON u.id = s.user_id
-       WHERE s.id = ANY($1::uuid[]) AND s.expires_at > now() AND (s.second_factor OR NOT (
-         u.second_factor OR EXISTS (SELECT FROM core.instance WHERE sign_in_policy = 'password_and_second_factor')))`,
+       WHERE s.id = ANY($1::uuid[]) AND s.expires_at > now() AND ${OPENS}`,
       [ids],
     ),
   )
+}
+
+/**
+ * 통하는 세션이면 트랜잭션이 끝날 때까지 지우지 못하게 붙든다. 지우는 중이면 그 결과를 기다려서 답한다.
+ * 기한은 트랜잭션을 연 때가 아니라 지금의 시각으로 본다.
+ */
+export async function holdSession(client: QueryClient, id: string): Promise<boolean> {
+  const { rows } = await client.query(
+    `SELECT s.id FROM core.session s JOIN core."user" u ON u.id = s.user_id
+     WHERE s.id = $1 AND s.expires_at > clock_timestamp() AND ${OPENS} FOR KEY SHARE OF s`,
+    [id],
+  )
+  return rows.length === 1
 }
 
 /** 그 사람에게 앞에 낸 링크를 밀어낸다. */
@@ -403,15 +438,30 @@ export async function findPasskey(q: Queryable, credentialId: string, rpId: stri
   return (await q.query<PasskeyRow>(`${PASSKEYS} WHERE credential_id = $1 AND rp_id = $2`, [credentialId, rpId])).rows[0] ?? null
 }
 
+export type NewPasskey = Pick<PasskeyRow, 'userId' | 'credentialId' | 'counter' | 'transports' | 'name'> & {
+  publicKey: Uint8Array
+  rpId: string
+  /** 옮겨 온 것만 준다(`adoptedPasskeyId`). */
+  id?: string
+  createdAt?: Date
+}
+
 /** 어느 계정이든 이미 등록한 것이면 false. */
-export async function insertPasskey(
-  q: Queryable,
-  key: Pick<PasskeyRow, 'userId' | 'credentialId' | 'counter' | 'transports' | 'name'> & { publicKey: Uint8Array; rpId: string },
-): Promise<boolean> {
+export async function insertPasskey(q: Queryable, key: NewPasskey): Promise<boolean> {
   const { rowCount } = await q.query(
-    `INSERT INTO core.passkey (id, user_id, credential_id, public_key, counter, transports, rp_id, name)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (credential_id) DO NOTHING`,
-    [uuidv7(), key.userId, key.credentialId, Buffer.from(key.publicKey), key.counter, key.transports, key.rpId, key.name],
+    `INSERT INTO core.passkey (id, user_id, credential_id, public_key, counter, transports, rp_id, name, created_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, coalesce($9, now())) ON CONFLICT (credential_id) DO NOTHING`,
+    [
+      key.id ?? uuidv7(),
+      key.userId,
+      key.credentialId,
+      Buffer.from(key.publicKey),
+      key.counter,
+      key.transports,
+      key.rpId,
+      key.name,
+      key.createdAt ?? null,
+    ],
   )
   return rowCount === 1
 }

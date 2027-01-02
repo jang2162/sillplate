@@ -1,5 +1,6 @@
 import { DEFAULT_ORG_ID } from '@sillplate/config'
 import { enterTenantClient, getDbMode } from '@sillplate/db'
+import type { QueryClient } from '@sillplate/db'
 import { clientAddress, HttpProblem, problems, trustsProxy } from '@sillplate/http'
 import type pg from 'pg'
 import { z } from 'zod'
@@ -277,6 +278,12 @@ export type Auth = {
    * 명령과 다른 인스턴스가 끊은 것, 기한이 지난 것, 로그인 방식이 바뀌어 통하지 않게 된 것까지 드러난다.
    */
   liveSessions(sessionIds: readonly string[]): Promise<Set<string>>
+  /**
+   * 오래 기다릴 수 있는 쓰기가 커밋할 때까지 그 세션이 끝나지 않게 붙든다. 통하는 세션이면 true다. 보는 것은 `authenticate`와 같다
+   * (기한, 끊김, 필요한 2단계 인증). **조직으로 좁히기 전에** 부른다. `withTenant`와 `withTenantClient`의 `before`가 그 자리다.
+   * 로그아웃과 비밀번호 변경은 그 커밋을 기다린다. 붙든 뒤에 계정이나 멤버의 줄을 잠가도 된다. core는 늘 세션을 먼저 잠근다.
+   */
+  holdSession(client: QueryClient, sessionId: string): Promise<boolean>
   /** 그 사람의 세션을 모두 끊는다. `keep`은 남길 세션의 번호다. 옛 로그인의 세션까지 끊는다. */
   endSessions(userId: string, opts?: { keep?: string }): Promise<void>
   /**
@@ -704,11 +711,12 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
     return { status: 204, headers: NO_STORE, cookies }
   }
 
-  /** 새 비밀번호를 저장하고 세션을 끊는다. 옮기는 동안에는 옛 표와 옛 세션까지 같은 트랜잭션이다. 끊은 세션을 돌려준다. */
+  /** 세션을 끊고 새 비밀번호를 저장한다. 옮기는 동안에는 옛 표와 옛 세션까지 같은 트랜잭션이다. 끊은 세션을 돌려준다. */
   async function replacePassword(client: pg.ClientBase, userId: string, hash: string, keepSession?: string): Promise<string[]> {
+    const ended = await endSessions(client, userId, keepSession) // 먼저 끊는다. `store.sessionsToEnd`의 차례다.
     await store.savePassword(client, userId, hash)
     await opts.previous?.savePassword?.(client, { userId, hash })
-    return endSessions(client, userId, keepSession)
+    return ended
   }
 
   /** 그 사람의 세션을 끊는다. `keep`은 남긴다. 끊은 번호를 돌려주므로 부르는 쪽이 커밋한 뒤 `sessionsEnded`로 알린다. */
@@ -768,8 +776,9 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
     const hash = await engine.passwords.hash(password)
     const ended = await store.inTransaction(pool, async (client) => {
       if (!(await store.consumeRecovery(client, key))) throw invalidRecoveryKey()
+      const ended = await replacePassword(client, link.userId, hash)
       if (link.resetsSecondFactor) await second.reset(client, link.userId)
-      return replacePassword(client, link.userId, hash)
+      return ended
     })
     await sessionsEnded(ended)
     const { userId: id, username, resetsSecondFactor: secondFactorReset } = link
@@ -909,6 +918,8 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
       const ids = sessionIds.filter((id) => UUID.test(id))
       return new Set(ids.length > 0 ? await store.liveSessions(pool, ids) : [])
     },
+
+    holdSession: async (client, sessionId) => UUID.test(sessionId) && store.holdSession(client, sessionId),
 
     async endSessions(userId, { keep } = {}) {
       await sessionsEnded(await store.inTransaction(pool, (client) => endSessions(client, userId, keep)))

@@ -2,8 +2,9 @@ import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { startPostgres } from '@sillplate/testing'
 import { sql } from 'kysely'
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { enterTenantClient, withAllOrgs, withSystem, withSystemClient, withTenant, withTenantClient } from '../src/index.ts'
+import type { TenantOptions } from '../src/index.ts'
 import { asAdmin, rolesDatabase, singleDatabase } from './helpers.ts'
 import type { Migrated } from './helpers.ts'
 
@@ -70,6 +71,37 @@ describe.each([
       else expect(await outside).toEqual([])
     } finally {
       client.release()
+    }
+  })
+
+  it('runs `before` as the login, in the same transaction, before the role and the org are set', async () => {
+    const h = await withDocs(await create(server.url, 1))
+    const login = (await h.pool.query('SELECT current_user AS who')).rows[0].who
+    const who = `SELECT current_user AS who, coalesce(current_setting('app.org_id', true), '') AS org, pg_current_xact_id()::text AS tx`
+    for (const run of [
+      (before: TenantOptions['before'], after: () => void) =>
+        withTenantClient(h.pool, orgA, async (c) => (after(), (await c.query(who)).rows[0]), h.mode, { before }),
+      (before: TenantOptions['before'], after: () => void) =>
+        withTenant(h.db, orgA, async (trx) => (after(), (await sql<any>`${sql.raw(who)}`.execute(trx)).rows[0]), h.mode, { before }),
+    ]) {
+      const order: string[] = []
+      let first: any
+      const inside = await run(
+        async (client) => {
+          order.push('before')
+          first = (await client.query(`${who}, $1::int AS n`, [7])).rows[0]
+        },
+        () => order.push('fn'),
+      )
+      expect(order).toEqual(['before', 'fn'])
+      expect(first).toMatchObject({ who: login, org: '', n: 7 })
+      expect(inside).toMatchObject({ who: name === 'roles' ? 'app_user' : login, org: orgA, tx: first.tx })
+
+      const refused = new Error('the session ended')
+      const fn = vi.fn()
+      await expect(run(() => Promise.reject(refused), fn)).rejects.toBe(refused)
+      expect(fn).not.toHaveBeenCalled()
+      expect((await h.pool.query(state)).rows).toEqual([{ role: 'none', system: '' }])
     }
   })
 

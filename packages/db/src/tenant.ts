@@ -12,8 +12,20 @@ export type TransactionOptions = {
   isolationLevel?: (typeof ISOLATION_LEVELS)[number]
 }
 
+/** `query` 하나만 쓰는 연결. `pg`의 연결과, Kysely의 트랜잭션을 감싼 것이 모두 이 모양이다. */
+export type QueryClient = { query(text: string, params?: unknown[]): Promise<{ rows: any[] }> }
+
+export type TenantOptions = TransactionOptions & {
+  /**
+   * 조직으로 좁히기 **전에**, 같은 트랜잭션에서 부른다. 로그인 역할 그대로라 조직별이 아닌 표(세션)를 읽고 잠글 수 있다.
+   * 던지면 `fn`을 부르지 않고 되돌린다. 좁힌 뒤에는 그 표를 다시 읽을 수 없으므로, 여기서 잠근 것은 커밋할 때까지 믿는다.
+   * 조직별 표는 여기서 읽지 않는다. 조직이 정해지지 않아 아무 행도 보이지 않거나 권한 오류가 난다.
+   */
+  before?: (client: QueryClient) => Promise<unknown>
+}
+
 /** 열린 트랜잭션에서 문장 하나를 보낸다. Kysely와 pg 연결이 같은 코드로 역할과 조직을 정하게 하는 자리다. */
-type Execute = (text: string, params?: unknown[]) => Promise<{ rows: unknown[] }>
+type Execute = QueryClient['query']
 
 // 바뀐 역할(roles) 또는 로그인 사용자(single)가 RLS를 우회하는지. 슈퍼유저·BYPASSRLS는 FORCE RLS도 무시한다.
 const BYPASS = '(SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user) AS bypass'
@@ -38,6 +50,13 @@ function assertIsolationLevel({ isolationLevel }: TransactionOptions): void {
     throw new TypeError(`알 수 없는 격리 수준입니다: ${String(isolationLevel)}`)
   }
 }
+
+const startTenant =
+  (orgId: string, mode: DbMode, { before }: TenantOptions) =>
+  async (execute: Execute): Promise<void> => {
+    await before?.({ query: execute })
+    await enterTenant(execute, orgId, mode)
+  }
 
 async function enterTenant(execute: Execute, orgId: string, mode: DbMode): Promise<void> {
   if (mode === 'roles') await execute('SET LOCAL ROLE app_user')
@@ -87,11 +106,11 @@ export async function withTenant<T>(
   orgId: string,
   fn: (trx: Transaction<any>) => Promise<T>,
   mode: DbMode,
-  opts: TransactionOptions = {},
+  opts: TenantOptions = {},
 ): Promise<T> {
   assertMode(mode)
   assertOrgId(orgId)
-  return inKysely(db, opts, (execute) => enterTenant(execute, orgId, mode), fn)
+  return inKysely(db, opts, startTenant(orgId, mode, opts), fn)
 }
 
 /**
@@ -156,11 +175,11 @@ export async function withTenantClient<T>(
   orgId: string,
   fn: (client: pg.PoolClient) => Promise<T>,
   mode: DbMode,
-  opts: TransactionOptions = {},
+  opts: TenantOptions = {},
 ): Promise<T> {
   assertMode(mode)
   assertOrgId(orgId)
-  return inClient(pool, opts, (execute) => enterTenant(execute, orgId, mode), fn)
+  return inClient(pool, opts, startTenant(orgId, mode, opts), fn)
 }
 
 /**

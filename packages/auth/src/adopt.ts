@@ -1,10 +1,27 @@
 import type pg from 'pg'
 import { DEFAULT_ORG_ID } from '@sillplate/config'
 import { placeholderEmail } from './engine.ts'
+import { adoptedPasskeyId } from './passkey.ts'
 import { deriveUsername, normalizeUsername, usernameProblem } from './policy.ts'
 import * as store from './store.ts'
 import { textsOf } from './texts.ts'
 import type { AuthLanguage } from './texts.ts'
+
+/** 옛 앱에 등록한 패스키. 글자는 모두 base64url이고, 등록할 때 `@simplewebauthn/server`가 준 값 그대로다. */
+export type AdoptedPasskey = {
+  /** `registrationInfo.credential.id` */
+  credentialId: string
+  /** `registrationInfo.credential.publicKey` */
+  publicKey: string
+  counter?: number
+  transports?: string[]
+  /** 등록할 때 준 `user.id`. 기기가 로그인할 때마다 이 값을 보낸다. 틀리면 그 패스키로 로그인하지 못한다. */
+  userHandle: string
+  /** 등록한 주소의 호스트(`rpID`). `PUBLIC_URL`의 호스트와 다르면 쓸 수 없다. */
+  rpId: string
+  name: string
+  createdAt?: Date
+}
 
 export type AdoptedAccount = {
   /** 옛 표의 ID를 그대로 쓴다. 서비스의 외래 키가 그대로 산다. */
@@ -19,6 +36,12 @@ export type AdoptedAccount = {
   passwordHash: string | null
   /** 없으면 기본 조직에 넣는다. 관리자는 `owner`, 나머지는 `member`다. */
   organizations?: store.Membership[]
+  /**
+   * **이 계정을 처음 옮길 때만 넣는다.** 다음부터는 보지 않는다. 여기서 지운 것이 `migrate`를 실행할 때마다 되살아나지 않게 한다.
+   * 앞 버전으로 되돌린 동안 등록한 패스키는 그래서 옮기지 않는다. 다시 올린 뒤 새로 등록한다.
+   * auth는 지문이나 PIN을 늘 요구한다. 그것이 없는 기기의 패스키는 옮겨도 로그인하지 못한다.
+   */
+  passkeys?: AdoptedPasskey[]
 }
 
 export type Adoption = {
@@ -28,7 +51,7 @@ export type Adoption = {
   organizations?: { id: string; slug: string; name: string; kind?: 'personal' | 'team' }[]
   /** 기본 조직의 이름. */
   organizationName?: string
-  /** 이메일이 겹쳐 사용자 이름으로만 로그인하게 된 계정을 알린다. 기본은 `console.warn`. 이메일은 싣지 않는다. */
+  /** 이메일이 겹쳐 사용자 이름으로만 로그인하게 된 계정과, 다른 계정의 것이라 옮기지 않은 패스키를 알린다. 기본은 `console.warn`. */
   onWarning?(message: string): void
   /** 경고의 언어. 기본은 `ko`. */
   language?: AuthLanguage
@@ -49,6 +72,7 @@ export type Adoption = {
 export async function adoptAccounts(pool: pg.Pool, adoption: Adoption): Promise<void> {
   const { accounts, organizations, organizationName, onWarning = console.warn, language } = adoption
   if (accounts.length === 0) return
+  for (const { passkeys = [] } of accounts) for (const key of passkeys) assertPasskey(key)
   const warnings: string[] = []
   await store.inTransaction(pool, async (client) => {
     await store.readInstance(client, { lock: true })
@@ -64,7 +88,11 @@ export async function adoptAccounts(pool: pg.Pool, adoption: Adoption): Promise<
 
     const taken = new Set((await client.query<{ username: string }>('SELECT username FROM core."user"')).rows.map((r) => r.username))
     const owners = await assignEmails(client, accounts)
-    for (const account of accounts) await adoptAccount(client, account, owners, taken)
+    for (const account of accounts) {
+      for (const { username, name } of await adoptAccount(client, account, owners, taken)) {
+        warnings.push(textsOf(language).passkeyTaken(username, name))
+      }
+    }
     for (const { id, email } of accounts) {
       const owner = owners.get(normalizeEmail(email) ?? '')
       if (!owner || owner === id) continue
@@ -75,6 +103,14 @@ export async function adoptAccounts(pool: pg.Pool, adoption: Adoption): Promise<
   })
   // 커밋한 뒤에 알린다. 되돌려진 일을 알리지 않는다.
   for (const warning of warnings) onWarning(warning)
+}
+
+const BASE64URL = /^[A-Za-z0-9_-]+$/
+/** 잘못 옮긴 패스키는 로그인할 때에야 드러난다. 쓰기 전에 본다. */
+function assertPasskey({ credentialId, publicKey, userHandle, name }: AdoptedPasskey): void {
+  for (const value of [credentialId, publicKey, userHandle]) {
+    if (!BASE64URL.test(value)) throw new TypeError(`패스키 ${name}의 credentialId, publicKey, userHandle은 base64url이어야 합니다.`)
+  }
 }
 
 const normalizeEmail = (email: string | null | undefined): string | null => email?.trim().toLowerCase() || null
@@ -99,12 +135,14 @@ async function assignEmails(client: pg.ClientBase, accounts: AdoptedAccount[]): 
   return owners
 }
 
+/** 다른 계정의 것이라 옮기지 않은 패스키를 돌려준다. */
 async function adoptAccount(
   client: pg.ClientBase,
   account: AdoptedAccount,
   owners: ReadonlyMap<string, string>,
   taken: Set<string>,
-): Promise<void> {
+): Promise<{ username: string; name: string }[]> {
+  const refused: { username: string; name: string }[] = []
   const { id, passwordHash, role = 'user' } = account
   const wantedEmail = normalizeEmail(account.email)
   const email = wantedEmail && owners.get(wantedEmail) === id ? wantedEmail : null
@@ -121,6 +159,17 @@ async function adoptAccount(
       email !== null,
       role,
     ])
+    for (const { publicKey, userHandle, counter = 0, transports = [], ...key } of account.passkeys ?? []) {
+      const adopted = {
+        ...key,
+        id: adoptedPasskeyId(userHandle, key.credentialId),
+        userId: id,
+        publicKey: Buffer.from(publicKey, 'base64url'),
+        counter,
+        transports,
+      }
+      if (!(await store.insertPasskey(client, adopted))) refused.push({ username, name: key.name })
+    }
   } else if (email && email !== existing.email) {
     await client.query(
       'UPDATE core."user" SET email = $2, email_sign_in = true, email_verified = false, updated_at = now() WHERE id = $1',
@@ -128,11 +177,12 @@ async function adoptAccount(
     )
   }
   if (passwordHash && passwordHash !== existing?.passwordHash) {
-    await store.savePassword(client, id, passwordHash)
     await store.deleteSessions(client, id)
+    await store.savePassword(client, id, passwordHash)
   }
   const memberships = account.organizations ?? [{ id: DEFAULT_ORG_ID, role: role === 'admin' ? ('owner' as const) : ('member' as const) }]
   for (const membership of memberships) await store.joinOrganization(client, id, membership)
+  return refused
 }
 
 /**

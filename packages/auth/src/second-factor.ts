@@ -262,6 +262,7 @@ export function createSecondFactor(deps: Deps) {
     const { account, recoveryCodes, ended } = await store.inTransaction(pool, async (client) => {
       const required = (await store.holdPolicy(client)) === REQUIRED
       const turnsOn = method === 'totp' || required
+      if (turnsOn) await store.lockSessions(client, userId, session?.id)
       const locked = await store.findById(client, userId, { lock: true })
       // 등록 화면을 연 뒤에 다른 사람이 먼저 등록했을 수 있다.
       if (!locked || (!session && !(required && (await mayEnroll(client, locked))))) throw problems.unauthenticated()
@@ -296,6 +297,7 @@ export function createSecondFactor(deps: Deps) {
     const { session, cookies, userId } = await requireConfirmed(request)
     const ended = await store.inTransaction(pool, async (client) => {
       const required = (await store.holdPolicy(client)) === REQUIRED
+      await store.lockSessions(client, userId, session.id)
       const account = (await store.findById(client, userId, { lock: true }))!
       if (!(await drop(client, userId))) throw problems.notFound()
       const { any } = await factorsOf(client, userId)
@@ -531,6 +533,7 @@ export function createSecondFactor(deps: Deps) {
      * 그 계정의 복구 코드는 여기서 만들지 않는다. 본 사람이 없는 코드가 된다. 다음 로그인 때 본인에게 보인다.
      */
     async requireOfEverybody(client: pg.ClientBase): Promise<string[]> {
+      await store.lockWeakSessions(client)
       await store.turnOnWithPasskeys(client, rpId)
       return store.deleteWeakSessions(client)
     },

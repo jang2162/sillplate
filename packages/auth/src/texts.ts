@@ -34,6 +34,8 @@ const ko = {
     `PUBLIC_URL의 호스트가 달라져 쓸 수 없는 패스키가 ${count}개 있습니다. 주소를 되돌리거나, 지금 주소(${host})에서 다시 등록하세요.`,
   emailTaken: (username: string, id: string, holder: string) =>
     `${username} 계정(${id})의 이메일은 ${holder} 계정과 겹칩니다. 이 계정은 이메일이 아니라 사용자 이름 ${username}(으)로 로그인합니다. 쓰는 사람에게 알려 주세요.`,
+  passkeyTaken: (username: string, name: string) =>
+    `${username} 계정의 패스키 ‘${name}’은(는) 이미 다른 계정에 등록되어 있어 옮기지 않았습니다. 이 계정에서 다시 등록하세요.`,
 
   setupFirst: '초기 설정을 먼저 마치세요. 로그인 방식은 초기 설정에서 고릅니다.',
   noPolicyInCloud: 'cloud에는 서버 전체의 로그인 방식이 없습니다.',
@@ -129,6 +131,8 @@ const en: Texts = {
     `the host in PUBLIC_URL has changed, so ${count} passkey(s) no longer work. Change the address back, or add them again at ${host}.`,
   emailTaken: (username, id, holder) =>
     `the email of ${username} (${id}) is already used by ${holder}. This account signs in with the username ${username}, not with the email. Tell its owner.`,
+  passkeyTaken: (username, name) =>
+    `the passkey "${name}" of ${username} is already registered to another account and was not moved. Add it again in this account.`,
 
   setupFirst: 'Finish the first setup first. It asks how people sign in.',
   noPolicyInCloud: 'cloud has no sign-in policy for the whole server.',
