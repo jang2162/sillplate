@@ -896,6 +896,7 @@ export function createAuth<S extends z.ZodType = z.ZodType, D extends z.ZodType 
           assertSafeTransport,
           assertNotPlain,
           assertNotBlocked,
+          isBlocked,
           assertConfirmed: second.assertConfirmed,
           epoch: second.epoch,
           userOf,

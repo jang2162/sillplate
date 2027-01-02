@@ -16,9 +16,13 @@ export type WayBack = {
   address: string
   /**
    * 브라우저가 올 때까지 기다린다. `tag`가 이 요청의 것이 아니면 못 본 것으로 한다. 다른 사이트도 이 포트에 보낼 수 있다.
-   * `handle`이 끝난 뒤에 그 `page`를 브라우저에 보인다. 던지면 브라우저에는 실패했다고만 알리고 그대로 던진다.
+   * `handle`이 끝난 뒤에 그 `page`를 브라우저에 보인다. 던지면 브라우저에는 `failed`(기본은 영어)를 보이고 그대로 던진다.
    */
-  receive<T>(tag: string, handle: (came: CameBack) => Promise<{ page: string; value: T }>, opts?: { signal?: AbortSignal }): Promise<T>
+  receive<T>(
+    tag: string,
+    handle: (came: CameBack) => Promise<{ page: string; value: T }>,
+    opts?: { signal?: AbortSignal; failed?: string },
+  ): Promise<T>
   close(): Promise<void>
 }
 
@@ -75,7 +79,7 @@ export async function openWayBack(): Promise<WayBack> {
   return {
     address: `http://${host}`,
 
-    receive(tag, handle, { signal } = {}) {
+    receive(tag, handle, { signal, failed = 'Something went wrong. Check your terminal.' } = {}) {
       const ends = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal
       return new Promise((resolve, reject) => {
         const end = () => {
@@ -90,7 +94,7 @@ export async function openWayBack(): Promise<WayBack> {
             ends.removeEventListener('abort', end)
             handle(came).then(
               ({ page, value }) => response.writeHead(200, HEADERS).end(html(page), () => resolve(value)),
-              (e: unknown) => response.writeHead(500, HEADERS).end(html('Failed.'), () => reject(e)),
+              (e: unknown) => response.writeHead(500, HEADERS).end(html(failed), () => reject(e)),
             )
           },
         }

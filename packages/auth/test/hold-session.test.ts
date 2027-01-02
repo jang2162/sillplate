@@ -6,7 +6,17 @@ import { startPostgres } from '@sillplate/testing'
 import type pg from 'pg'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import type { Auth, PreviousLogin } from '../src/auth.ts'
-import { completedAuth, jar, PASSWORD, rolesDatabase, SECOND_FACTOR, secondFactorAuth, silentAuth, singleDatabase } from './helpers.ts'
+import {
+  completedAuth,
+  jar,
+  PASSWORD,
+  PUBLIC_URL,
+  rolesDatabase,
+  SECOND_FACTOR,
+  secondFactorAuth,
+  silentAuth,
+  singleDatabase,
+} from './helpers.ts'
 import type { TestDb } from './helpers.ts'
 
 let server: Awaited<ReturnType<typeof startPostgres>>
@@ -257,6 +267,31 @@ describe('a save that holds its session', () => {
     const lost = jar((await call.post('/api/auth/sign-in', { login: 'owner.one', password: PASSWORD })).cookies)
     const { key } = await auth.createRecoveryLink('owner.one', { resetSecondFactor: true })
     await against(lost, () => fine(call.post('/api/auth/recover', { key, password: NEW_PASSWORD })))
+  })
+
+  it('does not deadlock with requiring a second factor while an account with only a passkey is turned on', async () => {
+    const s = await service()
+    const { auth, cookie, done } = await completedAuth(s.db, { secondFactor: SECOND_FACTOR })
+    const author = done.body.user.id
+    await s.db.owner.pool.query(
+      `INSERT INTO core.passkey (id, user_id, credential_id, public_key, counter, rp_id, name) VALUES ($1, $2, 'c', '', 0, $3, 'Mac')`,
+      [randomUUID(), author, new URL(PUBLIC_URL).hostname],
+    )
+    const sessionId = await idOf(auth, cookie)
+    // 조직으로 좁히지 않는 쓰기. 세션을 붙든 뒤 계정의 줄까지 잠근다.
+    const client = await s.wide.pool.connect()
+    try {
+      await client.query('BEGIN')
+      expect(await auth.holdSession(client, sessionId)).toBe(true)
+      const command = silentAuth(s.db, { secondFactor: SECOND_FACTOR }).setSignInPolicy('password_and_second_factor')
+      await waiting(s, 1)
+      await client.query('SELECT FROM core."user" WHERE id = $1 FOR SHARE', [author])
+      await client.query('COMMIT')
+      expect((await command).accounts).toMatchObject([{ secondFactor: true }])
+      expect(await auth.holdSession(client, sessionId)).toBe(false)
+    } finally {
+      client.release()
+    }
   })
 })
 

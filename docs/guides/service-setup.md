@@ -588,15 +588,16 @@ async function login(server: string, { noBrowser = false } = {}) {
     const back = await openWayBack()
     try {
       const connect = await startConnect<{ token: string }>({ ...input, returnTo: back.address })
-      console.error(`확인 코드: ${connect.code}\n브라우저에 같은 코드가 표시되면 승인하세요`)
+      // 열고 나서 코드를 보인다. 열지 못하면 아래에서 숫자를 물으므로, 먼저 보이면 코드가 둘이 된다.
       if (await openBrowser(connect.url)) {
+        console.error(`확인 코드: ${connect.code}\n브라우저에 같은 코드가 표시되면 승인하세요`)
         console.error(`브라우저가 열리지 않으면 이 주소를 여세요\n${connect.url}`)
         return await back.receive(connect.tag, async (came) => {
           if ('denied' in came) return { page: '거부했습니다. 이 탭은 닫아도 됩니다.', value: null }
           const { result } = await connect.finish(came.code)
           await saveToken(server, result.token)
           return { page: '로그인했습니다. 이 탭은 닫아도 됩니다.', value: result }
-        }, { signal: AbortSignal.timeout(15 * 60_000) })
+        }, { signal: AbortSignal.timeout(15 * 60_000), failed: '로그인하지 못했습니다. 터미널을 확인하세요.' })
       }
     } finally {
       await back.close()

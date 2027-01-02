@@ -36,7 +36,9 @@ type Deps = {
   authenticate(request: AuthRequest): Promise<WithCookies<StoredSession | null>>
   assertSafeTransport(request: AuthRequest): void
   assertNotPlain(request: AuthRequest): void
+  /** 서비스가 막은 계정이면 던진다. */
   assertNotBlocked(account: { id: string; username: string }): Promise<void>
+  isBlocked(e: unknown): boolean
   assertConfirmed(session: StoredSession): void
   /** 비밀번호를 바꾸면 달라지는 이름. */
   epoch(account: store.AccountRow): string
@@ -324,7 +326,10 @@ export function createConnect(deps: Deps): AuthRoute[] {
     // 서비스의 함수라 자기 연결을 더 빌릴 수 있다. 트랜잭션을 쥔 채 부르지 않는다.
     const seen = await store.findById(pool, userId)
     if (!seen) throw expired()
-    await deps.assertNotBlocked(seen)
+    await deps.assertNotBlocked(seen).catch(async (e: unknown) => {
+      if (deps.isBlocked(e)) await deps.emit('auth.connect_failed', who(seen), request, { outcome: 'denied', connection: asked.name })
+      throw e
+    })
     const { account, result } = await store.inTransaction(pool, async (client) => {
       const held = await store.lockRequest<Approval>(client, PURPOSE, asked.id)
       const approval = held?.approval

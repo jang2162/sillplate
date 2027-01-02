@@ -472,6 +472,7 @@ describe('an approval ends', () => {
     blocked = true
     expect(await finish(a.call, a.program, wrong(a.code))).toMatchObject(invalid) // 숫자를 맞히기 전에는 막힌 줄 모른다.
     expect(await finish(a.call, a.program, a.code)).toMatchObject({ status: 403, body: { reason: 'account_blocked' } })
+    expect(a.events.at(-1)).toMatchObject({ action: 'auth.connect_failed', outcome: 'denied', user: { username: 'owner.one' } })
     expect(await approve(a.call, a.program, a.approver)).toMatchObject({ status: 403, body: { reason: 'account_blocked' } })
     expect(await tokens(a.db)).toEqual([])
   })

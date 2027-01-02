@@ -193,11 +193,13 @@ describe('openWayBack', () => {
   it('tells the browser when the program failed, and fails the program', async () => {
     const back = await openWayBack()
     cleanup.push(() => back.close())
-    const received = back.receive('T'.repeat(22), () => Promise.reject(new Error('disk full')))
+    const received = back.receive('T'.repeat(22), () => Promise.reject(new Error('disk full')), { failed: '터미널을 확인하세요.' })
     received.catch(() => undefined)
     const page = await submit(back.address, { tag: 'T'.repeat(22), code: '123456' })
     expect(page.status).toBe(500)
-    expect(await page.text()).not.toContain('disk full')
+    const html = await page.text()
+    expect(html).toContain('<p>터미널을 확인하세요.</p>')
+    expect(html).not.toContain('disk full')
     await expect(received).rejects.toThrow('disk full')
   })
 
