@@ -47,6 +47,7 @@ function logged(write: (log: ReturnType<typeof createLogger>) => void, errorValu
 
 const INSERT = 'INSERT INTO person (email) VALUES ($1)'
 const SECRET = 'taken@secret.example'
+// 값은 숫자만으로 찾지 않는다. 로그의 시각과 pid에 같은 숫자가 우연히 든다.
 
 describe('safeError with real PostgreSQL errors', () => {
   it('drops the row from a unique violation and keeps what identifies it', async () => {
@@ -125,7 +126,7 @@ describe('createLogger errorValues', () => {
     ]
     for (const write of writes) {
       const { text, json } = logged(write)
-      expect(text).not.toContain('7731')
+      expect(text).not.toContain('VALUE-7731')
       expect(json.msg).toBeTruthy()
     }
     expect(logged((log) => log.error(new Error('plain'))).json).toMatchObject({ msg: 'plain', err: { message: 'plain' } })
@@ -150,9 +151,9 @@ describe('createLogger errorValues', () => {
       ['the cause of an error', (log, err) => log.error({ recordError: new Error('outer', { cause: err }) }, 'failed')],
     ])('%s', async (_name, write) => {
       const err = await failure(sql, params)
-      expect(`${err.message} ${String(err.detail)}`).toContain('7731')
+      expect(`${err.message} ${String(err.detail)}`).toContain('VALUE-7731')
       const { text } = logged((log) => write(log, err))
-      expect(text).not.toContain('7731')
+      expect(text).not.toContain('VALUE-7731')
       expect(text).toContain(code)
     })
   })
@@ -170,7 +171,7 @@ describe('createLogger errorValues', () => {
     expect(json.job).toMatchObject({ when: '1970-01-01T00:00:00.000Z', box: { size: 3 }, none: null, list: [1, 2] })
     const loop: Record<string, unknown> = { err }
     loop.self = loop
-    expect(logged((log) => log.info({ loop }, 'x')).text).not.toContain('7731')
+    expect(logged((log) => log.info({ loop }, 'x')).text).not.toContain('VALUE-7731')
   })
 
   it('gives a serializer of a child logger the original error', () => {

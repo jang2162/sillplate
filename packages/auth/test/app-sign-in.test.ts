@@ -465,10 +465,14 @@ it('keeps the secret of the app, the request and the number out of the database 
   const { code } = (await approve(call, app, key)).body
   await finish(call, app, wrong(code))
   await finish(call, app, code)
-  const written = [...queries(), JSON.stringify(await stored(db)), JSON.stringify(events)].join('\n')
+  const rows = [await stored(db), events]
+  const written = [...queries(), JSON.stringify(rows)].join('\n')
   expect(written).toContain('app-sign-in')
   for (const secret of [app.verifier, app.request, app.tag]) expect(written).not.toContain(secret)
-  expect(written).not.toMatch(new RegExp(`(?<!\\d)${code}(?!\\d)`))
+  // 앱에 넣을 숫자는 늘 글자다. 여섯 자리인 기한(밀리초)이나 해시 속 숫자와 우연히 같을 수 있어, 수를 빼고 따로 선 것만 찾는다.
+  const sent = [queries().map((query) => JSON.parse(query)), rows]
+  const strings = JSON.stringify(sent, (_, value) => (typeof value === 'number' ? null : value))
+  expect(strings).not.toMatch(new RegExp(`(?<=\\\\n|[^0-9A-Za-z])${code}(?![0-9A-Za-z])`))
   // 여섯 자리는 백만 번이면 모두 해 볼 수 있다. DB를 읽은 사람이 견줄 수 있는 해시를 남기지 않는다.
   const guesses = [code, `${app.request}${code}`, `${code}${app.request}`]
   for (const text of guesses) {
