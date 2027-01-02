@@ -73,7 +73,7 @@ export function createAppSignIn(deps: Deps): AuthRoute[] {
   const seconds = (ms: number) => Math.ceil(ms / 1000)
   const answer = (body: unknown): AuthResponse => ({ status: 200, headers: NO_STORE, cookies: [], body })
   const codeHash = ({ id }: Asked, code: string) => signed.mac(`${PURPOSE} code`, `${id}\n${code}`)
-  const assertOpen = (held: store.AppRequest) => {
+  const assertOpen = (held: store.PendingRequest<store.AppApproval>) => {
     if (held.closed) throw expired()
     if (held.wrong >= TRIES) throw exhausted()
   }
@@ -91,10 +91,10 @@ export function createAppSignIn(deps: Deps): AuthRoute[] {
     deps.assertSafeTransport(request)
     const asked = read(parse(z.object({ request: text }), request.body).request)
     await store.inTransaction(pool, async (client) => {
-      const held = await store.lockAppRequest(client, asked.id)
+      const held = await store.lockRequest<store.AppApproval>(client, PURPOSE, asked.id)
       if (!held) return
       assertOpen(held)
-      await store.saveAppRequest(client, asked.id, { ...held, approval: null })
+      await store.saveRequest(client, asked.id, { ...held, approval: null })
     })
     return answer({ ...(await second.askPasskey(asked.id)), expiresIn: seconds(asked.msLeft) })
   }
@@ -115,7 +115,7 @@ export function createAppSignIn(deps: Deps): AuthRoute[] {
     await deps.admit(request, account, how)
     const code = String(randomInt(1_000_000)).padStart(6, '0')
     await store.inTransaction(pool, async (client) => {
-      const held = await store.openAppRequest(client, asked.id, asked.msLeft)
+      const held = await store.openRequest<store.AppApproval>(client, PURPOSE, asked.id, asked.msLeft)
       if (!held) throw expired()
       assertOpen(held)
       const approval = {
@@ -125,7 +125,7 @@ export function createAppSignIn(deps: Deps): AuthRoute[] {
         signedAt: new Date().toISOString(),
         code: codeHash(asked, code),
       }
-      await store.saveAppRequest(client, asked.id, { ...held, approval })
+      await store.saveRequest(client, asked.id, { ...held, approval })
     })
     return answer({ code, tag: asked.tag, user: deps.userOf(account), expiresIn: seconds(asked.msLeft) })
   }
@@ -134,18 +134,18 @@ export function createAppSignIn(deps: Deps): AuthRoute[] {
   async function redeem(request: AuthRequest, asked: Asked, code: string): Promise<store.AppApproval> {
     const given = codeHash(asked, code)
     const { approval, wrong } = await store.inTransaction(pool, async (client) => {
-      const held = await store.lockAppRequest(client, asked.id)
+      const held = await store.lockRequest<store.AppApproval>(client, PURPOSE, asked.id)
       if (!held?.approval) {
         if (held) assertOpen(held)
         return { approval: null, wrong: null } // 아직 아무도 승인하지 않았다. 맞힐 숫자가 없어 세지 않는다.
       }
       assertOpen(held)
       if (sameHash(Buffer.from(held.approval.code), Buffer.from(given))) {
-        await store.saveAppRequest(client, asked.id, { ...held, approval: null, closed: true })
+        await store.saveRequest(client, asked.id, { ...held, approval: null, closed: true })
         return { approval: held.approval, wrong: null }
       }
       const next = { ...held, wrong: held.wrong + 1 }
-      await store.saveAppRequest(client, asked.id, next)
+      await store.saveRequest(client, asked.id, next)
       return { approval: null, wrong: next }
     })
     if (approval) return approval

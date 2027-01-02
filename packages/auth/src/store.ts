@@ -148,6 +148,11 @@ export async function savePassword(q: Queryable, userId: string, hash: string): 
   )
 }
 
+/** 트랜잭션이 끝날 때까지 비밀번호를 바꾸지 못하게 붙든다. 바꾸는 중이면 기다린다. 세션을 붙든 다음에 부른다. */
+export async function holdPassword(client: pg.ClientBase, userId: string): Promise<void> {
+  await client.query("SELECT FROM core.account WHERE user_id = $1 AND provider_id = 'credential' FOR SHARE", [userId])
+}
+
 /** 비밀번호만으로 들어올 수 있는 계정인지를 바꾼다. 저장된 해시의 앞글자도 함께 맞춘다. */
 export async function setSecondFactor(q: Queryable, userId: string, on: boolean): Promise<void> {
   await q.query('UPDATE core."user" SET second_factor = $2, updated_at = now() WHERE id = $1', [userId, on])
@@ -498,32 +503,42 @@ export async function useChallenge(q: Queryable, challenge: string, lifetimeMs: 
 
 /** 브라우저가 한 승인. `code`는 숫자의 해시다. */
 export type AppApproval = { userId: string; passkeyId: string; epoch: string; signedAt: string; code: string }
-/** 앱이 시작한 로그인 하나. 승인된 다음에만 줄이 있다. `closed`는 이미 로그인에 썼다는 뜻이다. */
-export type AppRequest = { approval: AppApproval | null; wrong: number; closed: boolean }
+/**
+ * 브라우저의 승인을 기다리는 요청 하나. 승인하거나 거부한 다음에만 줄이 있다. 줄의 `purpose`(`identifier`)가 다르면 없는 것과 같다.
+ * `closed`는 이미 썼다는 뜻이다. 거부한 것은 `denied`다.
+ */
+export type PendingRequest<Approval> = { approval: Approval | null; wrong: number; closed: boolean | 'denied' }
 
-const APP_SIGN_IN = 'app-sign-in'
+const PENDING = 'SELECT value FROM core.verification WHERE id = $1 AND identifier = $2 AND expires_at > now()'
 
-/** 트랜잭션이 끝날 때까지 같은 요청의 다른 일을 세운다. 없거나 기한이 지났으면 null. */
-export async function lockAppRequest(client: pg.ClientBase, id: string): Promise<AppRequest | null> {
-  const { rows } = await client.query<{ value: string }>(
-    'SELECT value FROM core.verification WHERE id = $1 AND identifier = $2 AND expires_at > now() FOR UPDATE',
-    [id, APP_SIGN_IN],
-  )
+export async function findRequest<A>(q: Queryable, purpose: string, id: string): Promise<PendingRequest<A> | null> {
+  const { rows } = await q.query<{ value: string }>(PENDING, [id, purpose])
   return rows[0] ? JSON.parse(rows[0].value) : null
 }
 
-/** 줄이 없으면 만들고 `lockAppRequest`처럼 세운다. 기한이 지난 다른 줄을 치운다. */
-export async function openAppRequest(client: pg.ClientBase, id: string, lifetimeMs: number): Promise<AppRequest | null> {
-  await client.query('DELETE FROM core.verification WHERE identifier = $1 AND expires_at < now()', [APP_SIGN_IN])
-  const fresh: AppRequest = { approval: null, wrong: 0, closed: false }
+/** 트랜잭션이 끝날 때까지 같은 요청의 다른 일을 세운다. 없거나 기한이 지났으면 null. */
+export async function lockRequest<A>(client: pg.ClientBase, purpose: string, id: string): Promise<PendingRequest<A> | null> {
+  const { rows } = await client.query<{ value: string }>(`${PENDING} FOR UPDATE`, [id, purpose])
+  return rows[0] ? JSON.parse(rows[0].value) : null
+}
+
+/** 줄이 없으면 만들고 `lockRequest`처럼 세운다. 기한이 지난 다른 줄을 치운다. */
+export async function openRequest<A>(
+  client: pg.ClientBase,
+  purpose: string,
+  id: string,
+  lifetimeMs: number,
+): Promise<PendingRequest<A> | null> {
+  await client.query('DELETE FROM core.verification WHERE identifier = $1 AND expires_at < now()', [purpose])
+  const fresh: PendingRequest<A> = { approval: null, wrong: 0, closed: false }
   await client.query(
     `INSERT INTO core.verification (id, identifier, value, expires_at)
      VALUES ($1, $2, $3, now() + $4 * interval '1 millisecond') ON CONFLICT (id) DO NOTHING`,
-    [id, APP_SIGN_IN, JSON.stringify(fresh), lifetimeMs],
+    [id, purpose, JSON.stringify(fresh), lifetimeMs],
   )
-  return lockAppRequest(client, id)
+  return lockRequest(client, purpose, id)
 }
 
-export async function saveAppRequest(client: pg.ClientBase, id: string, request: AppRequest): Promise<void> {
+export async function saveRequest<A>(client: pg.ClientBase, id: string, request: PendingRequest<A>): Promise<void> {
   await client.query('UPDATE core.verification SET value = $2, updated_at = now() WHERE id = $1', [id, JSON.stringify(request)])
 }

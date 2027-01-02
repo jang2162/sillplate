@@ -35,6 +35,16 @@ it('the screens carry no server code and need nothing but React', async () => {
   expect(code).not.toMatch(/node:|better-auth|\bprocess\./)
 })
 
+it('a CLI can bundle the program side without the server', async () => {
+  const program = await bundled('connect-program.ts')
+  expect(program.files).toEqual(['connect-program.ts'])
+  expect(program.imports).toEqual([])
+  expect(program.code).not.toMatch(/node:|\bprocess\.|\bBuffer\b/) // 앱의 웹뷰에서도 돈다.
+  const node = await bundled('connect-node.ts')
+  expect(node.files).toEqual(['connect-node.ts'])
+  expect(node.imports).toEqual(['node:child_process', 'node:http'])
+})
+
 it('the check above would notice server code', async () => {
   const { files, imports } = await bundled('index.ts')
   expect(files).toContain('engine.ts')
@@ -65,7 +75,15 @@ async function declaredImports(entries: string[]): Promise<string[]> {
 
 it('the public types do not reach Better Auth', async () => {
   // 그쪽의 선언 파일은 bun:sqlite를 찾는다. skipLibCheck를 켜지 않은 서비스의 타입 검사가 떨어진다.
-  const packages = await declaredImports(['index.d.ts', 'config.d.ts', 'fastify.d.ts', 'hono.d.ts', 'react.d.ts'])
+  const packages = await declaredImports([
+    'index.d.ts',
+    'config.d.ts',
+    'fastify.d.ts',
+    'hono.d.ts',
+    'react.d.ts',
+    'connect-program.d.ts',
+    'connect-node.d.ts',
+  ])
   expect(packages).toContain('pg')
   expect(packages.filter((name) => name.includes('better') || name.includes('webauthn'))).toEqual([])
   // 선언 파일을 모두 만든다. 바쁜 컴퓨터에서는 기본 제한(5초)을 넘긴다.

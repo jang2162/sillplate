@@ -38,6 +38,16 @@
       "types": "./dist/config.d.ts",
       "default": "./dist/config.js"
     },
+    "./connect": {
+      "@sillplate/source": "./src/connect-program.ts",
+      "types": "./dist/connect-program.d.ts",
+      "default": "./dist/connect-program.js"
+    },
+    "./connect/node": {
+      "@sillplate/source": "./src/connect-node.ts",
+      "types": "./dist/connect-node.d.ts",
+      "default": "./dist/connect-node.js"
+    },
     "./fastify": {
       "@sillplate/source": "./src/fastify.ts",
       "types": "./dist/fastify.d.ts",

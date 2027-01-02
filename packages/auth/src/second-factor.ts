@@ -101,6 +101,9 @@ export function createSecondFactor(deps: Deps) {
     return { totp, passkeys, any: totp !== null || passkeys.length > 0 }
   }
 
+  /** 켜 둔 수단이 다른 주소의 패스키뿐이어도 등록한 것으로 본다. 아니면 비밀번호만으로 바꿔 치울 수 있게 된다. */
+  const isEnrolled = async (account: store.AccountRow) => account.secondFactor || (await factorsOf(pool, account.id)).any
+
   /** 비밀번호가 맞았지만 그것만으로는 열 수 없는 사람에게 주는 답. 세션을 만들지 않는다. */
   async function nextStep(request: AuthRequest, account: store.AccountRow): Promise<AuthResponse> {
     const { totp, passkeys, any } = await factorsOf(pool, account.id)
@@ -221,14 +224,17 @@ export function createSecondFactor(deps: Deps) {
 
   const isConfirmed = ({ confirmedAt }: StoredSession) => confirmedAt !== null && Date.now() - confirmedAt.getTime() < CONFIRMED_MS
 
+  function assertConfirmed(session: StoredSession): void {
+    if (isConfirmed(session)) return
+    throw problems.permissionDenied({ reason: 'confirmation_required', detail: 'Confirm who you are first: POST /api/auth/confirm.' })
+  }
+
   /** 보안 설정을 바꿀 수 있는 사람. 로그인한 지 오래됐으면 다시 확인하게 한다. */
   async function requireConfirmed(request: AuthRequest) {
     const { value: session, cookies } = await deps.authenticate(request)
     if (!session) throw problems.unauthenticated()
     deps.assertSafeTransport(request)
-    if (!isConfirmed(session)) {
-      throw problems.permissionDenied({ reason: 'confirmation_required', detail: 'Confirm who you are first: POST /api/auth/confirm.' })
-    }
+    assertConfirmed(session)
     return { session, cookies, userId: session.user.id }
   }
 
@@ -515,6 +521,8 @@ export function createSecondFactor(deps: Deps) {
     offered,
     addable,
     needs,
+    assertConfirmed,
+    isEnrolled,
     nextStep,
     clearStep,
     askPasskey,
