@@ -1,5 +1,5 @@
 import type { PublicAuthConfig, SecurityOverview, SessionUser, SignedIn, SignInPolicy, SignInResult } from './contract.ts'
-import { browserCredentials, createPasskey, usePasskey } from './webauthn.ts'
+import { browserCredentials, createPasskey, toText, usePasskey } from './webauthn.ts'
 import type { CreationOptions, Credentials, RequestOptions } from './webauthn.ts'
 
 /**
@@ -32,8 +32,13 @@ export type AuthErrorKind =
   | 'unavailable'
   | 'unexpected'
 
+/** `appSignIn`을 켠 서비스에만 온다. `AuthErrorKind`에 더하지 않는다. 그 종류를 모두 세어 둔 서비스의 타입 검사가 떨어진다. */
+export type AppSignInErrorKind = 'app_sign_in_expired' | 'app_code_invalid' | 'app_code_exhausted'
+
+type Kind = AuthErrorKind | AppSignInErrorKind
+
 /** `{minutes}`는 기다릴 시간이다. */
-const MESSAGES: Record<AuthErrorKind, string> = {
+const MESSAGES: Record<Kind, string> = {
   offline: '서버에 연결하지 못했습니다. 네트워크를 확인하세요.',
   setup_key_invalid: '설정 키가 올바르지 않습니다. 서버 로그에 마지막으로 나온 키를 입력하세요.',
   setup_key_expired: '설정 키가 만료되었습니다. 서버에서 새 키를 발급하세요.',
@@ -50,6 +55,9 @@ const MESSAGES: Record<AuthErrorKind, string> = {
   setup_expired: '등록할 시간이 지났습니다. 처음부터 다시 등록하세요.',
   confirmation_required: '계속하려면 본인 확인이 필요합니다.',
   last_second_factor: '이 서버는 2단계 인증이 필수입니다. 다른 방법을 먼저 등록하세요.',
+  app_sign_in_expired: '시간이 지나 만료되었습니다. 다시 시작하세요.',
+  app_code_invalid: '숫자가 올바르지 않습니다. 브라우저에 나온 숫자를 확인하세요.',
+  app_code_exhausted: '숫자를 다섯 번 잘못 입력했습니다. 다시 시작하세요.',
   unauthenticated: '로그인이 만료되었습니다. 다시 로그인하세요.',
   validation_failed: '입력한 내용을 확인하세요.',
   too_many_attempts: '시도 횟수를 초과했습니다. {minutes}분 뒤에 다시 시도하세요.',
@@ -61,7 +69,7 @@ const MESSAGES: Record<AuthErrorKind, string> = {
 
 /** `message`는 사람에게 그대로 보인다. */
 export class AuthError extends Error {
-  readonly kind: AuthErrorKind
+  readonly kind: AuthErrorKind | AppSignInErrorKind
   /** 답을 받지 못했으면 null. */
   readonly status: number | null
   /** 서버가 준 까닭. `kind`에 없는 것(`account_blocked`, 서비스가 던진 것)을 가를 때 쓴다. */
@@ -72,7 +80,7 @@ export class AuthError extends Error {
   readonly requestId: string | null
 
   constructor(
-    kind: AuthErrorKind,
+    kind: AuthErrorKind | AppSignInErrorKind,
     message: string,
     more: { status?: number; reason?: string; fields?: Record<string, string>; requestId?: string; cause?: unknown } = {},
   ) {
@@ -135,7 +143,36 @@ export type AuthClient = {
   removePasskey(id: string): Promise<void>
   /** 새로 발급한다. 앞의 것은 모두 못 쓰게 된다. */
   newRecoveryCodes(): Promise<string[]>
+
+  /** 패스키를 쓸 수 없는 앱이 부른다. 서버가 `appSignIn`을 켰을 때만 있다. */
+  startAppSignIn(): Promise<AppSignInRequest>
+  /** 앱이 연 브라우저가 부른다. 이 요청으로 앞에 받은 숫자가 있으면 그 순간 못 쓰게 된다. */
+  openAppSignIn(request: string): Promise<AppApprovalRequest>
+  /** 화면이 스스로 알아낸 일(시간이 지남)을 서버의 것과 같은 글로 알린다. */
+  errorFor(kind: AuthErrorKind | AppSignInErrorKind): AuthError
 }
+
+/** 앱이 시작한 로그인 하나. 앱의 비밀값은 `finish` 안에만 있고 꺼낼 수 없다. 화면을 닫으면 사라지고 그 요청도 끝난다. */
+export type AppSignInRequest = {
+  /** 브라우저로 넘길 글자. 주소의 `#` 뒤에 둔다. 이것만으로는 아무것도 열리지 않는다. */
+  request: string
+  /** 앱으로 돌아온 링크가 이 요청의 것인지 견준다. */
+  tag: string
+  /** 남은 시간(초). */
+  expiresIn: number
+  /** 브라우저에 나온 숫자로 로그인한다. 다섯 번 틀리면 요청이 끝난다. */
+  finish(code: string): Promise<SignedIn>
+}
+
+/** 브라우저에서 연 그 요청. */
+export type AppApprovalRequest = {
+  expiresIn: number
+  /** 이 요청을 위한 패스키 서명을 새로 받는다. 한 번만 부를 수 있다. **버튼을 누른 처리 안에서 바로 부른다.** */
+  approve(): Promise<AppApproval>
+}
+
+/** 로그인시킬 사람과, 앱으로 나를 숫자. 이 브라우저는 로그인되지 않는다. */
+export type AppApproval = { code: string; tag: string; user: SessionUser; expiresIn: number }
 
 /** 인증 앱의 코드, 또는 복구 코드. */
 export type CodeProof = { code: string } | { recoveryCode: string }
@@ -144,13 +181,13 @@ export type TotpSetup = { secret: string; uri: string; state: string; expiresAt:
 export type AuthClientOptions = {
   fetch?: typeof fetch
   /** 기본 문구를 바꾼다. 다른 언어나 말끝을 쓰는 앱이 준다. */
-  messages?: Partial<Record<AuthErrorKind, string>>
+  messages?: Partial<Record<AuthErrorKind | AppSignInErrorKind, string>>
   /** 기본은 `navigator.credentials`. */
   credentials?: Credentials
 }
 
 /** 서버의 `reason`과 이름이 같은 것. */
-const REASONS: ReadonlySet<string> = new Set<AuthErrorKind>([
+const REASONS: ReadonlySet<string> = new Set<Kind>([
   'setup_key_invalid',
   'setup_key_expired',
   'setup_completed',
@@ -163,6 +200,9 @@ const REASONS: ReadonlySet<string> = new Set<AuthErrorKind>([
   'setup_expired',
   'confirmation_required',
   'last_second_factor',
+  'app_sign_in_expired',
+  'app_code_invalid',
+  'app_code_exhausted',
   'too_many_attempts',
   'https_required',
   'cross_origin',
@@ -180,8 +220,8 @@ const PROMPT_ERRORS: Record<string, AuthErrorKind | undefined> = {
 
 type Problem = { code?: unknown; reason?: unknown; userMessage?: unknown; requestId?: unknown; errors?: unknown }
 
-function kindOf(status: number, { code, reason }: Problem): AuthErrorKind {
-  if (typeof reason === 'string' && REASONS.has(reason)) return reason as AuthErrorKind
+function kindOf(status: number, { code, reason }: Problem): Kind {
+  if (typeof reason === 'string' && REASONS.has(reason)) return reason as Kind
   if (code === 'validation_failed') return 'validation_failed'
   if (status === 401) return 'unauthenticated'
   if (status === 429) return 'too_many_attempts'
@@ -253,18 +293,24 @@ export function createAuthClient(opts: AuthClientOptions = {}): AuthClient {
     return result
   }
 
+  const errorFor = (kind: Kind, cause?: unknown) => new AuthError(kind, messages[kind], { cause })
   const credentialsOf = () => opts.credentials ?? browserCredentials()
-  /** 서버에서 옵션을 받아 브라우저의 창을 띄우고, 서버에 보낼 것을 돌려준다. */
-  async function askBrowser<O>(path: string, prompt: (credentials: Credentials, options: O) => Promise<object>) {
+  type Prompt<O> = (credentials: Credentials, options: O) => Promise<object>
+  /** 브라우저의 창을 띄우고, 서버에 보낼 것을 돌려준다. */
+  async function promptWith<O>({ options, state }: { options: O; state: string }, prompt: Prompt<O>) {
     const credentials = credentialsOf()
-    if (!credentials) throw new AuthError('passkey_unavailable', messages.passkey_unavailable)
-    const { options, state } = (await call('POST', path)) as { options: O; state: string }
+    if (!credentials) throw errorFor('passkey_unavailable')
     try {
       return { state, response: await prompt(credentials, options) }
     } catch (e) {
       const kind = PROMPT_ERRORS[(e as { name?: string } | null)?.name ?? '']
-      throw kind ? new AuthError(kind, messages[kind], { cause: e }) : e
+      throw kind ? errorFor(kind, e) : e
     }
+  }
+  /** 서버에서 옵션을 받아 창을 띄운다. */
+  async function askBrowser<O>(path: string, prompt: Prompt<O>) {
+    if (!credentialsOf()) throw errorFor('passkey_unavailable')
+    return promptWith((await call('POST', path)) as { options: O; state: string }, prompt)
   }
   const passkeyProof = () => askBrowser<RequestOptions>('/api/auth/passkeys/sign-in/options', usePasskey)
 
@@ -319,6 +365,26 @@ export function createAuthClient(opts: AuthClientOptions = {}): AuthClient {
     },
     removePasskey: async (id) => void (await call('POST', '/api/auth/passkeys/remove', { id })),
     newRecoveryCodes: async () => ((await call('POST', '/api/auth/recovery-codes')) as { recoveryCodes: string[] }).recoveryCodes,
+
+    async startAppSignIn() {
+      // 암호화되지 않은 주소의 화면에는 없다. 패스키도 그런 주소에서는 쓸 수 없다.
+      if (!crypto.subtle) throw errorFor('passkey_unavailable')
+      const verifier = toText(crypto.getRandomValues(new Uint8Array(32)).buffer)
+      const verifierHash = toText(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)))
+      const made = (await call('POST', '/api/auth/app-sign-in/start', { verifierHash })) as Omit<AppSignInRequest, 'finish'>
+      const { request } = made
+      return { ...made, finish: async (code) => signedIn(await call('POST', '/api/auth/app-sign-in/finish', { request, verifier, code })) }
+    },
+    async openAppSignIn(request) {
+      type Asked = { options: RequestOptions; state: string; expiresIn: number }
+      const { expiresIn, ...asked } = (await call('POST', '/api/auth/app-sign-in/options', { request })) as Asked
+      return {
+        expiresIn,
+        approve: async () =>
+          (await call('POST', '/api/auth/app-sign-in/approve', { request, ...(await promptWith(asked, usePasskey)) })) as AppApproval,
+      }
+    },
+    errorFor: (kind) => errorFor(kind),
   }
 }
 

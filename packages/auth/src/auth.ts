@@ -3,6 +3,7 @@ import { enterTenantClient, getDbMode } from '@sillplate/db'
 import { clientAddress, HttpProblem, problems, trustsProxy } from '@sillplate/http'
 import type pg from 'pg'
 import { z } from 'zod'
+import { createAppSignIn } from './app-sign-in.ts'
 import { CommandError } from './command-error.ts'
 import type { PublicAuthConfig, SecondFactorMethod, SessionUser, SignInPolicy } from './contract.ts'
 import { createEngine, realEmail } from './engine.ts'
@@ -136,6 +137,8 @@ export type AuthEvent = {
   user: { id: string; username: string } | null
   /** 로그인(`login_succeeded`, `login_failed`)이 무엇으로 끝났는지. */
   method?: 'password' | SecondFactorMethod
+  /** 앱이 브라우저에서 확인받은 로그인이다(`appSignIn`). `login_succeeded`와 `login_failed`에만 온다. */
+  throughBrowser?: true
   /** `account_recovered`에서 2단계 인증까지 지웠는지. */
   secondFactorReset?: boolean
   /** `sign_in_policy_changed`에서. */
@@ -173,6 +176,11 @@ export type AuthOptions<S extends z.ZodType = z.ZodType> = {
    */
   secondFactor?: SecondFactorOptions
   /**
+   * 패스키를 쓸 수 없는 앱(데스크톱 앱의 웹뷰)이 브라우저에서 확인받아 로그인하게 한다(ADR-0014).
+   * **앱과 브라우저의 화면을 만든 뒤에 주세요.** 기본은 꺼져 있고 그 주소가 없다.
+   */
+  appSignIn?: boolean
+  /**
    * 로그인을 막을 계정인가(비활성, 정지). 아니면 null. 던지면 아무도 들이지 않는다.
    * 그 사람임이 확인된 **뒤에만** 부른다. 비밀번호를 모르는 사람은 막힌 계정인지 알 수 없다. 비밀번호, 둘째 단계, 패스키, 복구 링크,
    * 옛 쿠키가 모두 이것을 지난다. 이미 로그인한 세션은 보지 않으므로, 막았다고 저장한 **다음에** `endSessions`를 부른다.
@@ -197,6 +205,17 @@ export type AuthOptions<S extends z.ZodType = z.ZodType> = {
 }
 
 export type AuthResponse = { status: number; headers: Record<string, string>; cookies: string[]; body?: unknown }
+
+/** 로그인을 끝낼 때 부르는 쪽이 더하는 것. */
+export type Completion = {
+  /** 답에 더 실을 것. */
+  body?: Record<string, unknown>
+  /** false면 `login_succeeded`를 남기지 않는다. 다른 일로 이미 남긴 것이다. */
+  record?: boolean
+  /** 본인임을 확인한 때. 기본은 지금이다. */
+  confirmedAt?: Date
+  throughBrowser?: true
+}
 
 export type AuthRoute = { method: 'GET' | 'POST'; path: string; handle(request: AuthRequest): Promise<AuthResponse> }
 
@@ -383,16 +402,16 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
   }
 
   /** 로그인하려던 것이 막혔으면 남긴다. */
-  async function admit(request: AuthRequest, account: { id: string; username: string }, method?: AuthEvent['method']): Promise<void> {
+  async function admit(request: AuthRequest, account: { id: string; username: string }, more: Partial<AuthEvent> = {}): Promise<void> {
     try {
       await assertNotBlocked(account)
     } catch (e) {
-      if (isBlocked(e)) await emitBlocked(request, account, method)
+      if (isBlocked(e)) await emitBlocked(request, account, more)
       throw e
     }
   }
-  const emitBlocked = (request: AuthRequest, { id, username }: { id: string; username: string }, method?: AuthEvent['method']) =>
-    emit('auth.login_failed', { id, username }, request, { outcome: 'denied', method })
+  const emitBlocked = (request: AuthRequest, { id, username }: { id: string; username: string }, more: Partial<AuthEvent>) =>
+    emit('auth.login_failed', { id, username }, request, { outcome: 'denied', ...more })
 
   const names = (username: string) => [username, service.name]
 
@@ -529,17 +548,21 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
     await emit('auth.setup_completed', { id: userId, username }, request)
     const account = (await store.findById(pool, userId))!
     if (second.needs(account)) return second.nextStep(request, account)
-    return complete(request, account, 'password', {}, false)
+    return complete(request, account, 'password', { record: false })
   }
 
   /**
    * **세션을 만드는 곳은 여기뿐이다.** 비밀번호만으로 들어올 수 없는 계정이면 무엇을 확인했는지 보고 스스로 거절한다.
    * 부르는 쪽이 판단을 빠뜨려도 비밀번호만으로 열리지 않는다.
    */
-  async function openSession(request: AuthRequest, account: store.AccountRow, proof: Proof): Promise<string[]> {
+  async function openSession(
+    request: AuthRequest,
+    account: store.AccountRow,
+    proof: Proof,
+    confirmedAt: Date | null = new Date(),
+  ): Promise<string[]> {
     const secondFactor = proof === 'totp' || proof === 'recovery_code' || proof === 'passkey'
     if (second.needs(account) && !secondFactor) throw new Error(`${proof}만으로는 세션을 만들 수 없는 계정입니다.`)
-    const confirmedAt = proof === 'previous_cookie' ? null : new Date()
     const { id, cookies } = await engine.issueSession(account.id, clientOf(request), { secondFactor, confirmedAt })
     // 앞에서 본 뒤에 막혔을 수 있다. 막는 쪽은 저장한 다음 세션을 지우므로, 만든 다음 한 번 더 보면 어느 쪽이 먼저여도 남지 않는다.
     try {
@@ -556,23 +579,23 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
     request: AuthRequest,
     account: store.AccountRow,
     proof: Exclude<Proof, 'previous_cookie'>,
-    more: Record<string, unknown> = {},
-    record = true,
+    { body, record = true, confirmedAt, throughBrowser }: Completion = {},
   ): Promise<AuthResponse> {
+    const how = { method: proof, throughBrowser }
     let cookies: string[]
     try {
-      cookies = await openSession(request, account, proof)
+      cookies = await openSession(request, account, proof, confirmedAt)
     } catch (e) {
-      if (isBlocked(e)) await emitBlocked(request, account, proof)
+      if (isBlocked(e)) await emitBlocked(request, account, how)
       throw e
     }
-    if (record) await emit('auth.login_succeeded', { id: account.id, username: account.username }, request, { method: proof })
+    if (record) await emit('auth.login_succeeded', { id: account.id, username: account.username }, request, how)
     const left = account.secondFactor ? { recoveryCodesLeft: await store.countRecoveryCodes(pool, account.id) } : {}
     return {
       status: 200,
       headers: NO_STORE,
       cookies: [...cookies, rememberBrowser(account.id), ...second.clearStep(request)],
-      body: { status: 'signed_in', user: userOf(account), ...left, ...more },
+      body: { status: 'signed_in', user: userOf(account), ...left, ...body },
     }
   }
 
@@ -601,7 +624,7 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
       throw invalidCredentials()
     }
     attempt.release()
-    await admit(request, account, 'password')
+    await admit(request, account, { method: 'password' })
     await instanceState({ fresh: true }) // 명령이 방금 바꿨거나, 서버가 막 떠서 아직 읽지 않았을 수 있다.
     return second.needs(account) ? second.nextStep(request, account) : complete(request, account, 'password')
   }
@@ -624,7 +647,7 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
     if (!account) return nobody
     let cookies: string[]
     try {
-      cookies = await openSession(request, account, 'previous_cookie')
+      cookies = await openSession(request, account, 'previous_cookie', null)
     } catch (e) {
       if (isBlocked(e)) return nobody
       throw e
@@ -806,6 +829,9 @@ export function createAuth<S extends z.ZodType = z.ZodType>(opts: AuthOptions<S>
     },
     { method: 'POST', path: '/api/auth/recover', handle: recover },
     ...second.routes,
+    ...(opts.appSignIn
+      ? createAppSignIn({ pool, authSecret: config.AUTH_SECRET, second, assertSafeTransport, emit, admit, complete, userOf })
+      : []),
   ]
 
   let warnedAboutProxy = false

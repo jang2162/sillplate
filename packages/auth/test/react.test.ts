@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { StrictMode } from 'react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import {
   AuthError,
+  useAppApproval,
+  useAppSignIn,
   useAuthConfig,
   useAuthRequest,
   useConfirmation,
@@ -13,7 +15,16 @@ import {
   useSetup,
   useSignIn,
 } from '../src/react.ts'
-import type { AuthClient, AuthErrorKind, AuthPageConfig, SecurityOverview, SignedIn } from '../src/react.ts'
+import type {
+  AppApproval,
+  AppSignInErrorKind,
+  AppSignInRequest,
+  AuthClient,
+  AuthErrorKind,
+  AuthPageConfig,
+  SecurityOverview,
+  SignedIn,
+} from '../src/react.ts'
 
 const KEY = '7KQ2M-9TX4C-HB6RN-3WYPD'
 const USER = { id: 'u1', username: 'mina', name: 'mina', email: null, role: 'admin' as const }
@@ -28,7 +39,7 @@ const config = (previousToken = false): AuthPageConfig => ({
   singleAccount: false,
 })
 
-const fail = (kind: AuthErrorKind, fields: Record<string, string> = {}) =>
+const fail = (kind: AuthErrorKind | AppSignInErrorKind, fields: Record<string, string> = {}) =>
   Promise.reject(new AuthError(kind, kind, { status: kind === 'offline' ? undefined : 400, fields }))
 
 /** 부른 것만 준다. 나머지를 부르면 시험이 떨어진다. */
@@ -366,6 +377,15 @@ describe('useSignIn', () => {
     expect(result.current).toMatchObject({ step: 'password', error: null })
   })
 
+  it('carries on with a sign-in that ended elsewhere, and shows new recovery codes when none are left', async () => {
+    const newRecoveryCodes = vi.fn(async () => ['AAAAA-AAAAA-AAAAA'])
+    const { result, onDone } = start({ newRecoveryCodes })
+    await act(() => result.current.continueWith(SIGNED_IN))
+    expect(onDone).toHaveBeenCalledExactlyOnceWith(USER, { recoveryCodesLeft: null })
+    await act(() => result.current.continueWith({ ...SIGNED_IN, recoveryCodesLeft: 0 }))
+    expect(result.current).toMatchObject({ step: 'recovery_codes', recoveryCodes: ['AAAAA-AAAAA-AAAAA'] })
+  })
+
   it('takes a passkey instead of the password', async () => {
     const signInWithPasskey = vi
       .fn<AuthClient['signInWithPasskey']>()
@@ -387,6 +407,240 @@ describe('useSignIn', () => {
       await act(() => result.current.submitPassword({ login: 'mina', password: 'x' }))
       expect(result.current.methods).toEqual(shown)
     }
+  })
+})
+
+describe('useAppSignIn', () => {
+  const APPROVED = { tag: 'tag-1', code: '483201' }
+  const request = (more: Partial<AppSignInRequest> = {}): AppSignInRequest => ({
+    request: 'request-1',
+    tag: APPROVED.tag,
+    expiresIn: 300,
+    finish: vi.fn(async () => SIGNED_IN),
+    ...more,
+  })
+  const errorFor: AuthClient['errorFor'] = (kind) => new AuthError(kind, kind)
+
+  function start(methods: Partial<AuthClient>, openBrowser = vi.fn(async (_request: string) => undefined)) {
+    const onDone = vi.fn()
+    const client = fake({ errorFor, ...methods })
+    return { ...renderHook(() => useAppSignIn({ client, open: openBrowser, onDone })), onDone, openBrowser }
+  }
+
+  it('waits for the browser and is done when its own link comes back', async () => {
+    const made = request()
+    const { result, onDone, openBrowser } = start({ startAppSignIn: async () => made })
+    expect(result.current.step).toBe('idle')
+    await act(() => result.current.start())
+    expect(result.current).toMatchObject({ step: 'waiting', busy: false, error: null })
+    expect(openBrowser).toHaveBeenCalledExactlyOnceWith('request-1')
+    await act(() => result.current.reopen())
+    expect(openBrowser).toHaveBeenCalledTimes(2) // 같은 요청이다.
+    expect(openBrowser).toHaveBeenLastCalledWith('request-1')
+
+    let mine: boolean | undefined
+    await act(async () => void (mine = result.current.accept(APPROVED)))
+    expect(mine).toBe(true)
+    expect(made.finish).toHaveBeenCalledExactlyOnceWith('483201')
+    expect(onDone).toHaveBeenCalledExactlyOnceWith(SIGNED_IN)
+    expect(result.current.step).toBe('idle')
+  })
+
+  it('sends nothing for a link it did not ask for', async () => {
+    const made = request()
+    const { result, onDone } = start({ startAppSignIn: async () => made })
+    expect(result.current.accept(APPROVED)).toBe(false) // 시작한 적이 없다.
+    await act(() => result.current.start())
+    for (const tag of ['', 'tag-2', 'TAG-1']) expect(result.current.accept({ ...APPROVED, tag })).toBe(false)
+    act(() => result.current.cancel())
+    expect(result.current.accept(APPROVED)).toBe(false) // 그만둔 요청이다.
+    expect(made.finish).not.toHaveBeenCalled()
+    expect(onDone).not.toHaveBeenCalled()
+  })
+
+  it('takes the number by hand, and keeps waiting when it was wrong', async () => {
+    const finish = vi
+      .fn<AppSignInRequest['finish']>()
+      .mockImplementationOnce(() => fail('app_code_invalid'))
+      .mockResolvedValue(SIGNED_IN)
+    const { result, onDone } = start({ startAppSignIn: async () => request({ finish }) })
+    await act(() => result.current.start())
+    await act(() => result.current.submitCode('483210'))
+    expect(result.current).toMatchObject({ step: 'waiting', error: { kind: 'app_code_invalid' } })
+    await act(() => result.current.submitCode('483201'))
+    expect(onDone).toHaveBeenCalledOnce()
+  })
+
+  it.each<AppSignInErrorKind>(['app_sign_in_expired', 'app_code_exhausted'])('ends with %s and can start over', async (kind) => {
+    const startAppSignIn = vi
+      .fn<AuthClient['startAppSignIn']>()
+      .mockResolvedValueOnce(request({ finish: () => fail(kind) }))
+      .mockResolvedValue(request({ request: 'request-2', tag: 'tag-2' }))
+    const { result, openBrowser } = start({ startAppSignIn })
+    await act(() => result.current.start())
+    await act(() => result.current.submitCode('000000'))
+    expect(result.current).toMatchObject({ step: 'expired', error: { kind } })
+    expect(result.current.accept(APPROVED)).toBe(false)
+    await act(() => result.current.start())
+    expect(result.current).toMatchObject({ step: 'waiting', error: null })
+    expect(openBrowser).toHaveBeenLastCalledWith('request-2')
+  })
+
+  it('ends by itself after the time the server gave', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    onTestFinished(() => void vi.useRealTimers())
+    const { result } = start({ startAppSignIn: async () => request({ expiresIn: 300 }) })
+    await act(() => result.current.start())
+    await act(() => vi.advanceTimersByTimeAsync(299_000))
+    expect(result.current.step).toBe('waiting')
+    await act(() => vi.advanceTimersByTimeAsync(2_000))
+    expect(result.current).toMatchObject({ step: 'expired', error: { kind: 'app_sign_in_expired' } })
+    expect(result.current.accept(APPROVED)).toBe(false)
+  })
+
+  it('tells why nothing happened when the server or the browser did not answer', async () => {
+    const startAppSignIn = vi
+      .fn<AuthClient['startAppSignIn']>()
+      .mockImplementationOnce(() => fail('offline'))
+      .mockResolvedValue(request())
+    const openBrowser = vi
+      .fn(async (_request: string) => undefined)
+      .mockRejectedValueOnce(new AuthError('unexpected', '브라우저를 열지 못했습니다.'))
+    const { result } = start({ startAppSignIn }, openBrowser)
+    await act(() => result.current.start())
+    expect(result.current).toMatchObject({ step: 'idle', error: { kind: 'offline' } })
+    await act(() => result.current.start())
+    expect(result.current).toMatchObject({ step: 'waiting', error: { message: '브라우저를 열지 못했습니다.' } })
+    await act(() => result.current.reopen())
+    expect(result.current.error).toBeNull()
+  })
+
+  it('takes the link even while the browser is still being opened', async () => {
+    const opening = pending<undefined>()
+    const { result, onDone } = start(
+      { startAppSignIn: async () => request() },
+      vi.fn(() => opening.promise),
+    )
+    act(() => void result.current.start())
+    await waitFor(() => expect(result.current.step).toBe('waiting'))
+    await act(async () => void result.current.accept(APPROVED))
+    expect(onDone).toHaveBeenCalledOnce()
+    opening.resolve(undefined)
+  })
+
+  it('does not open the browser for somebody who gave up while the server was answering', async () => {
+    const made = pending<AppSignInRequest>()
+    const { result, openBrowser } = start({ startAppSignIn: () => made.promise })
+    act(() => void result.current.start())
+    act(() => result.current.cancel())
+    await act(async () => made.resolve(request()))
+    expect(result.current.step).toBe('idle')
+    expect(openBrowser).not.toHaveBeenCalled()
+  })
+})
+
+describe('useAppApproval', () => {
+  const APPROVAL: AppApproval = { code: '483201', tag: 'tag-1', user: USER, expiresIn: 200 }
+  const errorFor: AuthClient['errorFor'] = (kind) => new AuthError(kind, kind)
+  const start = (methods: Partial<AuthClient>, strict = false) => {
+    const client = fake({ errorFor, ...methods })
+    return renderHook(() => useAppApproval({ client }), { wrapper: strict ? StrictMode : undefined })
+  }
+
+  it.each([false, true])('reads the request from the address, hides it and waits for the person (strict mode: %s)', async (strict) => {
+    open('/sign-in/app#request-1')
+    const approve = vi.fn(async () => APPROVAL)
+    const openAppSignIn = vi.fn(async () => ({ expiresIn: 300, approve }))
+    const { result } = start({ openAppSignIn }, strict)
+    expect(result.current.step).toBe('checking')
+    await waitFor(() => expect(result.current.step).toBe('ask'))
+    expect(openAppSignIn).toHaveBeenCalledWith('request-1')
+    expect(window.location.hash).toBe('')
+    // 이미 로그인된 브라우저여도 누르기 전에는 승인하지 않는다.
+    expect(approve).not.toHaveBeenCalled()
+    await act(() => result.current.approve())
+    expect(result.current).toMatchObject({ step: 'approved', approval: APPROVAL, error: null })
+  })
+
+  it('drops the number before it asks for another account', async () => {
+    open('/sign-in/app#request-1')
+    const second = pending<AppApproval>()
+    const openAppSignIn = vi
+      .fn<AuthClient['openAppSignIn']>()
+      .mockResolvedValueOnce({ expiresIn: 300, approve: async () => APPROVAL })
+      .mockResolvedValue({ expiresIn: 200, approve: () => second.promise })
+    const { result } = start({ openAppSignIn })
+    await waitFor(() => expect(result.current.step).toBe('ask'))
+    await act(() => result.current.approve())
+    act(() => void result.current.approve())
+    await waitFor(() => expect(openAppSignIn).toHaveBeenCalledTimes(2)) // 서버에서도 앞 숫자가 끝난다.
+    expect(result.current).toMatchObject({ step: 'ask', approval: null, busy: true })
+    await act(async () => second.resolve({ ...APPROVAL, code: '111111' }))
+    expect(result.current).toMatchObject({ step: 'approved', approval: { code: '111111' } })
+  })
+
+  it('stays when the person cancelled or may not sign in, and asks the server again', async () => {
+    open('/sign-in/app#request-1')
+    const approve = vi
+      .fn<() => Promise<AppApproval>>()
+      .mockImplementationOnce(() => fail('passkey_cancelled'))
+      .mockImplementationOnce(() => Promise.reject(new AuthError('unexpected', '비활성화된 계정입니다.', { reason: 'account_blocked' })))
+      .mockResolvedValue(APPROVAL)
+    const openAppSignIn = vi.fn(async () => ({ expiresIn: 300, approve }))
+    const { result } = start({ openAppSignIn })
+    await waitFor(() => expect(result.current.step).toBe('ask'))
+    await act(() => result.current.approve())
+    expect(result.current).toMatchObject({ step: 'ask', error: { kind: 'passkey_cancelled' } })
+    await act(() => result.current.approve())
+    expect(result.current).toMatchObject({ step: 'ask', error: { message: '비활성화된 계정입니다.' } })
+    await act(() => result.current.approve())
+    expect(result.current.step).toBe('approved')
+    expect(openAppSignIn).toHaveBeenCalledTimes(3) // 서명은 한 번씩이라 누를 때마다 새로 받는다.
+  })
+
+  it('is over when there is no request, it is too old, or the time runs out with the number on the screen', async () => {
+    open('/sign-in/app')
+    expect(start({}).result.current).toMatchObject({ step: 'expired', error: { kind: 'app_sign_in_expired' } })
+    open('/sign-in/app#old')
+    const old = start({ openAppSignIn: () => fail('app_sign_in_expired') })
+    await waitFor(() => expect(old.result.current.step).toBe('expired'))
+
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    onTestFinished(() => void vi.useRealTimers())
+    open('/sign-in/app#request-1')
+    const { result } = start({ openAppSignIn: async () => ({ expiresIn: 300, approve: async () => APPROVAL }) })
+    await act(() => vi.advanceTimersByTimeAsync(0))
+    await act(() => result.current.approve())
+    await act(() => vi.advanceTimersByTimeAsync(199_000))
+    expect(result.current.approval?.code).toBe('483201')
+    await act(() => vi.advanceTimersByTimeAsync(2_000))
+    expect(result.current).toMatchObject({ step: 'expired', approval: null })
+  })
+
+  it('takes a new link opened in the same tab', async () => {
+    open('/sign-in/app#old')
+    const openAppSignIn = vi
+      .fn<AuthClient['openAppSignIn']>()
+      .mockImplementationOnce(() => fail('app_sign_in_expired'))
+      .mockResolvedValue({ expiresIn: 300, approve: async () => APPROVAL })
+    const { result } = start({ openAppSignIn })
+    await waitFor(() => expect(result.current.step).toBe('expired'))
+    await paste('#request-2')
+    await waitFor(() => expect(result.current.step).toBe('ask'))
+    expect(openAppSignIn).toHaveBeenLastCalledWith('request-2')
+    expect(window.location.hash).toBe('')
+  })
+
+  it('can be tried again when the server did not answer', async () => {
+    open('/sign-in/app#request-1')
+    const openAppSignIn = vi
+      .fn<AuthClient['openAppSignIn']>()
+      .mockImplementationOnce(() => fail('offline'))
+      .mockResolvedValue({ expiresIn: 300, approve: async () => APPROVAL })
+    const { result } = start({ openAppSignIn })
+    await waitFor(() => expect(result.current).toMatchObject({ step: 'ask', error: { kind: 'offline' } }))
+    await act(() => result.current.approve())
+    expect(result.current.step).toBe('approved')
   })
 })
 

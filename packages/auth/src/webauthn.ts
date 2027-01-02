@@ -23,7 +23,8 @@ function toBytes(text: string): Uint8Array<ArrayBuffer> {
   return Uint8Array.from(raw, (c) => c.charCodeAt(0))
 }
 
-function toText(buffer: ArrayBuffer): string {
+/** base64url. */
+export function toText(buffer: ArrayBuffer): string {
   let raw = ''
   for (const byte of new Uint8Array(buffer)) raw += String.fromCharCode(byte)
   return btoa(raw).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '')
