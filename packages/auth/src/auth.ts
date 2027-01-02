@@ -230,6 +230,12 @@ export type Completion = {
   /** 본인임을 확인한 때. 기본은 지금이다. */
   confirmedAt?: Date
   throughBrowser?: true
+  /** 이 패스키로 확인했다. 그사이 지웠으면 거절한다. */
+  passkeyId?: string
+  /** 비밀번호를 거치지 않은 로그인. 그사이 비밀번호가 바뀌어도 상관없다. */
+  withoutPassword?: true
+  /** 확인한 것이 그사이 바뀌었을 때의 답. 기본은 비밀번호부터 다시다. */
+  outdated?: () => HttpProblem
 }
 
 export type AuthRoute = { method: 'GET' | 'POST'; path: string; handle(request: AuthRequest): Promise<AuthResponse> }
@@ -585,25 +591,41 @@ export function createAuth<S extends z.ZodType = z.ZodType, D extends z.ZodType 
 
   /**
    * **세션을 만드는 곳은 여기뿐이다.** 비밀번호만으로 들어올 수 없는 계정이면 무엇을 확인했는지 보고 스스로 거절한다.
-   * 부르는 쪽이 판단을 빠뜨려도 비밀번호만으로 열리지 않는다.
+   * 부르는 쪽이 판단을 빠뜨려도 비밀번호만으로 열리지 않는다. 확인한 것이 그사이 바뀌었으면 null.
    */
   async function openSession(
     request: AuthRequest,
     account: store.AccountRow,
     proof: Proof,
-    confirmedAt: Date | null = new Date(),
-  ): Promise<string[]> {
+    { confirmedAt = new Date(), ...basis }: Pick<Completion, 'passkeyId' | 'withoutPassword'> & { confirmedAt?: Date | null } = {},
+  ): Promise<string[] | null> {
     const secondFactor = proof === 'totp' || proof === 'recovery_code' || proof === 'passkey'
     if (second.needs(account) && !secondFactor) throw new Error(`${proof}만으로는 세션을 만들 수 없는 계정입니다.`)
     const { id, cookies } = await engine.issueSession(account.id, clientOf(request), { secondFactor, confirmedAt })
-    // 앞에서 본 뒤에 막혔을 수 있다. 막는 쪽은 저장한 다음 세션을 지우므로, 만든 다음 한 번 더 보면 어느 쪽이 먼저여도 남지 않는다.
+    // 앞에서 본 뒤에 막혔거나 바뀌었을 수 있다. 막는 쪽은 저장한 다음, 바꾸는 쪽은 계정을 잠근 다음 세션을 지운다.
+    // 그래서 만든 다음 한 번 더 보면 어느 쪽이 먼저여도 남지 않는다.
     try {
       await assertNotBlocked(account)
+      if (await stillStands(request, account, proof, basis)) return cookies
     } catch (e) {
       await store.deleteSession(pool, id)
       throw e
     }
-    return cookies
+    await store.deleteSession(pool, id)
+    return null
+  }
+
+  /** 세션을 만들기 전에 확인한 것이 지금도 맞는가. 바꾸는 중이면 끝날 때까지 기다린다. */
+  async function stillStands(
+    request: AuthRequest,
+    account: store.AccountRow,
+    proof: Proof,
+    { passkeyId, withoutPassword }: Pick<Completion, 'passkeyId' | 'withoutPassword'>,
+  ): Promise<boolean> {
+    await store.waitForChanges(pool, account.id)
+    if (proof === 'previous_cookie') return Boolean(await opts.previous?.sessions?.find(request))
+    if (passkeyId !== undefined && !(await second.hasPasskey(account.id, passkeyId))) return false
+    return withoutPassword === true || (await store.findById(pool, account.id))?.passwordHash === account.passwordHash
   }
 
   /** 로그인을 끝낸다. 세션과, 이 브라우저를 알아보는 표시는 여기서만 나간다. */
@@ -611,15 +633,19 @@ export function createAuth<S extends z.ZodType = z.ZodType, D extends z.ZodType 
     request: AuthRequest,
     account: store.AccountRow,
     proof: Exclude<Proof, 'previous_cookie'>,
-    { body, record = true, confirmedAt, throughBrowser }: Completion = {},
+    { body, record = true, throughBrowser, outdated, ...basis }: Completion = {},
   ): Promise<AuthResponse> {
     const how = { method: proof, throughBrowser }
-    let cookies: string[]
+    let cookies: string[] | null
     try {
-      cookies = await openSession(request, account, proof, confirmedAt)
+      cookies = await openSession(request, account, proof, basis)
     } catch (e) {
       if (isBlocked(e)) await emitBlocked(request, account, how)
       throw e
+    }
+    if (!cookies) {
+      await emit('auth.login_failed', { id: account.id, username: account.username }, request, { outcome: 'failure', ...how })
+      throw (outdated ?? (proof === 'password' ? invalidCredentials : second.signInExpired))()
     }
     if (record) await emit('auth.login_succeeded', { id: account.id, username: account.username }, request, how)
     const left = account.secondFactor ? { recoveryCodesLeft: await store.countRecoveryCodes(pool, account.id) } : {}
@@ -697,13 +723,14 @@ export function createAuth<S extends z.ZodType = z.ZodType, D extends z.ZodType 
     const nobody = { value: null, cookies: [] }
     const account = await previousPerson(request)
     if (!account) return nobody
-    let cookies: string[]
+    let cookies: string[] | null
     try {
-      cookies = await openSession(request, account, 'previous_cookie', null)
+      cookies = await openSession(request, account, 'previous_cookie', { confirmedAt: null })
     } catch (e) {
       if (isBlocked(e)) return nobody
       throw e
     }
+    if (!cookies) return nobody
     const { value } = await engine.readSession({ ...clientOf(request), cookie: cookieHeader(cookies) })
     return { value, cookies: [...cookies, rememberBrowser(account.id)] }
   }
@@ -756,15 +783,29 @@ export function createAuth<S extends z.ZodType = z.ZodType, D extends z.ZodType 
     return { status: 204, headers: NO_STORE, cookies }
   }
 
-  /** 세션을 끊고 새 비밀번호를 저장한다. 옮기는 동안에는 옛 표와 옛 세션까지 같은 트랜잭션이다. 끊은 세션을 돌려준다. */
-  async function replacePassword(client: pg.ClientBase, userId: string, hash: string, keepSession?: string): Promise<string[]> {
-    const ended = await endSessions(client, userId, keepSession) // 먼저 끊는다. `store.sessionsToEnd`의 차례다.
+  /**
+   * 새 비밀번호를 저장하고 세션을 끊는다. 옮기는 동안에는 옛 표와 옛 세션까지 같은 트랜잭션이다. 끊은 세션을 돌려준다.
+   * `known`은 앞 비밀번호를 확인한 사람이 바꿀 때 준다. 확인한 뒤에 다른 사람이 먼저 바꿨으면 덮어쓰지 않는다.
+   */
+  async function replacePassword(
+    client: pg.ClientBase,
+    userId: string,
+    hash: string,
+    known?: { account: store.AccountRow; keepSession: string },
+  ): Promise<string[]> {
+    const now = await store.lockToEndSessions(client, userId, known?.keepSession)
+    if (known && now?.passwordHash !== known.account.passwordHash) throw invalidCredentials()
     await store.savePassword(client, userId, hash)
+    const ended = await endSessions(client, userId, known?.keepSession)
+    // 서비스의 표는 마지막에 쓴다. 그 줄을 쥔 채 세션을 지우면, 그 줄을 기다리는 저장과 서로 기다릴 수 있다.
     await opts.previous?.savePassword?.(client, { userId, hash })
     return ended
   }
 
-  /** 그 사람의 세션을 끊는다. `keep`은 남긴다. 끊은 번호를 돌려주므로 부르는 쪽이 커밋한 뒤 `sessionsEnded`로 알린다. */
+  /**
+   * 그 사람의 세션을 끊는다. `keep`은 남긴다. 끊은 번호를 돌려주므로 부르는 쪽이 커밋한 뒤 `sessionsEnded`로 알린다.
+   * 계정을 잠근 뒤에 부른다(`store.lockToEndSessions`).
+   */
   async function endSessions(client: pg.ClientBase, userId: string, keep?: string): Promise<string[]> {
     const ended = await store.deleteSessions(client, userId, keep)
     await opts.previous?.sessions?.revokeAll(client, userId)
@@ -796,11 +837,12 @@ export function createAuth<S extends z.ZodType = z.ZodType, D extends z.ZodType 
     assertSafeTransport(request)
     const { currentPassword, newPassword } = parse(z.object({ currentPassword: text, newPassword: text }), request.body)
     const { user } = session
-    await checkPassword(request, session, currentPassword)
+    const account = await checkPassword(request, session, currentPassword)
     const problem = passwordProblem(newPassword, names(user.username), texts)
     assertValid([problem && { ...problem, path: 'newPassword' }])
     const hash = await engine.passwords.hash(newPassword)
-    await sessionsEnded(await store.inTransaction(pool, (client) => replacePassword(client, user.id, hash, session.id)))
+    const known = { account, keepSession: session.id }
+    await sessionsEnded(await store.inTransaction(pool, (client) => replacePassword(client, user.id, hash, known)))
     await emit('auth.password_changed', { id: user.id, username: user.username }, request)
     return { status: 204, headers: NO_STORE, cookies }
   }
@@ -985,7 +1027,11 @@ export function createAuth<S extends z.ZodType = z.ZodType, D extends z.ZodType 
     holdSession: async (client, sessionId) => UUID.test(sessionId) && store.holdSession(client, sessionId),
 
     async endSessions(userId, { keep } = {}) {
-      await sessionsEnded(await store.inTransaction(pool, (client) => endSessions(client, userId, keep)))
+      const ended = await store.inTransaction(pool, async (client) => {
+        await store.lockToEndSessions(client, userId, keep)
+        return endSessions(client, userId, keep)
+      })
+      await sessionsEnded(ended)
     },
 
     async createAccount(client, input) {

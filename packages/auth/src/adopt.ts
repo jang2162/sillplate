@@ -177,8 +177,9 @@ async function adoptAccount(
     )
   }
   if (passwordHash && passwordHash !== existing?.passwordHash) {
-    await store.deleteSessions(client, id)
+    await store.lockToEndSessions(client, id)
     await store.savePassword(client, id, passwordHash)
+    await store.deleteSessions(client, id)
   }
   const memberships = account.organizations ?? [{ id: DEFAULT_ORG_ID, role: role === 'admin' ? ('owner' as const) : ('member' as const) }]
   for (const membership of memberships) await store.joinOrganization(client, id, membership)

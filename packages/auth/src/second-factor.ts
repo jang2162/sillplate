@@ -219,7 +219,8 @@ export function createSecondFactor(deps: Deps) {
     }
     const account = (await store.findById(pool, key.userId))!
     await deps.admit(request, account, { method: 'passkey' })
-    return deps.complete(request, account, 'passkey')
+    const outdated = () => invalidPasskey('The passkey is not registered here.')
+    return deps.complete(request, account, 'passkey', { passkeyId: key.id, withoutPassword: true, outdated })
   }
 
   const isConfirmed = ({ confirmedAt }: StoredSession) => confirmedAt !== null && Date.now() - confirmedAt.getTime() < CONFIRMED_MS
@@ -249,7 +250,7 @@ export function createSecondFactor(deps: Deps) {
     if (!account || !deps.required() || !(await mayEnroll(pool, account))) throw problems.unauthenticated()
     deps.assertSafeTransport(request)
     await deps.admit(request, account)
-    return { session: null, cookies: [] as string[], userId: account.id }
+    return { session: null, cookies: [] as string[], userId: account.id, passwordHash: account.passwordHash }
   }
 
   const mayEnroll = async (q: store.Queryable, account: store.AccountRow) => !account.secondFactor && !(await factorsOf(q, account.id)).any
@@ -260,7 +261,7 @@ export function createSecondFactor(deps: Deps) {
    */
   async function add(
     request: AuthRequest,
-    actor: { session: StoredSession | null; cookies: string[]; userId: string },
+    actor: Awaited<ReturnType<typeof whoMayAdd>>,
     method: FactorMethod,
     save: (client: pg.PoolClient) => Promise<void>,
   ): Promise<AuthResponse> {
@@ -272,6 +273,7 @@ export function createSecondFactor(deps: Deps) {
       const locked = await store.findById(client, userId, { lock: true })
       // 등록 화면을 연 뒤에 다른 사람이 먼저 등록했을 수 있다.
       if (!locked || (!session && !(required && (await mayEnroll(client, locked))))) throw problems.unauthenticated()
+      if (!actor.session && locked.passwordHash !== actor.passwordHash) throw signInExpired()
       await save(client)
       if (!turnsOn) return { account: locked, recoveryCodes: null, ended: [] }
       const fresh = locked.secondFactor ? null : Array.from({ length: RECOVERY_CODES }, createRecoveryCode)
@@ -528,6 +530,7 @@ export function createSecondFactor(deps: Deps) {
     askPasskey,
     provePasskey,
     epoch,
+    signInExpired,
     hasPasskey: async (userId: string, id: string) => (await store.listPasskeys(pool, userId, rpId)).some((key) => key.id === id),
     /** 복구 링크가 2단계 인증까지 지울 때. 다음 로그인은 비밀번호만이거나, 필수인 서버면 새로 등록하는 자리다. */
     async reset(client: pg.ClientBase, userId: string): Promise<void> {

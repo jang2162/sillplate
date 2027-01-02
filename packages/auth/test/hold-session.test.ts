@@ -7,6 +7,7 @@ import type pg from 'pg'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import type { Auth, PreviousLogin } from '../src/auth.ts'
 import * as store from '../src/store.ts'
+import { SoftwarePasskey } from './authenticator.ts'
 import {
   completedAuth,
   jar,
@@ -236,6 +237,36 @@ describe('a save that holds its session', () => {
     await expect(save(s, auth, { sessionId, author })).rejects.toBe(ended)
   })
 
+  it('does not deadlock with a password change that had locked the sessions just before this one was made', async () => {
+    const s = await service()
+    const { auth, call, cookie, done } = await completedAuth(s.db, { previous: s.previous, secondFactor: SECOND_FACTOR })
+    const author = done.body.user.id
+    await addPerson(s, author)
+    const key = new SoftwarePasskey(PUBLIC_URL)
+    const adding = (await call.post('/api/auth/passkeys/options', {}, { cookie })).body
+    await call.post('/api/auth/passkeys', { state: adding.state, response: key.register(adding.options), name: 'Mac' }, { cookie })
+    const holder = await s.db.owner.pool.connect()
+    try {
+      await holder.query('BEGIN')
+      await holder.query('SELECT FROM core."user" WHERE id = $1 FOR SHARE', [author])
+      const change = call.post('/api/auth/change-password', { currentPassword: PASSWORD, newPassword: NEW_PASSWORD }, { cookie })
+      await waiting(s, 1)
+      const { options, state } = (await call.post('/api/auth/passkeys/sign-in/options', {})).body
+      const fresh = await call.post('/api/auth/passkeys/sign-in', { state, response: key.signIn(options) })
+      const sessionId = await idOf(auth, jar(fresh.cookies))
+      const slow = pausedSave(s, auth, { sessionId, author })
+      await slow.held
+      await holder.query('COMMIT')
+      await waiting(s, 1)
+      slow.go()
+      await slow.done
+      expect((await change).status).toBe(204)
+      await expect(save(s, auth, { sessionId, author })).rejects.toBe(ended)
+    } finally {
+      holder.release()
+    }
+  })
+
   it('does not deadlock with turning a second factor on or off, requiring it, or a recovery', async () => {
     const s = await service()
     const { auth, call, cookie, code, done } = await secondFactorAuth(s.db, { previous: s.previous })
@@ -286,6 +317,25 @@ describe('a save that holds its session', () => {
       client.release()
     }
   }
+
+  it('may lock the account as well, while the password changes, is recovered, or the sessions are ended elsewhere', async () => {
+    const s = await service()
+    const { auth, call, cookie, done } = await completedAuth(s.db)
+    const userId = done.body.user.id
+    const elsewhere = async (password: string) => {
+      const reply = await call.post('/api/auth/sign-in', { login: 'owner.one', password })
+      return { userId, sessionId: await idOf(auth, jar(reply.cookies)) }
+    }
+    await lockingTheAccount(s, auth, await elsewhere(PASSWORD), async () => {
+      const passwords = { currentPassword: PASSWORD, newPassword: NEW_PASSWORD }
+      expect((await call.post('/api/auth/change-password', passwords, { cookie })).status).toBe(204)
+    })
+    await lockingTheAccount(s, auth, await elsewhere(NEW_PASSWORD), () => auth.endSessions(userId))
+    const { key } = await auth.createRecoveryLink('owner.one')
+    await lockingTheAccount(s, auth, await elsewhere(NEW_PASSWORD), async () => {
+      expect((await call.post('/api/auth/recover', { key, password: PASSWORD })).status).toBe(204)
+    })
+  })
 
   it('may lock the account as well, while a second factor is added or removed elsewhere', async () => {
     const s = await service()

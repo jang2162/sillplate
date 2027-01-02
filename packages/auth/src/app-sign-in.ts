@@ -171,7 +171,12 @@ export function createAppSignIn(deps: Deps): AuthRoute[] {
     // 승인한 뒤에 비밀번호를 바꾸거나 그 패스키를 지웠다. 들킨 것을 막는 중일 수 있다.
     if (!account || second.epoch(account) !== epoch || !(await second.hasPasskey(userId, passkeyId))) throw expired()
     await deps.admit(request, account, how)
-    return deps.complete(request, account, 'passkey', { confirmedAt: new Date(signedAt), throughBrowser: true })
+    return deps.complete(request, account, 'passkey', {
+      confirmedAt: new Date(signedAt),
+      throughBrowser: true,
+      passkeyId,
+      outdated: expired,
+    })
   }
 
   return [

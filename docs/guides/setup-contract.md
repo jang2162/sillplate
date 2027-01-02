@@ -87,7 +87,7 @@ mintage-stamp의 초기 설정이 필요합니다.
 | `POST /api/auth/sign-in` | `{ "login", "password" }` | 200 `{ "status": "signed_in", "user" }`와 세션 쿠키. 2단계 인증이 필요하면 세션 없이 다른 `status` |
 | `POST /api/auth/sign-out` | 없음 | 204. 세션을 지우고 쿠키를 비운다 |
 | `GET /api/auth/session` | | 200 `{ "user", "expiresAt" }` |
-| `POST /api/auth/change-password` | `{ "currentPassword", "newPassword" }` | 204. 다른 세션이 모두 끊긴다 |
+| `POST /api/auth/change-password` | `{ "currentPassword", "newPassword" }` | 204. 다른 세션이 모두 끊긴다. 앞 비밀번호로 시작해 아직 끝나지 않은 로그인도 남지 않는다 |
 
 - `login`은 사용자 이름이나 이메일입니다. 이메일은 확인된 것과, 옮겨 온 계정이 로그인에 쓰던 것, 서비스가 계정을 만들며 넣은 것만 됩니다. `singleAccount` 서버는 `login`이 없어도 됩니다.
 - **화면과 CLI는 `status`가 `signed_in`일 때만 로그인된 것으로 봅니다.** 200이어도 아직 로그인하지 않은 답이 있습니다(「2단계 인증과 패스키」).
@@ -98,7 +98,7 @@ mintage-stamp의 초기 설정이 필요합니다.
 | 요청 | 본문 | 성공 |
 | --- | --- | --- |
 | `POST /api/auth/recover/check` | `{ "key" }` | 200 `{ "username", "expiresAt", "resetsSecondFactor" }` |
-| `POST /api/auth/recover` | `{ "key", "password" }` | 204. 그 사람의 세션이 모두 끊긴다. 로그인시키지 않는다 |
+| `POST /api/auth/recover` | `{ "key", "password" }` | 204. 그 사람의 세션이 모두 끊긴다. 끝나지 않은 로그인도 `change-password`와 같다. 로그인시키지 않는다 |
 
 복구 링크는 `<PUBLIC_URL>/recover#<키>`입니다. `resetsSecondFactor`가 `true`면 비밀번호를 정할 때 인증 앱, 복구 코드, 패스키가 모두 지워집니다. 화면이 미리 알립니다. 2단계 인증이 없는 서버는 이 필드를 빼도 됩니다.
 

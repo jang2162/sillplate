@@ -243,11 +243,18 @@ export async function findOnlyAccount(q: Queryable): Promise<AccountRow | null> 
 }
 
 /**
- * `lock`은 2단계 인증을 바꾸는 트랜잭션에서 쓴다. 동시에 등록하려는 둘을 차례로 세운다.
+ * `lock`은 비밀번호, 2단계 인증, 세션을 바꾸는 트랜잭션에서 쓴다. 동시에 바꾸려는 둘을 차례로 세운다.
  * 계정을 가리키는 줄을 넣는 쓰기(외래 키의 `FOR KEY SHARE`)는 세우지 않는다.
  */
 export async function findById(q: Queryable, id: string, opts: { lock?: boolean } = {}): Promise<AccountRow | null> {
-  return (await q.query<AccountRow>(`${ACCOUNTS} WHERE u.id = $1${opts.lock ? ' FOR NO KEY UPDATE OF u' : ''}`, [id])).rows[0] ?? null
+  // 잠그고 나서 따로 읽는다. 한 문장으로 하면 기다린 뒤에도 비밀번호는 기다리기 전의 것이 온다.
+  if (opts.lock) await q.query('SELECT FROM core."user" WHERE id = $1 FOR NO KEY UPDATE', [id])
+  return (await q.query<AccountRow>(`${ACCOUNTS} WHERE u.id = $1`, [id])).rows[0] ?? null
+}
+
+/** 그 계정의 비밀번호, 2단계 인증, 세션을 바꾸는 중이면 끝날 때까지 기다린다. */
+export async function waitForChanges(q: Queryable, userId: string): Promise<void> {
+  await q.query('SELECT FROM core."user" WHERE id = $1 FOR SHARE', [userId])
 }
 
 const idsOf = ({ rows }: { rows: { id: string }[] }) => rows.map((r) => r.id)
@@ -263,6 +270,15 @@ const WEAK = 'NOT second_factor'
 /** 곧 지울 세션을 미리 잠근다. 계정을 먼저 봐야 지울지 정해지는 자리에서 계정을 잠그기 전에 부른다. */
 export async function lockSessions(client: pg.ClientBase, userId: string, keep?: string): Promise<void> {
   await client.query(sessionsToEnd(OF_USER), [userId, keep ?? null])
+}
+
+/**
+ * 세션을 끊는 트랜잭션이 맨 앞에서 부른다. **계정을 잠근 뒤에 세션을 지워야 한다.** 로그인은 세션을 만든 다음 `waitForChanges`로 기다렸다가
+ * 확인한 것이 그대로인지 다시 본다. 잠그지 않고 지우면, 지운 뒤에 만들어진 세션이 기다리지 않고 지나간다.
+ */
+export async function lockToEndSessions(client: pg.ClientBase, userId: string, keep?: string): Promise<AccountRow | null> {
+  await lockSessions(client, userId, keep)
+  return findById(client, userId, { lock: true })
 }
 
 /** 2단계 인증을 거치지 않은 세션을 모두 잠근다. 계정을 켜기 전에 부른다. */
